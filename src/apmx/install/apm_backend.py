@@ -518,14 +518,27 @@ def snapshot_manifest(original: Path, stage: Path, limits: ContractLimits) -> bo
     try:
         LockFile.from_yaml(raw.decode("utf-8"))
         lock = load_yaml_str(raw.decode("utf-8"))
+        owners = dict(substitutions)
         for entry in lock.get("dependencies", []):
-            if entry.get("source") == "local" and not entry.get("declaring_parent"):
-                path = entry.get("local_path")
-                if path in substitutions:
+            if entry.get("source") == "local":
+                if parent := entry.get("declaring_parent"):
+                    entry["declaring_parent"] = os.path.abspath(original / parent)
+                elif (path := entry.get("local_path")) in substitutions:
                     entry["local_path"] = substitutions[path]
+                if anchored := entry.get("anchored_local_path"):
+                    rebased = Path(os.path.abspath(original / anchored)).as_posix()
+                    entry["anchored_local_path"] = rebased
+                    owners[f"local:{anchored}"] = f"local:{rebased}"
             parent = entry.get("resolved_by")
             if parent in substitutions:
                 entry["resolved_by"] = substitutions[parent]
+        # APM also records the lock identities as deployment owners.
+        for deployment in lock.get("deployments") or []:
+            if "owners" in deployment:
+                deployment["owners"] = [owners.get(owner, owner) for owner in deployment["owners"]]
+            if "active_owner" in deployment:
+                owner = deployment["active_owner"]
+                deployment["active_owner"] = owners.get(owner, owner)
         dump_yaml(lock, stage / "apm.lock.yaml")
     except (ValueError, TypeError, KeyError) as exc:
         raise ContractError("Existing lockfile is malformed.", code="invalid_lock") from exc

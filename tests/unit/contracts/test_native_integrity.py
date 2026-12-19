@@ -29,6 +29,7 @@ def native_virtual_inventory(tmp_path_factory):
     fixture = tmp_path_factory.mktemp("virtual-git")
     repo = fixture / "repo"
     shutil.copytree(EXAMPLE, repo / "packages/job")
+    (repo / "LICENSE").write_text("License fixture\n")
     local_git(repo, "init", "--quiet")
     local_git(repo, "add", ".")
     local_git(repo, "commit", "--quiet", "-m", "Native virtual package fixture")
@@ -81,10 +82,9 @@ def inventory(native_virtual_inventory, tmp_path):
 
 def test_genuine_virtual_inventory_preserves_native_hash_authority(inventory):
     stage, declaration, lock, parent, child, root = inventory
-    assert compute_package_hash(root) != parent.content_hash
-    expected = ("skills/handoff-style/.apm-pin",)
+    expected = ("LICENSE", "skills/handoff-style/.apm-pin", "skills/handoff-style/LICENSE")
     assert verify_inventory_package(stage, parent, lock, LIMITS) == expected
-    assert verify_inventory_package(stage, child, lock, LIMITS) == ()
+    assert verify_inventory_package(stage, child, lock, LIMITS) == ("LICENSE",)
     selected, locked, metadata = _selected_source(
         stage,
         DependencyReference.parse_from_dict(declaration),
@@ -101,6 +101,7 @@ def test_genuine_virtual_inventory_preserves_native_hash_authority(inventory):
         "contracts/handoff.contract.md",
         "checks/check_handoff.py",
         "skills/handoff-style/SKILL.md",
+        "skills/handoff-style/LICENSE",
         "unlisted/.apm-pin",
     ],
 )

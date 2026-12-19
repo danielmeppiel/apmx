@@ -123,7 +123,7 @@ dependencies:
 ```
 
 A factory published as a package is referenced as `owner/repo[/path]#ref`,
-for example `danielmeppiel/apmx-demo-factory#v1.0.0`. APM 0.33.0 is bundled
+for example `danielmeppiel/apmx-demo-factory#v1.0.0`. APM is bundled
 and pinned; there is no separate APM install.
 
 ## Examples

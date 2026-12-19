@@ -8,8 +8,8 @@ Python is an explicit test/checker prerequisite, not the app's runtime.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import base64
+import hashlib
 import json
 import os
 import re
@@ -296,20 +296,58 @@ def profile_snapshot(root: Path) -> dict[str, str]:
     }
 
 
-def check_profiles(root: Path, before: dict[str, str], fresh_home: bool) -> list[str]:
+def _apm_install_state(relative: str, root: Path, *, added: bool, removed: bool) -> bool:
+    receipt = re.fullmatch(r"home/\.apm/deployment-receipts/([0-9a-f]{64})\.json", relative)
+    if receipt and removed:
+        # APM collects receipts for deleted staging projects during the next install.
+        return True
+    if not added:
+        return False
+    path = root / relative
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+        return False
+    if relative in ("home/.apm/.apm-lifecycle.lock", "home/.apm-local/.apm-lifecycle.lock"):
+        info = path.stat()
+        return info.st_size == 0 and info.st_nlink == 1
+    if receipt:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        project = Path(document["root"])
+        key = hashlib.sha256(f"{project}|project".encode()).hexdigest()
+        return (
+            document["version"] == 1
+            and document["scope"] == "project"
+            and project.is_absolute()
+            and key == receipt[1]
+        )
+    cache = "localappdata/apm/Cache" if os.name == "nt" else "cache/apm"
+    return re.fullmatch(
+        rf"{cache}/deploy_v1/(?:([0-9a-f]{{2}})/\1[0-9a-f]{{62}}"
+        r"|records/([0-9a-f]{2})/\2[0-9a-f]{62}\.json)",
+        relative,
+    ) is not None
+
+
+def check_profiles(
+    root: Path, before: dict[str, str], fresh_home: bool, *, installed: bool = False,
+) -> list[str]:
     after = profile_snapshot(root)
     changes = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    allowed = {
+        path for path in changes if installed and _apm_install_state(
+            path, root, added=path not in before, removed=path not in after,
+        )
+    }
     if fresh_home:
         require(not before, "Fresh-home case must start without profile files")
-        require("home/.apm/config.json" in changes, "Real APM bootstrap config was not created")
-        allowed = {"home/.apm/config.json", APM_UPDATE_CACHE_FILES[os.name]}
+        allowed.update({"home/.apm/config.json", APM_UPDATE_CACHE_FILES[os.name]})
         require(set(changes) <= allowed, f"Unexpected fresh-home activation/write: {changes}")
-        require(
-            isinstance(json.loads((root / "home/.apm/config.json").read_text(encoding="utf-8")), dict),
-            "APM bootstrap config is not a JSON object",
-        )
+        if "home/.apm/config.json" in changes:
+            require(
+                isinstance(json.loads((root / "home/.apm/config.json").read_text(encoding="utf-8")), dict),
+                "APM bootstrap config is not a JSON object",
+            )
     else:
-        require(not changes, f"Ambient profiles changed after APM bootstrap: {changes}")
+        require(set(changes) <= allowed, f"Ambient profiles changed after APM bootstrap: {changes}")
     return changes
 
 
@@ -698,23 +736,8 @@ def bundle_statements(bundle: Path) -> list[dict]:
     ]
 
 
-def require_standard_delivery(run: Path, stdout: str, *, ambiguous_inventory: bool) -> str:
+def require_standard_delivery(run: Path, stdout: str) -> str:
     package = run / "receipt.intoto.jsonl"
-    if ambiguous_inventory:
-        require(
-            not package.exists()
-            and not package.is_symlink()
-            and not (run / "outputs").exists()
-            and not (run / "evidence").exists(),
-            "Failed export published a receipt",
-        )
-        require("Receipt export failed (command exit 23)" in stdout, "Missing delivery diagnostic")
-        require(
-            "official ABOM has missing or duplicate component identities" in stdout,
-            "Expected the pinned backend's ambiguous-inventory refusal",
-        )
-        require("Recorded execution remains COMPLETE" in stdout, "Delivery rewrote completion")
-        return "refused-ambiguous-inventory"
     require(package.is_file(), "Automatic receipt delivery missing receipt.intoto.jsonl")
     for name in ("outputs", "evidence"):
         require((run / name).is_dir(), f"Automatic receipt delivery missing {name}/")
@@ -917,11 +940,10 @@ def _run_case(
         "pass": (0, "COMPLETE"), "reject": (20, "REJECTED"), "halt": (22, "HALTED"),
         "quiet": (0, "COMPLETE"), "linger": (22, "HALTED"),
     }[mode]
-    code = 23 if mixed_imports and outcome == "COMPLETE" else outcome_code
     require(
-        result.returncode == code,
-        f"{selection}/{mode}: expected {code}, got {result.returncode}\n{result.stdout}\n{result.stderr}"
-        + (git_trace_details(trace) if result.returncode != code and trace is not None else ""),
+        result.returncode == outcome_code,
+        f"{selection}/{mode}: expected {outcome_code}, got {result.returncode}\n{result.stdout}\n{result.stderr}"
+        + (git_trace_details(trace) if result.returncode != outcome_code and trace is not None else ""),
     )
     records = list(caller.rglob("record.json"))
     require(len(records) == 1, f"Expected exactly one completed record: {records}")
@@ -979,7 +1001,7 @@ def _run_case(
         )
         require(digest(assessments[0] / "handoff.json") == digest(artifact), "Assessment output")
     require(snapshot(package) == package_before, "Source package was changed")
-    profile_changes = check_profiles(root, profiles_before, fresh_home)
+    profile_changes = check_profiles(root, profiles_before, fresh_home, installed=selection == "package")
     require(not Path(env["APMX_DECOY_APM_LOG"]).exists(), "Host APM decoy was executed")
     temporary_bootstrap_changes = check_temporary(
         temp_directory, temp_before, fresh_home=fresh_home,
@@ -1098,7 +1120,7 @@ def _run_case(
     require(sum("-p" in call["argv"] for call in calls) == 1, "Expected exactly one fixture producer")
     delivery = "not-complete"
     if outcome == "COMPLETE":
-        delivery = require_standard_delivery(run, result.stdout, ambiguous_inventory=mixed_imports)
+        delivery = require_standard_delivery(run, result.stdout)
     else:
         require(
             not (run / "receipt.intoto.jsonl").exists(),
@@ -1188,7 +1210,7 @@ def run_factory_case(binary: Path, root: Path, actor: Path | None) -> dict:
     require(digest(view / "checks/check.py") == digest(FIXTURES / "check.py"), "Factory checker changed")
     receipt = chains[0].parent / "receipt.intoto.jsonl"
     require(
-        require_standard_delivery(chains[0].parent, result.stdout, ambiguous_inventory=False)
+        require_standard_delivery(chains[0].parent, result.stdout)
         == "delivered",
         "Factory receipt was not delivered",
     )

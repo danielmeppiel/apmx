@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -71,8 +70,12 @@ def _edit_line(bundle: Path, index: int, change) -> None:
 @pytest.fixture
 def deps_receipt(caller, tmp_path, producer) -> Path:
     """A real COMPLETE run that imported a local-path skill through the pinned APM."""
-    package = _package(tmp_path / "job", imports=True)
     _skill(tmp_path / "style")
+    return _run_with_dependency(caller, tmp_path)
+
+
+def _run_with_dependency(caller: Path, tmp_path: Path) -> Path:
+    package = _package(tmp_path / "job", imports=True)
     shutil.copytree(package, caller, dirs_exist_ok=True)
     (caller / "apm.yml").write_text(
         "name: caller\nversion: 1.0.0\ndependencies:\n  apm: [../style]\n"
@@ -132,6 +135,26 @@ def test_dependency_receipt_is_audited_by_the_pinned_apm(deps_receipt) -> None:
 
 
 @needs_backend
+def test_dependency_audit_replays_contained_context_documents(caller, tmp_path, producer) -> None:
+    package = tmp_path / "style"
+    _skill(package)
+    skill = package / ".apm/skills/contained/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes((package / "SKILL.md").read_bytes().replace(b"name: style", b"name: contained"))
+    (package / "SKILL.md").unlink()
+    instruction = package / ".apm/instructions/style.instructions.md"
+    instruction.parent.mkdir()
+    instruction.write_text("---\napplyTo: '**'\n---\nFollow the style guide.\n")
+
+    receipt = _run_with_dependency(caller, tmp_path)
+    result = _audit(receipt)
+
+    assert result.exit_code == 0, result.output
+    replay = _rows(result.output)["Dependencies"]
+    assert "1 APM dependency   apm audit --ci: clean" in replay
+
+
+@needs_backend
 def test_changed_dependency_content_is_invalid(deps_receipt, tmp_path) -> None:
     skill = tmp_path / "style/SKILL.md"
     skill.write_text(skill.read_text() + "Injected instruction.\n")
@@ -184,64 +207,20 @@ def test_policy_that_cannot_be_loaded_is_unavailable(deps_receipt) -> None:
 
 
 @needs_backend
-def test_no_policy_audit_reports_only_baseline_checks(deps_receipt, tmp_path) -> None:
-    """A new no-policy check name would otherwise be mistaken for an enforced policy."""
-    from apmx.audit.dependencies import _BASELINE_CHECKS
+def test_dependency_audit_requires_explicit_policy_enforcement(
+    deps_receipt, tmp_path, monkeypatch
+) -> None:
+    """Unrelated APM checks do not prove that the requested policy ran."""
+    from apmx.audit.dependencies import UNAVAILABLE, audit_dependencies
 
     receipt, failure = verifier.inspect(deps_receipt)
     assert failure is None, failure
-    source = tmp_path / "source"
-    source.mkdir()
-    for name, raw in receipt.apm_files.items():
-        (source / name).write_bytes(raw)
-    manifest = source / "imports-apm.yml"
-    manifest = manifest if manifest.is_file() else source / "apm.yml"
-    executable = str(apm_backend.locate_backend())
-    env = {**apm_backend.backend_child_env(dict(os.environ)), "NO_COLOR": "1"}
-
-    def checks(stage: Path) -> set[str]:
-        audited = subprocess.run(
-            [executable, "audit", "--ci", "--no-fail-fast", "-f", "json", "--no-policy"],
-            cwd=stage,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        assert audited.returncode in (0, 1), audited.stderr
-        return {item["name"] for item in json.loads(audited.stdout)["checks"]}
-
-    installed = tmp_path / "installed"
-    installed.mkdir()
-    shutil.copyfile(manifest, installed / "apm.yml")
-    shutil.copyfile(source / "apm.lock.yaml", installed / "apm.lock.yaml")
-    subprocess.run(
-        [
-            executable,
-            "install",
-            "--frozen",
-            "--root",
-            str(installed),
-            "--only",
-            "apm",
-            "--target",
-            "agent-skills",
-            "--no-trust-bin",
-            "--no-policy",
-        ],
-        cwd=installed,
-        env=env,
-        capture_output=True,
-        timeout=120,
-        check=True,
-    )
-    orphaned = tmp_path / "orphaned"
-    orphaned.mkdir()
-    shutil.copyfile(source / "apm.lock.yaml", orphaned / "apm.lock.yaml")
-    reported = checks(installed) | checks(orphaned)
-    assert "manifest-missing" in reported
-    assert reported <= _BASELINE_CHECKS
+    policy = tmp_path / "policy.yml"
+    policy.write_text("enforcement: block\nmanifest:\n  required_fields: [license]\n")
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+    result = audit_dependencies(receipt, policy=str(policy), offline=False)
+    assert result.status == UNAVAILABLE, result.detail
+    assert result.facts["apmAudit"] == "policy-not-enforced"
 
 
 def _lock(owner: str, digest: str = "a" * 64) -> bytes:
@@ -261,7 +240,7 @@ def _lock(owner: str, digest: str = "a" * 64) -> bytes:
 def test_frozen_replay_may_reassign_a_shared_skill_owner() -> None:
     from apmx.audit.dependencies import _drifted
 
-    # APM 0.33.0 attributes a package-bundled transitive skill to either entry.
+    # A package-bundled transitive skill can be attributed to either entry.
     assert _drifted(_lock("package"), _lock("style")) == []
     assert _drifted(_lock("package"), _lock("style", "b" * 64)) == ["/src/package"]
     assert _drifted(_lock("style"), _lock("package", "b" * 64)) == ["./skills/style"]

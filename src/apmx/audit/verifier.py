@@ -587,6 +587,7 @@ def _bind_capabilities(receipt: Receipt, require_capability: bool) -> None:
             "bodySha256": _digest(item),
             "purl": item["uri"],
             "bomRef": annotations["bomRef"],
+            "lockIdentity": annotations.get("lockIdentity"),
             "commit": annotations.get("commit"),
             "packageHash": annotations.get("packageHash"),
             "registryHash": annotations.get("registryHash"),

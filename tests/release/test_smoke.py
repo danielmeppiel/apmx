@@ -28,7 +28,7 @@ class SmokeFixtureTests(unittest.TestCase):
                 "          provenance  in-toto\n\nNext      apmx audit receipt.intoto.jsonl"
             )
             with self.assertRaisesRegex(AssertionError, "missing receipt.intoto.jsonl"):
-                smoke.require_standard_delivery(run, stdout, ambiguous_inventory=False)
+                smoke.require_standard_delivery(run, stdout)
             kinds = (
                 "https://slsa.dev/provenance/v1",
                 "https://in-toto.io/attestation/test-result/v0.1",
@@ -48,38 +48,30 @@ class SmokeFixtureTests(unittest.TestCase):
                 )
             )
             with self.assertRaisesRegex(AssertionError, "missing outputs/"):
-                smoke.require_standard_delivery(run, stdout, ambiguous_inventory=False)
+                smoke.require_standard_delivery(run, stdout)
             (run / "outputs").mkdir()
             (run / "evidence").mkdir()
-            self.assertEqual(
-                smoke.require_standard_delivery(run, stdout, ambiguous_inventory=False), "delivered"
-            )
+            self.assertEqual(smoke.require_standard_delivery(run, stdout), "delivered")
             with self.assertRaisesRegex(AssertionError, "Missing receipt paths"):
-                smoke.require_standard_delivery(run, "", ambiguous_inventory=False)
+                smoke.require_standard_delivery(run, "")
 
-    def test_ambiguous_inventory_requires_explicit_refusal_not_a_published_package(self) -> None:
+    def test_install_state_allows_only_new_apm_files_and_receipt_collection(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            run = Path(temporary)
-            stdout = (
-                "Receipt export failed (command exit 23)\n"
-                "The official ABOM has missing or duplicate component identities.\n"
-                "Recorded execution remains COMPLETE"
-            )
+            root = Path(temporary).resolve()
+            receipt = root / "home/.apm/deployment-receipts" / ("a" * 64 + ".json")
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text("{}")
+            before = smoke.profile_snapshot(root)
+            receipt.unlink()
+            lock = root / "home/.apm/.apm-lifecycle.lock"
+            lock.touch()
             self.assertEqual(
-                smoke.require_standard_delivery(run, stdout, ambiguous_inventory=True),
-                "refused-ambiguous-inventory",
+                smoke.check_profiles(root, before, fresh_home=False, installed=True),
+                [lock.relative_to(root).as_posix(), receipt.relative_to(root).as_posix()],
             )
-            with self.assertRaisesRegex(AssertionError, "Missing delivery diagnostic"):
-                smoke.require_standard_delivery(run, "", ambiguous_inventory=True)
-            with self.assertRaisesRegex(AssertionError, "ambiguous-inventory refusal"):
-                smoke.require_standard_delivery(
-                    run,
-                    stdout.replace("duplicate component identities", "unexpected error"),
-                    ambiguous_inventory=True,
-                )
-            (run / "evidence").mkdir()
-            with self.assertRaisesRegex(AssertionError, "published a receipt"):
-                smoke.require_standard_delivery(run, stdout, ambiguous_inventory=True)
+            lock.write_text("unexpected content")
+            with self.assertRaisesRegex(AssertionError, "Ambient profiles changed"):
+                smoke.check_profiles(root, before, fresh_home=False, installed=True)
 
     def test_factory_write_boundary_uses_real_path_flavor(self):
         for relative in (

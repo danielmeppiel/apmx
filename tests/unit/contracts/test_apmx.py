@@ -175,10 +175,10 @@ def test_package_apm_preparation_is_visible_and_retained(caller, tmp_path, produ
     producer.assert_called_once()
     transcript = next((caller / ".apm/runs").glob("*/transcript.log")).read_text()
     assert "APM > [>] Resolving" in result.output
-    assert "APM (untrusted) > [*] Installed 2 APM dependencies" in transcript
+    assert "APM (untrusted) > [*] Installed 1 APM dependency" in transcript
     for output in (result.output, transcript):
         phases = [
-            "Installing packages with APM 0.33.0",
+            "Installing packages with APM 1.0.0",
             "Packages ready.",
             "Imported style",
             "Running Copilot" if verbose or output is transcript else "attempt 1/1",
@@ -240,16 +240,16 @@ def test_consumer_preparation_is_separately_scoped_and_retained(
             *(["--verbose"] if verbose else []),
         ],
     )
-    # APM (0.30.0-0.33.0) inventories this direct+transitive local skill twice with one bom-ref.
-    assert result.exit_code == (23 if packaged else Outcome.COMPLETE), result.output
+    assert result.exit_code == Outcome.COMPLETE, result.output
+    (receipt,) = (caller / ".apm/runs").glob("*/receipt.intoto.jsonl")
     if packaged:
-        assert "duplicate component identities" in result.output
-        assert "Receipt export failed" in result.output
-        from apmx.contracts.records import load_completed_result
+        from apmx.audit import verifier
 
-        record = next((caller / ".apm/runs").glob("*/record.json"))
-        assert load_completed_result(record).outcome is Outcome.COMPLETE
-        assert not (record.parent / "receipt").exists()
+        verified, failure = verifier.inspect(receipt)
+        assert failure is None, failure
+        assert [component["name"] for component in verified.bom["components"]].count(
+            "_local/style"
+        ) == 1
     assert "checks: [+] content" in result.output
     producer.assert_called_once()
     assert install.call_count == 1
@@ -262,9 +262,9 @@ def test_consumer_preparation_is_separately_scoped_and_retained(
     transcript = next((caller / ".apm/runs").glob("*/transcript.log")).read_text()
     for output in (result.output, transcript):
         started = (
-            "Installing packages with APM 0.33.0"
+            "Installing packages with APM 1.0.0"
             if packaged
-            else "Installing project imports with APM 0.33.0"
+            else "Installing project imports with APM 1.0.0"
         )
         completed = "Packages ready." if packaged else "Project imports ready."
         assert output.count(started) == output.count(completed) == 1
@@ -811,7 +811,7 @@ def test_uninstalled_remote_preview_fetches_read_only(
         assert not (caller / written).exists()
     assert (caller / "apm.yml").exists() is consumer
     output = result.output
-    assert "Fetching package source with APM 0.33.0" in output
+    assert "Fetching package source with APM 1.0.0" in output
     assert "Package source ready; nothing was installed." in output
     assert "Installing" not in output and "Packages ready" not in output
     assert "Nothing ran." in output and "UNPROVEN" not in output

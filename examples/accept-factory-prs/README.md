@@ -75,5 +75,5 @@ for why the gate must run on `pull_request_target`, and for organizations, an
 organization ruleset that requires the gate workflow from a central
 repository ([`../factory-platform`](../factory-platform)).
 
-APM 0.33.0 warns `Unknown top-level policy key: 'factories'` when it loads
+APM warns `Unknown top-level policy key: 'factories'` when it loads
 this policy. That is expected: the section belongs to apmx.

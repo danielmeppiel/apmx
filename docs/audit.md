@@ -229,8 +229,8 @@ factories:                               # apmx's section
   enforcement: block                     # block (default) or warn, for a staged rollout
 ```
 
-APM 0.33.0 prints `Unknown top-level policy key: 'factories'`. That warning
-is expected and harmless. APM 0.33.0 also reports a policy whose only section
+APM reports `Unknown top-level policy key: 'factories'`. That warning
+is expected and harmless. APM also reports a policy whose only section
 is `factories` as `empty`; apmx still applies its rules and runs
 `apm audit` without a policy, because APM has none to enforce.
 
@@ -541,15 +541,12 @@ For an audit, apmx:
    agent-skills --no-trust-bin --no-policy`. Scripts are disabled
    (`APM_NO_SCRIPTS=1`); no receipt code runs.
 3. Confirms that the reinstall recorded the same content hashes as the
-   receipt's lock. For changed local-path packages, `apm install --frozen`
-   rewrites lock hashes from whatever it finds instead of failing
-   ([microsoft/apm#3194](https://github.com/microsoft/apm/issues/3194)), so
-   apmx compares them and then restores the retained lock bytes. Deployed file
-   hashes are compared by path rather than by owning dependency, because APM
-   0.33.0 can attribute a skill shared by a package and its transitive local
-   dependency to either entry on replay. It also checks that every selected
-   skill body matches the receipt's `bodySha256`, and that the pinned APM
-   derives exactly the receipt's CycloneDX components from the retained lock.
+   receipt's lock, then restores the retained lock bytes. Deployed file hashes
+   are compared by path rather than by owning dependency, since a skill shared
+   by a package and its transitive local dependency can be attributed to either
+   entry. It also checks that each selected context document matches the
+   receipt's `bodySha256`, and that the pinned APM derives exactly the receipt's CycloneDX
+   components from the retained lock.
 4. Runs `apm audit --ci --no-fail-fast` against the retained lock. This covers
    hidden-Unicode content scanning, lock consistency, install-replay drift
    and, with `--policy`, org policy.
@@ -561,17 +558,22 @@ with `--no-policy`. The Policy row reads `none found` (or names the
 factories-only policy); `--format json` records
 `facts.apmAudit.policy: "none (--no-policy)"`. When the policy has APM rules
 (APM reports it `found`), apmx passes that same source to
-`apm audit --ci --policy` and requires evidence that APM actually enforced it. APM skips enforcement with only a warning and exits 0
-when an explicit policy cannot be loaded
-([microsoft/apm#3195](https://github.com/microsoft/apm/issues/3195)), so apmx
-reports such a run as `INCOMPLETE` (exit 2), never as a pass. The temporary
-audit project gets your `origin` remote, so `org` resolves the same way it
-does in your repository.
+`apm audit --ci --policy` and requires the JSON report to say
+`policy.enforced: true`. If policy enforcement cannot be confirmed, apmx
+reports the run as `INCOMPLETE` (exit 2), never as a pass. The temporary audit
+project gets your `origin` remote, so `org` resolves the same way it does in
+your repository.
 
 Local-path dependencies resolve on the auditor's machine at the absolute
 paths recorded in the lock. When those paths do not exist there, the
 dependencies are unavailable (exit 2). Remote dependencies need network and
 package access with your normal APM authentication.
+
+APM 1.0.0 also requires local package hashes for frozen replay. A receipt
+from an older backend may retain a lock without those hashes; it cannot be
+replayed by this backend. To produce a new receipt, refresh the project lock
+with APM 1.0.0 (`apm install --no-frozen`) and run the factory again. This
+does not rewrite the old receipt.
 
 ## What VALID does not mean
 

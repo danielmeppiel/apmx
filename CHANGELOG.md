@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Bundle official APM 1.0.0 instead of 0.33.0. APMX reads the current lockfile
+  formats, verifies v4 package hashes as recorded, and uses APM's explicit
+  policy-enforcement result in dependency audits.
+
 ## 0.8.0 - 2026-11-01
 
 Audit rows name what they check: Dependencies, with the standards checks

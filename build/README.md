@@ -153,15 +153,18 @@ stop marker, which is written only after cleanup observations (or test failure).
 Every gate checks the bundled APM executable hash and version/source against
 release provenance. Before each of the original eight cases, the genuine bundled
 backend installs a private package plus a transitive local skill, producing a real
-lockfile and checked skill bytes. This also establishes APM's normal bootstrap
-configuration before the unchanged-profile snapshot. All isolated HOME,
-config/data/cache, Windows app-data and Copilot profiles must then remain
-byte-identical. An executable `apm` refusal sentinel leads PATH, and the
+lockfile and checked skill bytes. This primes APM before the profile snapshot.
+Package cases allow only APM's content-addressed deployment cache, project
+deployment receipts, and empty lifecycle lock files to be added, and old APM
+project receipts to be collected. Other isolated HOME, config/data/cache,
+Windows app-data and Copilot profile files must remain byte-identical.
+An executable `apm` refusal sentinel leads PATH, and the
 source-only backend override points at that sentinel: frozen execution must
 ignore both and records must identify the exact bundled backend.
 
-A **ninth** package case starts from a genuinely empty profile. It allows only
-official APM's documented bootstrap files, `~/.apm/config.json` and
+A **ninth** package case starts from a genuinely empty profile. In addition
+to the APM install state above, it allows the optional bootstrap files,
+`~/.apm/config.json` and
 `~/.cache/apm/last_version_check` on Unix or
 `~/AppData/Local/apm/cache/last_version_check` on Windows, and rejects every other profile write or
 plugin/hook/service activation. No production HOME rewriting, credential
@@ -185,14 +188,10 @@ must match the original sources. An unselected dependency's skill and an unsuppo
 must be absent from the prompt and the entire producer workspace; the supporting script must
 never execute. The original single-skill gates remain separate.
 
-Completed single-skill package cases must now deliver the standard evidence
-package and print its paths. The mixed-ASF fixture deliberately retains
-overlapping direct/transitive local references: pinned APM 0.33.0 exports
-duplicate component identities for them. That case requires explicit
-evidence-delivery refusal (command exit 23), no published package, and an
-unchanged canonical COMPLETE outcome (exit 0). It still checks every original
-import, consumer-lock, artifact, cleanup and non-activation assertion. Other
-delivery failures do not satisfy this expected refusal.
+Completed package cases must deliver and audit the standard evidence package.
+The mixed-ASF fixture retains overlapping direct/transitive local references;
+APM 1.0.0 resolves those references to a single package identity. The case
+still checks the imports, consumer lock, artifacts, cleanup, and non-activation.
 
 An additional **factory** case previews a directory without creating execution
 state or invoking the producer, then executes two dependent contracts. The first
