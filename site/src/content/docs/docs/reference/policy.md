@@ -9,7 +9,7 @@ APMX has no policy file of its own. It reads APM's `apm-policy.yml` and owns
 exactly one top-level key, `factories`. Of APM's keys it reads only
 top-level `enforcement` (only `off` matters) and `extends`.
 
-APM 0.33.0 warns `Unknown top-level policy key: 'factories'`. That is
+APM warns `Unknown top-level policy key: 'factories'`. That is
 expected.
 
 ## Keys
@@ -122,7 +122,7 @@ With `--offline`:
 APM's keys are enforced by APM, inside the audit's Dependencies row
 (`apm audit --ci --policy <source>`), and only when APM reports the policy as
 `found`, that is, when it has APM rules. A policy with only a `factories`
-section is reported by APM 0.33.0 as `empty`, and `apm audit` then runs with
+section is reported by APM as `empty`, and `apm audit` then runs with
 `--no-policy`. JSON shows which: `facts.apmAudit.policy` is
 `"none (--no-policy)"` for the demo shop's factories-only policy.
 

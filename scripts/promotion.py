@@ -35,7 +35,7 @@ VERIFICATION_ARTIFACT = "verified-native-draft"
 VERIFICATION_FILE = "verified-draft.json"
 VERIFICATION_SCHEMA = "apmx-verified-native-draft/1"
 # Release jobs sparse-check out scripts/ only; tests bind this to src/apmx/apm-backend.json.
-APM_BACKEND_VERSION = "0.33.0"
+APM_BACKEND_VERSION = "1.0.0"
 
 
 def gh_json(*args: str):

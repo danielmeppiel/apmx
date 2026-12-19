@@ -325,8 +325,7 @@ def main(argv: list[str] | None = None) -> int:
                 Path(os.environ["APMX_RUN_ROOT"]), os.environ.get("APMX_DELIVERY", "."), args.output
             )
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-                for key, value in values.items():
-                    stream.write(f"{key}={value}\n")
+                stream.writelines(f"{key}={value}\n" for key, value in values.items())
             print(
                 f"Receipt of record sha256:{values['receipt'][:12]}.. (definition "
                 f"sha256:{values['definition'][:12]}..); delivery under '{values['prefix'] or '.'}'"

@@ -24,12 +24,16 @@ _EXCLUDED_ROOT_FILES = {_APM_PIN_MARKER}
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 
 
-def _hash_package_entries(entries: Iterable[tuple[str, bytes]]) -> str:
+def _hash_package_entries(entries: Iterable[tuple[str, bytes]], *, framed: bool = False) -> str:
     """Hash the canonical, POSIX-path-sorted package preimage."""
     hasher = hashlib.sha256()
     for relative_path, raw in entries:
         hasher.update(relative_path.encode("utf-8"))
-        hasher.update(raw)
+        if framed:
+            hasher.update(b"\0")
+            hasher.update(hashlib.sha256(raw).digest())
+        else:
+            hasher.update(raw)
     return f"sha256:{hasher.hexdigest()}"
 
 

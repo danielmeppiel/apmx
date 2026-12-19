@@ -317,11 +317,11 @@ def resolve_installed_skills(
             if origin.is_absolute() and origin.exists():
                 bounded_tree(origin, limits)
         managed_metadata = ()
-        if locked.source != "local":
-            if not locked.resolved_commit or not locked.content_hash:
-                raise ContractError(
-                    "Git import needs a locked commit and package hash.", code="import_drift"
-                )
+        if locked.source != "local" and (not locked.resolved_commit or not locked.content_hash):
+            raise ContractError(
+                "Git import needs a locked commit and package hash.", code="import_drift"
+            )
+        if locked.content_hash:
             managed_metadata = verify_inventory_package(project_root, locked, lock, limits)
         for path, kind, context_name in contexts:
             if path in seen_paths:
@@ -362,7 +362,7 @@ def resolve_installed_skills(
                     source_digest=hashlib.sha256(raw).hexdigest(),
                     lock_identity=locked.get_unique_key(),
                     resolved_commit=locked.resolved_commit,
-                    verified_package_hash=locked.content_hash if locked.source != "local" else None,
+                    verified_package_hash=locked.content_hash,
                     assurance="observed-local-source"
                     if locked.source == "local"
                     else "locked-package-hash",

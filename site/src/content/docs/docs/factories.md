@@ -73,7 +73,7 @@ dependencies:
 ```
 
 Run a package straight from Git with `apmx --from owner/repo[/path]#ref`.
-APM 0.33.0 is bundled with APMX; you do not install it.
+APM is bundled with APMX; you do not install it separately.
 
 ## Where a factory runs
 

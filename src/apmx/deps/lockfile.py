@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..core.host_providers import accepted_host_types
@@ -13,10 +14,20 @@ from ..models.dependency.reference import (
     build_canonical_dependency_string,
     build_dependency_unique_key,
 )
+from ..utils.path_security import validate_path_segments
 
 _ALLOWED_HOST_TYPES = set(accepted_host_types())
 _ALLOWED_EXEC_STATUS = {"deployed", "gated_pending_approval", "denied", "absent"}
-SUPPORTED_LOCKFILE_VERSIONS = frozenset({"1", "2"})
+SUPPORTED_LOCKFILE_VERSIONS = frozenset({"1", "2", "3", "4"})
+FRAMED_CONTENT_HASH_VERSION = "4"
+_LICENSE_NAME = re.compile(r"LICENSE(?:\..+)?|COPYING|NOTICE", re.IGNORECASE)
+
+
+def _carried_license_path(value: object) -> bool:
+    if not isinstance(value, str) or "\\" in value or PurePosixPath(value).is_absolute():
+        return False
+    validate_path_segments(value, context="carried license", reject_empty=True)
+    return _LICENSE_NAME.fullmatch(PurePosixPath(value).name) is not None
 
 
 @dataclass
@@ -102,6 +113,8 @@ def require_supported_lockfile_version(data: object) -> str:
     if not isinstance(data, dict):
         raise LockfileFormatError("Lockfile root must be a mapping")
     version = data.get("lockfile_version", "1")
+    if type(version) is int:
+        version = str(version)
     if not isinstance(version, str) or version not in SUPPORTED_LOCKFILE_VERSIONS:
         supported = ", ".join(sorted(SUPPORTED_LOCKFILE_VERSIONS))
         raise UnsupportedLockfileVersionError(
@@ -264,6 +277,27 @@ class LockedDependency:
             declaring_parent=self.declaring_parent,
             anchored_local_path=self.anchored_local_path,
         )
+
+    def carried_license_hashes(self) -> dict[str, str]:
+        """Return the exact license copies that APM excludes from the package hash."""
+        records = self._unknown_fields.get("carried_licenses", [])
+        if not isinstance(records, list):
+            raise LockfileFormatError("Carried license records must be a list.")
+        hashes = {}
+        for record in records:
+            if not isinstance(record, dict):
+                raise LockfileFormatError("Invalid carried license record.")
+            path, source, digest = record.get("path"), record.get("source"), record.get("hash")
+            if (
+                not _carried_license_path(path)
+                or not _carried_license_path(source)
+                or not isinstance(digest, str)
+                or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None
+                or path in hashes
+            ):
+                raise LockfileFormatError("Invalid carried license record.")
+            hashes[path] = digest
+        return hashes
 
     def get_canonical_dependency_string(self) -> str:
         """Host-blind canonical key for filesystem / orphan-detection matching.

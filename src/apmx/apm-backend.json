@@ -1,43 +1,43 @@
 {
   "schema": "apmx-apm-backend/1",
   "repository": "microsoft/apm",
-  "version": "0.33.0",
-  "source_commit": "18c4c43c924ceae890fe0f2038806690e5b2d6c8",
+  "version": "1.0.0",
+  "source_commit": "0bed940a8fc4319254c7b32b29ef09de7eed03cc",
   "assets": {
     "linux-x86_64": {
       "archive": "apm-linux-x86_64.tar.gz",
-      "sha256": "e6374402c74318f7c8bef97a90d8572d049fdab0dc3871492c6b0647ae9e881f",
+      "sha256": "19e4091189cbd644d55b9371a9b5f6b55a627b974d7ca3c59d1176e979e7a50d",
       "root": "apm-linux-x86_64",
       "executable": "apm",
-      "version_output": "Agent Package Manager (APM) CLI version 0.33.0 (18c4c43)"
+      "version_output": "Agent Package Manager (APM) CLI version 1.0.0 (0bed940)"
     },
     "linux-arm64": {
       "archive": "apm-linux-arm64.tar.gz",
-      "sha256": "ac40dd0efd1af35a56847beedde96854530d2f54851e026728da017d3af827f8",
+      "sha256": "c479ba3047cee416cae30689239d6ea4ed38d5eada3a7bf71da2d76b44d7c25b",
       "root": "apm-linux-arm64",
       "executable": "apm",
-      "version_output": "Agent Package Manager (APM) CLI version 0.33.0 (18c4c43)"
+      "version_output": "Agent Package Manager (APM) CLI version 1.0.0 (0bed940)"
     },
     "macos-x86_64": {
       "archive": "apm-darwin-x86_64.tar.gz",
-      "sha256": "a192f5915b44dac0f7aed9574a98e34e7cda96607760999e4601d1fde773c4f9",
+      "sha256": "ab8f94cfb8bb30821a4d2e06ef2fa9eb9ce13734cf39a323b753855970b5ad2f",
       "root": "apm-darwin-x86_64",
       "executable": "apm",
-      "version_output": "Agent Package Manager (APM) CLI version 0.33.0 (18c4c43)"
+      "version_output": "Agent Package Manager (APM) CLI version 1.0.0 (0bed940)"
     },
     "macos-arm64": {
       "archive": "apm-darwin-arm64.tar.gz",
-      "sha256": "312002dca9e1410557bc0da414b7d9bc8438c905c6573e81c06370fde9910857",
+      "sha256": "0affcf7bef171c4725374c6b02b4f48d66a9a5b247c6b8b4b5a2ab605b52671f",
       "root": "apm-darwin-arm64",
       "executable": "apm",
-      "version_output": "Agent Package Manager (APM) CLI version 0.33.0 (18c4c43)"
+      "version_output": "Agent Package Manager (APM) CLI version 1.0.0 (0bed940)"
     },
     "windows-x86_64": {
       "archive": "apm-windows-x86_64.zip",
-      "sha256": "ab0fba071ef9c04a72fc2c13314f71ebd10fdb599ba3c985a09f5ba38095d0a1",
+      "sha256": "8b25105ca4b6b910e86b3d2a55e111617efebba69c057d84c709ce9213fc3eab",
       "root": "apm-windows-x86_64",
       "executable": "apm.exe",
-      "version_output": "Agent Package Manager (APM) CLI version 0.33.0"
+      "version_output": "Agent Package Manager (APM) CLI version 1.0.0"
     }
   }
 }

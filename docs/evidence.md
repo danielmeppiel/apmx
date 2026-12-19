@@ -143,10 +143,9 @@ capabilities without a retained lock refuses export rather than claiming zero
 dependencies. The command exits **23** while its canonical execution record
 remains COMPLETE; `--plan` never exports. See [execution outcomes](results.md).
 
-One observed APM limitation (0.30.0 through the pinned 0.33.0) is overlapping
-direct and transitive local references: the official export can contain
-duplicate components with the same `bom-ref`. CycloneDX rejects the duplicate
-inventory, and APMX reports delivery failure rather than deduplicating it.
+Older locks with overlapping direct and transitive local references can export
+duplicate components with the same `bom-ref`. APMX still refuses ambiguous
+inventory rather than deduplicating it.
 
 ## Export again without inference
 

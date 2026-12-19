@@ -72,8 +72,8 @@ from apmx.install.apm_backend import PIN_PATH, locate_backend
 from apmx.contracts.models import ContractError
 pin = json.loads(PIN_PATH.read_text())
 assert pin["schema"] == "apmx-apm-backend/1"
-assert pin["version"] == "0.33.0"
-assert pin["source_commit"] == "18c4c43c924ceae890fe0f2038806690e5b2d6c8"
+assert pin["version"] == "1.0.0"
+assert pin["source_commit"] == "0bed940a8fc4319254c7b32b29ef09de7eed03cc"
 os.environ.pop("APMX_APM_BACKEND", None)
 os.environ["PATH"] = str(Path.cwd())
 try:

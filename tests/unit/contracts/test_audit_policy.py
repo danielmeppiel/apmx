@@ -246,8 +246,8 @@ def test_repository_file_is_loaded_through_apm(tmp_path) -> None:
     assert reader.calls[0] == ("status", source)
 
 
-def test_apm_0_33_empty_outcome_still_carries_apmx_rules(tmp_path) -> None:
-    """APM 0.33.0 reports a factories-only policy as empty; that must not drop the rules."""
+def test_apm_empty_outcome_still_carries_apmx_rules(tmp_path) -> None:
+    """APM reports a factories-only policy as empty; that must not drop the rules."""
     path = tmp_path / "apm-policy.yml"
     path.write_text("factories:\n  require_signed: true\n")
     source = str(path.resolve())

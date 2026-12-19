@@ -51,14 +51,14 @@ def test_native_package_import_record_and_retained_bytes(fixture):
         str(package), _contract(package), caller_root=caller, planning=False, limits=LIMITS
     ) as source:
         plan = plan_contract(Path(_contract(package)), caller, harness="copilot", source=source)
-        assert plan.apm_backend["version"] == "0.33.0"
+        assert plan.apm_backend["version"] == "1.0.0"
         assert len(plan.imported_skills) == 1
         assert plan.imported_skills[0].version == "0.1.0"
         store = AttemptStore.create(plan)
         record = json.loads(store.record_path.read_text())
         assert record["imports"][0]["version"] == "0.1.0"
         lock = Path(record["source"]["retained"]["apm.lock.yaml"])
-        assert b"apm_version: 0.33.0" in lock.read_bytes()
+        assert b"apm_version: 1.0.0" in lock.read_bytes()
         assert hashlib.sha256(lock.read_bytes()).hexdigest() == record["lock_sha256"]
         assert "depth: 2" in lock.read_text()
     assert source_hash(package, LIMITS) == before
@@ -474,7 +474,7 @@ def test_native_source_bootstrap_accepts_null_consumer_dependencies(fixture, mon
         str(package), _contract(package), caller_root=caller, planning=False, limits=LIMITS
     ) as source:
         assert source.root.is_dir()
-        assert source.apm_backend["version"] == "0.33.0"
+        assert source.apm_backend["version"] == "1.0.0"
         assert source.imports_root == stages[0]
         assert (source.imports_root / "apm.lock.yaml").is_file()
     assert manifest.read_bytes() == before

@@ -14,7 +14,7 @@ APM owns its own keys and enforces them in the Dependencies row (``apm audit
 reads it from the raw documents itself; it never reads or reinterprets APM's
 keys (except top-level ``enforcement: off`` and ``extends``). The bundled APM
 is reused only to locate the policy and to say whether it loads
-(``apm policy status --json``). APM 0.33.0 warns that ``factories`` is an
+(``apm policy status --json``). APM warns that ``factories`` is an
 unknown top-level key; that is expected and harmless. It also reports a policy
 whose only section is ``factories`` as ``empty``, so ``empty`` never means
 "no policy" here when a ``factories`` section exists.

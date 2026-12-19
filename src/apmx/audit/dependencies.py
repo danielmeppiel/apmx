@@ -5,7 +5,7 @@ the exact ``apm.yml`` and ``apm.lock.yaml`` used by the run inline, bound by
 digest. They are staged into a fresh
 temporary project, and the bundled pinned APM runs ``apm install --frozen``
 followed by ``apm audit --ci``. APMX then confirms that the reinstall did not
-change any recorded content hash, that selected skill bodies match the
+change any recorded content hash, that selected context documents match the
 receipt, and that the pinned APM derives the receipt's CycloneDX components
 from the retained lock. No receipt code is executed: APM runs with scripts
 disabled and without bin/ deployment, and the temporary project is removed.
@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from apmx.contracts.context_layout import NATIVE_SKILL_ROOTS, is_native_skill_name
+from apmx.contracts.imports import _read_bytes
 from apmx.contracts.models import ContractError, ContractLimits, ProcessRequest
 from apmx.contracts.process import supervise_process
 from apmx.contracts.stream import safe_text
@@ -31,23 +33,6 @@ from . import verifier
 
 PASS, WARN, FAIL, UNAVAILABLE = "pass", "warn", "fail", "unavailable"
 _LOCK_NAMES = ("apm.lock.yaml", "apm.lock")
-# `apm audit --ci` checks that run without any policy (APM 0.30.0-0.33.0). Any other check
-# name proves that a policy was actually loaded and enforced.
-_BASELINE_CHECKS = frozenset(
-    {
-        "lockfile-exists",
-        "manifest-missing",
-        "ref-consistency",
-        "deployment-ledger-owners",
-        "deployed-files-present",
-        "no-orphaned-packages",
-        "skill-subset-consistency",
-        "config-consistency",
-        "content-integrity",
-        "includes-consent",
-        "drift",
-    }
-)
 _OUTPUT_BYTES = 8 * 1024 * 1024
 _DIAGNOSTIC_BYTES = 64 * 1024
 
@@ -118,6 +103,15 @@ def _last_line(capture: _Bounded) -> str:
     return safe_text(text, limit=200).encode("ascii", errors="replace").decode("ascii")
 
 
+def _frozen_local_content_changed(capture: _Bounded) -> bool:
+    errors = capture.stderr.decode("utf-8", errors="replace").splitlines()
+    details = " ".join(capture.stdout.decode("utf-8", errors="replace").split())
+    return (
+        "[x] --frozen: local dependency content does not match apm.lock.yaml." in errors
+        and "' content differs from its locked snapshot" in details
+    )
+
+
 def _run(
     argv: list[str], cwd: Path, env: Mapping[str, str], limits: ContractLimits
 ) -> tuple[bool, int | None, _Bounded]:
@@ -153,9 +147,8 @@ def _hashes(lock_raw: bytes) -> dict[str, tuple]:
 def _deployed(lock_raw: bytes) -> tuple[dict[str, frozenset], dict[str, str]]:
     """Deployed file hashes by path, with an owning dependency for diagnostics.
 
-    APM 0.33.0 may attribute a skill shared by a package and its transitive local
-    dependency to a different owner on frozen replay; the deployed bytes, not the
-    ledger owner, are the content identity.
+    A shared skill can be attributed to a different owner on frozen replay;
+    the deployed bytes, not the ledger owner, are the content identity.
     """
     data = load_yaml_str(lock_raw.decode("utf-8")) or {}
     hashes: dict[str, set] = {}
@@ -188,6 +181,61 @@ def _components(raw: bytes) -> list[str]:
         json.dumps(item, sort_keys=True, separators=(",", ":"))
         for item in bom.get("components", [])
     )
+
+
+def _replayed_capability(
+    stage: Path, receipt: verifier.Receipt, binding: dict, lock: LockFile, limits: ContractLimits
+) -> bool:
+    from apmx.contracts.evidence import _matches_component
+
+    name = binding["capability"]
+    digest = binding["bodySha256"]
+    if receipt.definition is None:
+        # A detached receipt without the definition blob carries only the logical name.
+        if not is_native_skill_name(name):
+            return False
+        paths = [stage / NATIVE_SKILL_ROOTS[0] / name / "SKILL.md"]
+    else:
+        identity = binding["lockIdentity"]
+        if not isinstance(identity, str):
+            return False
+        locked = lock.get_dependency(identity)
+        if locked is None or (
+            locked.content_hash != binding["packageHash"]
+            or locked.resolved_commit != binding["commit"]
+            or locked.resolved_hash != binding["registryHash"]
+        ):
+            return False
+        if not any(
+            item.get("bom-ref") == binding["bomRef"] and _matches_component(item, locked)
+            for item in receipt.bom.get("components", [])
+        ):
+            return False
+        root = locked.to_dependency_ref().get_install_path(stage / "apm_modules")
+        relatives = [
+            cap.get("source_relative_path")
+            for record in receipt.definition["stages"]
+            for cap in record["capabilities"]
+            if cap["name"] == name
+            and cap["sha256"] == digest
+            and cap["verified_package_hash"] == locked.content_hash
+            and cap["resolved_commit"] == locked.resolved_commit
+            and cap["resources"] == binding["resources"]
+        ]
+        if not relatives or not all(
+            isinstance(relative, str) and verifier.safe_path(relative.removeprefix(".apm/"))
+            for relative in relatives
+        ):
+            return False
+        paths = [root / relative for relative in dict.fromkeys(relatives)]
+
+    try:
+        return all(
+            _sha(_read_bytes(path, maximum=limits.source_bytes, root=stage)) == digest
+            for path in paths
+        )
+    except ContractError:
+        return False
 
 
 def _adopt_origin(stage: Path, origin: str) -> None:
@@ -289,6 +337,10 @@ def audit_dependencies(
                 limits,
             )
             if not finished or code != 0:
+                if finished and code == 1 and _frozen_local_content_changed(capture):
+                    return Dependencies(
+                        FAIL, f"{label}: reinstalled content differs from the receipt", facts=facts
+                    )
                 return Dependencies(
                     UNAVAILABLE,
                     f"{label}: apm install --frozen could not reinstall them "
@@ -312,11 +364,10 @@ def audit_dependencies(
                     facts={**facts, "drifted": [Path(item).name for item in drifted]},
                 )
             for binding in receipt.bindings:
-                body = stage / ".agents/skills" / binding["capability"] / "SKILL.md"
-                if not body.is_file() or _sha(body.read_bytes()) != binding["bodySha256"]:
+                if not _replayed_capability(stage, receipt, binding, lock, limits):
                     return Dependencies(
                         FAIL,
-                        f"{label}: reinstalled skill {binding['capability']} does not "
+                        f"{label}: reinstalled context {binding['capability']} does not "
                         "match the receipt's bodySha256",
                         facts=facts,
                     )
@@ -337,6 +388,7 @@ def audit_dependencies(
                 report = json.loads(bytes(capture.stdout))
                 passed = report["passed"]
                 checks = report["checks"]
+                policy_report = report.get("policy")
             except (ValueError, KeyError, TypeError):
                 report = None
             if not finished or report is None or code not in (0, 1):
@@ -345,8 +397,9 @@ def audit_dependencies(
                     f"{label}: apm audit --ci did not produce a result ({_last_line(capture)})",
                     facts={**facts, "apmAudit": "unavailable"},
                 )
-            names = {str(item.get("name")) for item in checks if isinstance(item, dict)}
-            if policy and not names - _BASELINE_CHECKS:
+            if policy and not (
+                isinstance(policy_report, dict) and policy_report.get("enforced") is True
+            ):
                 return Dependencies(
                     UNAVAILABLE,
                     f"{label}: policy {safe_text(policy, limit=120)} was not enforced "

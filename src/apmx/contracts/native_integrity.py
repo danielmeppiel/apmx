@@ -1,14 +1,16 @@
-"""Verify native inventory while accounting for APM's late cache markers."""
+"""Verify native inventory while accounting for APM-managed files."""
 
+import hashlib
 import json
 from pathlib import Path
 from typing import NoReturn
 
-from apmx.deps.lockfile import LockedDependency, LockFile
+from apmx.deps.lockfile import FRAMED_CONTENT_HASH_VERSION, LockedDependency, LockFile
 from apmx.install.contract_source_validation import bounded_tree
 from apmx.utils.content_hash import (
     _EXCLUDED_DIRS,
     _EXCLUDED_ROOT_FILES,
+    _canonical_hash_bytes,
     _hash_package_entries,
 )
 from apmx.utils.github_host import is_full_commit_sha
@@ -28,7 +30,7 @@ def verify_inventory_package(
 ) -> tuple[str, ...]:
     """Return only lock-proven managed metadata omitted from the hash preimage.
 
-    APM (0.30 through 0.33) writes each remote root's .apm-pin after recording package hashes.
+    APM may write each remote root's .apm-pin after recording package hashes.
     A nested virtual package's marker therefore changes its ancestor's tree.
     Ordinary package bytes and the original native expected hashes stay authoritative.
     """
@@ -38,6 +40,7 @@ def verify_inventory_package(
 
     if len(inventory.dependencies) > limits.resource_files:
         reject()
+    framed = inventory.lockfile_version == FRAMED_CONTENT_HASH_VERSION
     modules = project_root / "apm_modules"
     roots = [
         (entry, entry.to_dependency_ref().get_install_path(modules))
@@ -68,17 +71,28 @@ def verify_inventory_package(
         if not entry.content_hash or has_symlink_component(project_root, root):
             reject()
         prefix = "" if root == selected_root else root.relative_to(selected_root).as_posix() + "/"
+        try:
+            license_copies = entry.carried_license_hashes()
+        except ValueError:
+            reject()
+        for relative, expected in license_copies.items():
+            raw = files.get(prefix + relative)
+            if raw is None:
+                reject()
+            actual = hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()
+            if f"sha256:{actual}" != expected:
+                reject()
 
         def entries():
             for relative, raw in files.items():
                 if relative.startswith(prefix):
                     local = relative[len(prefix) :]
-                    if local not in _EXCLUDED_ROOT_FILES:
+                    if local not in _EXCLUDED_ROOT_FILES and local not in license_copies:
                         yield local, raw
 
-        if _hash_package_entries(entries()) == entry.content_hash:
-            checked[key] = ()
-            return ()
+        if _hash_package_entries(entries(), framed=framed) == entry.content_hash:
+            checked[key] = tuple(sorted(license_copies))
+            return checked[key]
 
         managed: set[str] = set()
         seen_roots: set[Path] = set()
@@ -107,12 +121,13 @@ def verify_inventory_package(
         if (
             not managed
             or _hash_package_entries(
-                (relative, raw) for relative, raw in entries() if relative not in managed
+                ((relative, raw) for relative, raw in entries() if relative not in managed),
+                framed=framed,
             )
             != entry.content_hash
         ):
             reject()
-        checked[key] = tuple(sorted(managed))
+        checked[key] = tuple(sorted(managed | license_copies.keys()))
         return checked[key]
 
     return verify(selected, selected_root)

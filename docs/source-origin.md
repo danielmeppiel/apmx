@@ -39,7 +39,7 @@ APMX is an independent project, not an official Microsoft or GitHub release.
 
 The `apm experimental enable contracts` prerequisite is removed. Starting with
 0.2.0, release archives bundle the pinned official APM native distribution
-(currently 0.33.0, source commit `18c4c43c924ceae890fe0f2038806690e5b2d6c8`) beneath
+(`1.0.0` on `main`, source commit `0bed940a8fc4319254c7b32b29ef09de7eed03cc`) beneath
 `libexec/apm/` with its own intact `_internal`. The outer executable never looks
 for APM on PATH. No separate APM installation or experimental activation is
 required. Manifests and public lock inventory retain their APM formats.
@@ -89,7 +89,7 @@ Dependency preparation has its own durable, apmx-owned APM lifecycle messages,
 separate from `Preparing files for Copilot` and `Running Copilot`. For example:
 
 ```text
-  [>] Installing packages with APM 0.33.0
+  [>] Installing packages with APM 1.0.0
   Temporary workspace; your project files are unchanged.
   APM > [>] Resolving ./skills/handoff-style...
   [+] Packages ready.
@@ -221,11 +221,12 @@ subdirectory. Checks are captured at `checks/` in private workspaces, never
 copied into or taken from an overlapping consumer resource directory.
 
 These development source routes do not establish archive distribution.
-The pinned APM 0.33.0 backend does not preserve the approved independent
-contract/check trees through its archive routes. Source support must not be
-advertised as a released, archive-installable factory.
+APMX does not support distributing the independent contract/check trees
+through APM archive routes. Use the source routes above.
 
-APM (0.30 through the pinned 0.33.0) adds cache-pin metadata after recording remote package hashes. For
+APMX verifies native package hashes using the encoding selected by the lock
+version. APM-carried license copies are verified against their own recorded
+hashes. APM can add cache-pin metadata after recording remote package hashes. For
 overlapping virtual packages, a child's `.apm-pin` can consequently change its
 parent's installed tree. Verification first requires the ordinary canonical
 package hash. Only on a mismatch may it omit exact, schema-and-commit-validated
