@@ -114,6 +114,7 @@ def test_the_definition_is_that_of_an_ordinary_run(repo, tmp_path, monkeypatch) 
     ordinary = tmp_path / "ordinary"
     shutil.copytree(repo / "job", ordinary)
     _fake_agent(monkeypatch, patch.read_bytes(), "changes.diff")
+    monkeypatch.setattr("apmx.runtime.utils.find_runtime_binary", lambda _: sys.executable)
     run = CliRunner().invoke(main, [str(ordinary), "--on", "copilot", "--allow-host-access"])
     assert run.exit_code == 0, run.output
     assert _definition(_receipts(factory)[0]) == _definition(_receipts(ordinary)[0])
@@ -192,3 +193,27 @@ def test_a_factory_with_another_output_is_refused(repo, tmp_path) -> None:
     assert result.exit_code == 22, result.output
     assert "one contract that produces one file" in " ".join(result.output.split())
     assert not _receipts(factory)
+
+
+def test_a_package_factory_checks_a_change_to_the_callers_folder(
+    repo, tmp_path, monkeypatch
+) -> None:
+    """The factory comes from its package; job/ holds only the product's files."""
+    package = tmp_path / "package"
+    shutil.copytree(repo / "job", package, ignore=shutil.ignore_patterns("src"))
+    (package / "apm.yml").write_text("name: price\nversion: 1.0.0\n")
+    (package / ".apm").mkdir()
+    shutil.rmtree(repo / "job/checks")
+    (repo / "job/change.contract.md").unlink()
+    base = _commit(repo, "product only")
+    _write(repo, {PRICE: "PRICE = 2\n"})
+    head = _commit(repo, "work")
+    _git(repo, "checkout", "-q", base)
+    workspace = tmp_path / "workspace"
+    shutil.copytree(repo / "job", workspace)
+    monkeypatch.chdir(workspace)
+    arguments = ["check", "--change", str(repo / "job"), base, head, "--from", str(package)]
+    result = CliRunner().invoke(main, arguments)
+    assert result.exit_code == 0, result.output
+    parsed, failure = verifier.inspect(_receipts(workspace)[0])
+    assert failure is None and set(parsed.subjects) == {"src/price.py"}
