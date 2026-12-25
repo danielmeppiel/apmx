@@ -169,7 +169,7 @@ class CopilotRuntime:
             argv.extend(("--allow-tool", f"{SERVER}({name})"))
         if seat:
             argv.extend(("--allow-tool", seat.permission))
-            argv.extend(("--session-id", seat.config["session"]))
+            argv.extend(("--session-id", seat.session))
         for name in disabled_servers:
             argv.append(f"--disable-mcp-server={name}")
         if plan.model is not None:
@@ -182,7 +182,13 @@ class CopilotRuntime:
         # `-p` otherwise abandons running subagents 600 s after the main agent's last answer.
         env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(remaining))
         if seat:
-            seat.extend(plugin, remaining)
+            seat.extend(plugin)
+            env["COPILOT_HOOK_ALLOW_LOCALHOST"] = "1"
+            # A proxy can't reach this machine's own address.
+            upper, lower = env.get("NO_PROXY"), env.get("no_proxy")
+            for name, given in (("NO_PROXY", upper or lower), ("no_proxy", lower or upper)):
+                if given != "*":
+                    env[name] = f"{given},127.0.0.1" if given else "127.0.0.1"
         return ProcessRequest(
             argv=tuple(argv),
             cwd=snapshot.producer,
