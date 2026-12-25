@@ -335,8 +335,8 @@ above:
 
 | PR | The gate | Merge state |
 | --- | --- | --- |
-| A signed delivery | [accepts it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818736522) | not recorded |
-| An ordinary change | [refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818727407) | not recorded |
+| A signed delivery | [accepts it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818736522) | `CLEAN` |
+| An ordinary change | [refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818727407) | `BLOCKED` |
 | Brings its own job `audit` that always passes | [refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818714046); GitHub shows both results | `BLOCKED` |
 | The same, from a branch named `981cfd2`, like a short commit SHA | [starts and refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818801000) | `BLOCKED` |
 
