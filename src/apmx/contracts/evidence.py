@@ -621,7 +621,7 @@ def _test_results(report: dict | None) -> dict:
     result: dict[str, list[str]] = {}
 
     def visit(rows: list, prefix: str = "", depth: int = 0) -> None:
-        if not isinstance(rows, list) or len(rows) > 1000 or depth > 8:
+        if not isinstance(rows, list) or depth > 8:
             raise ContractError(
                 "Invalid reported test inventory.", code="check_subject_unavailable"
             )

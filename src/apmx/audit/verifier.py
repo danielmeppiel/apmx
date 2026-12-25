@@ -75,7 +75,6 @@ SCHEMAS = {
 BUNDLED_SCHEMAS = Path(__file__).resolve().parent / "schemas"
 ROWS = ("Integrity", "Factory", "Checks", "Outputs")
 ASSURANCE = "Unsigned content binding and format compatibility, not authenticated attestation."
-MAX_LINES = 4096
 _HEX = re.compile(r"[0-9a-f]{64}")
 _GIT = re.compile(r"[0-9a-f]{40}")
 _STAGE_KEYS = {
@@ -363,7 +362,7 @@ def references(receipt: Receipt) -> list[str]:
 
 
 def _parse_lines(receipt: Receipt) -> None:
-    require(0 < len(receipt.lines) <= MAX_LINES, "The bundle has no statements or too many.")
+    require(bool(receipt.lines), "The bundle has no statements.")
     for number, line in enumerate(receipt.lines, 1):
         envelope = document(line)
         require(

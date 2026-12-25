@@ -103,9 +103,6 @@ class OpenCodeStreamDecoder(ContractStreamDecoder):
         if self._step_message != part["messageID"]:
             self._protocol_failure("OpenCode model-step completion has no matching start.")
             return
-        if len(self._finished_steps) >= 256:
-            self._protocol_failure("OpenCode model-step count exceeded the metadata limit.")
-            return
         self._finished_steps[identifier] = reason
         self._step_message = None
         self._last_reason = reason
