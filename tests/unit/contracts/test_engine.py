@@ -266,23 +266,6 @@ def test_native_reported_failure_cannot_pass_on_os_exit_zero(
     assert record["native_reported_exit_code"] == 7
 
 
-@pytest.mark.parametrize("with_failure", [False, True])
-def test_per_check_timeout_remains_incomplete_without_root_stop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_failure: bool
-) -> None:
-    checks = ((_python_check("failed", "raise SystemExit(1)"),) if with_failure else ()) + (
-        _python_check("slow", "import time; time.sleep(30)"),
-    )
-    original = _plan(tmp_path, checks)
-    plan = replace(original, limits=replace(original.limits, check_seconds=0.2))
-    _fake_adapter(monkeypatch, plan)
-    result = engine.run_contract(plan, logger=ContractLogger(), allow_advisory=True)
-    assert result.outcome == (Outcome.REJECTED if with_failure else Outcome.UNPROVEN)
-    assert result.stop_reason is None
-    assert result.checks[-1].normalized == 2
-    assert result.checks[-1].process.stop_reason == "timeout"
-
-
 def test_lingering_check_child_is_an_operational_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

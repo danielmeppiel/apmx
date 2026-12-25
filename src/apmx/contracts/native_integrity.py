@@ -36,8 +36,6 @@ def verify_inventory_package(
     def reject() -> NoReturn:
         raise ContractError("Installed package hash differs from its native lock.", code=error_code)
 
-    if len(inventory.dependencies) > limits.resource_files:
-        reject()
     modules = project_root / "apm_modules"
     roots = [
         (entry, entry.to_dependency_ref().get_install_path(modules))
@@ -48,18 +46,13 @@ def verify_inventory_package(
     if has_symlink_component(project_root, selected_root):
         reject()
     files: dict[str, bytes] = {}
-    total = 0
-    for relative in bounded_tree(selected_root, limits):
+    for relative in bounded_tree(selected_root):
         path = Path(relative)
         if any(part in _EXCLUDED_DIRS for part in path.parts):
             continue
         if len(path.parts) == 1 and path.name in _EXCLUDED_ROOT_FILES:
             continue
-        raw = _read_bytes(selected_root / path, maximum=limits.file_bytes, root=selected_root)
-        total += len(raw)
-        if total > limits.baseline_bytes:
-            reject()
-        files[relative] = raw
+        files[relative] = _read_bytes(selected_root / path, root=selected_root)
 
     def verify(entry: LockedDependency, root: Path) -> tuple[str, ...]:
         key = entry.get_unique_key()

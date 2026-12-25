@@ -19,6 +19,8 @@ Design
 
 from __future__ import annotations
 
+import os
+import stat
 import urllib.parse as _up
 from pathlib import Path
 
@@ -241,12 +243,10 @@ def ensure_path_within_resolved(path: Path, resolved_base: Path) -> Path:
     return resolved
 
 
-def is_link_or_reparse(path: Path) -> bool:
+def is_link_or_reparse(path: Path | str) -> bool:
     """Include Windows junctions and other reparse points, not only symlinks."""
-    import stat
-
     try:
-        info = path.lstat()
+        info = os.lstat(path)
     except FileNotFoundError:
         return False
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
@@ -256,11 +256,11 @@ def has_symlink_component(base_dir: Path, path: Path) -> bool:
     """Return whether any component is a symlink or Windows reparse point."""
     try:
         relative = path.relative_to(base_dir)
-        current = base_dir
+        current = str(base_dir)
         if is_link_or_reparse(current):
             return True
         for part in relative.parts:
-            current /= part
+            current = os.path.join(current, part)
             if is_link_or_reparse(current):
                 return True
         return False

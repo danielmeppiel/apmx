@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -123,7 +124,7 @@ def _run(
 ) -> tuple[bool, int | None, _Bounded]:
     capture = _Bounded()
     observed = supervise_process(
-        ProcessRequest(tuple(argv), cwd, limits.attempt_seconds, env=env),
+        ProcessRequest(tuple(argv), cwd, math.inf, env=env),
         on_bytes=capture,
         limits=limits,
     )

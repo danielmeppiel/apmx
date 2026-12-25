@@ -117,7 +117,7 @@ on:
           runs, and the change since the commit this workflow runs on is
           checked and signed; the branch must contain that commit. The factory
           needs one contract that produces one file, the patch. Text files
-          only, up to 4 MiB of patch. Not with target-repository.
+          only. Not with target-repository.
         type: string
         default: ""
       target-repository:
@@ -194,10 +194,10 @@ on:
 
 permissions: {}
 
+# No job has a time limit here: GitHub ends one after 6 hours, a contract's budget earlier.
 jobs:
   target:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -295,7 +295,6 @@ jobs:
     needs: target
     if: inputs.branch == ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
     permissions:
       contents: read
     defaults:
@@ -421,7 +420,6 @@ jobs:
       ${{ !cancelled() && needs.target.result == 'success'
       && needs.produce.result == (inputs.branch != '' && 'skipped' || 'success') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -551,7 +549,6 @@ jobs:
     needs: [target, check]
     if: ${{ inputs.attest && !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -606,7 +603,6 @@ jobs:
       ${{ inputs.target-repository != '' && !cancelled() && needs.check.result == 'success'
       && (needs.attest.result == 'success' || !inputs.attest) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
     permissions:
       contents: read
     outputs:

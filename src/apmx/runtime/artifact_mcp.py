@@ -96,8 +96,6 @@ class ArtifactServer:
                 raise ContractError(
                     "Artifact tool arguments do not match its schema.", code="tool_arguments"
                 )
-            if self.state["operations"] >= 64:
-                raise ContractError("Artifact operation limit reached.", code="tool_limit")
             self.state["active"] = name
             self.state["operations"] += 1
             self.save()
@@ -142,10 +140,7 @@ class ArtifactServer:
             destination.write((json.dumps(response, ensure_ascii=True) + "\n").encode("ascii"))
             destination.flush()
 
-        for _ in range(256):
-            frame = source.readline(self.context.limits.frame_bytes + 1)
-            if not frame:
-                return 0
+        while frame := source.readline(self.context.limits.frame_bytes + 1):
             identifier = None
             try:
                 if len(frame) > self.context.limits.frame_bytes:
@@ -193,8 +188,7 @@ class ArtifactServer:
                 self.fail("tool_protocol_error")
                 reply(identifier, error={"code": -32600, "message": str(exc)})
                 return 2
-        self.fail("tool_protocol_limit")
-        return 2
+        return 0
 
 
 def run_server(config: Path) -> int:

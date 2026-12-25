@@ -10,9 +10,9 @@ import re
 import shutil
 from pathlib import Path
 
-from .models import ContractError, ContractLimits
+from .models import ContractError
 from .process import local_git
-from .workspace import _path, _read
+from .workspace import _entry, _path, _read
 
 REPORT_SCHEMAS = frozenset({"software-factory-document/2", "software-factory-check/1"})
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -63,11 +63,9 @@ def inventory_digest(files: dict) -> str:
 
 
 def _inventory(files: dict) -> None:
-    limits = ContractLimits()
-    if not isinstance(files, dict) or len(files) > limits.baseline_files:
-        raise _refuse("The checker subject inventory is invalid or oversized.")
+    if not isinstance(files, dict):
+        raise _refuse("The checker subject inventory is invalid.")
     names = set()
-    size = 0
     for name, item in files.items():
         if (
             not isinstance(name, str)
@@ -79,14 +77,11 @@ def _inventory(files: dict) -> None:
             or not isinstance(item["sha256"], str)
             or _SHA256.fullmatch(item["sha256"]) is None
             or type(item["size"]) is not int
-            or not 0 <= item["size"] <= limits.file_bytes
+            or item["size"] < 0
         ):
             raise _refuse("The checker subject contains an invalid file identity.")
         _path(Path.cwd(), name)
         names.add(name.casefold())
-        size += item["size"]
-    if size > limits.baseline_bytes:
-        raise _refuse("The checker subject exceeds the captured byte limit.")
 
 
 def verify_inventory(root: Path, files: dict) -> None:
@@ -94,7 +89,7 @@ def verify_inventory(root: Path, files: dict) -> None:
     _inventory(files)
     for name, expected in files.items():
         try:
-            _, observed = _read(root, name, expected["size"])
+            observed = _entry(root, name)
         except OSError as exc:
             raise _refuse("A checker subject reference is unavailable.") from exc
         if observed.sha256 != expected["sha256"] or observed.size != expected["size"]:
@@ -105,7 +100,7 @@ def document_subject(report: dict, source: Path, outputs: tuple[str, ...]) -> tu
     """Select the exact assessed document; matching an aggregate output hash is invalid."""
     matches = []
     for name in outputs:
-        _, observed = _read(source, name, ContractLimits().output_bytes)
+        observed = _entry(source, name)
         if observed.sha256 == report.get("sha256"):
             matches.append(name)
     if len(matches) != 1:
@@ -118,8 +113,7 @@ def document_subject(report: dict, source: Path, outputs: tuple[str, ...]) -> tu
 
 
 def _patch(source: Path, name: str, expected: str) -> Path:
-    _, actual = _read(source, name, ContractLimits().output_bytes)
-    if actual.sha256 != expected:
+    if _entry(source, name).sha256 != expected:
         raise _refuse("The checker patch does not match retained bytes.")
     return _path(source, name)
 
@@ -128,14 +122,9 @@ def _tree(root: Path) -> dict:
     """Inventory only a bounded owned reconstruction, including unexpected files."""
     entries = {}
     pending = [root]
-    count = 0
-    limits = ContractLimits()
     while pending:
         directory = pending.pop()
         for path in directory.iterdir():
-            count += 1
-            if count > limits.baseline_files * 2:
-                raise _refuse("Reconstructed candidate exceeds the path limit.")
             if path == root / ".git":
                 continue
             if path.is_symlink():
@@ -144,7 +133,7 @@ def _tree(root: Path) -> dict:
                 pending.append(path)
             else:
                 name = path.relative_to(root).as_posix()
-                _, entry = _read(root, name, limits.file_bytes)
+                entry = _entry(root, name)
                 entries[name] = {"sha256": entry.sha256, "size": entry.size}
     _inventory(entries)
     return entries

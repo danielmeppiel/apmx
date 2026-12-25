@@ -95,7 +95,7 @@ Where each fact lives, and why:
   LF), exactly as in v1, so `factories.allow` pins keep working. The definition
   itself is a byproduct in `evidence/` (`apmx audit --explain factory`). It
   covers exact contract bytes, declared checks, checker resources, selected
-  capability content and pins, limits, repair budgets and resolved APM
+  capability content and pins, repair budgets and resolved APM
   dependencies; not harness, model, clocks or paths.
 - **Stages.** `internalParameters.stages[]` (SLSA's slot for settings the
   platform chose) records each contract's harness, the version it reported

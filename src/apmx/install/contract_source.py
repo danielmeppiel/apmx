@@ -66,7 +66,7 @@ def _private_root(caller_root: Path, original_root: Path | None) -> Iterator[Pat
 def _original_bytes(root: Path, limits: ContractLimits) -> tuple[bytes, bytes | None]:
     manifest = _read_bytes(root / "apm.yml", maximum=limits.source_bytes, root=root)
     path = resolve_lockfile_path_for_read(root, read_only=True)
-    lock = _read_bytes(path, maximum=limits.file_bytes, root=root) if path.exists() else None
+    lock = _read_bytes(path, root=root) if path.exists() else None
     return manifest, lock
 
 
@@ -243,7 +243,7 @@ def prepare_contract_source(
             if has_symlink_component(Path(path.anchor), path):
                 raise ContractError("Local package contains a symlink.", code="source_escape")
             original = path.resolve()
-            original_hash = source_hash(original, limits)
+            original_hash = source_hash(original)
             manifest, lock_bytes = _original_bytes(original, limits)
             read_lock(original, limits)
             contracts = _entry_contracts(original, contract_relative_path, factory, limits)
@@ -288,7 +288,7 @@ def prepare_contract_source(
                 contract_relative_path,
                 package_ref,
                 locked.resolved_commit,
-                source_hash(root, limits),
+                source_hash(root),
                 "locked-package-hash",
                 imports_root=caller_root,
                 managed_metadata=managed_metadata,
@@ -362,7 +362,7 @@ def prepare_contract_source(
                 )
             root, locked, managed_metadata = _selected_source(stage, requested, limits)
             _entry_contracts(root, contract_relative_path, factory, limits)
-            if original and source_hash(original, limits) != original_hash:
+            if original and source_hash(original) != original_hash:
                 raise ContractError(
                     "Original package changed during preparation.", code="source_changed"
                 )
@@ -371,9 +371,9 @@ def prepare_contract_source(
                 contract_relative_path,
                 package_ref,
                 locked.resolved_commit,
-                original_hash or source_hash(root, limits),
+                original_hash or source_hash(root),
                 "observed-local-source" if original else "observed-resolved-source",
-                prepared_hash=source_hash(root, limits),
+                prepared_hash=source_hash(root),
                 original_root=original,
                 original_manifest=manifest,
                 original_lock=lock_bytes,

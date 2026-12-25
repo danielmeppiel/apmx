@@ -241,6 +241,7 @@ def test_existing_receipt_is_never_overwritten(tmp_path, monkeypatch, name) -> N
 def test_definition_excludes_runtime_clocks_paths_but_binds_goals(tmp_path, monkeypatch) -> None:
     _, result = _execute(tmp_path, monkeypatch)
     first = evidence._definition((result,), [])
+    assert not any("limits" in stage for stage in first["stages"])
     path = result.run_directory / "record.json"
     data = json.loads(path.read_bytes())
     data.update(

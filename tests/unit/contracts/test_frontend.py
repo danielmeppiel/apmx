@@ -158,22 +158,15 @@ def test_parsing_bounds_nesting_and_source_before_construction(tmp_path: Path) -
         parse_contract(source(tmp_path), limits=ContractLimits(source_bytes=8))
     with pytest.raises(ContractError):
         parse_contract(source(tmp_path, "needs: " + "[" * 1000 + "x" + "]" * 1000))
-    with pytest.raises(ContractError):
-        parse_contract(
-            source(
-                tmp_path,
-                "produces: out\nverify: {ok: 'true'}\nneeds: ["
-                + ", ".join(f"in{i}" for i in range(17))
-                + "]",
-            )
-        )
-    with pytest.raises(ContractError):
-        parse_contract(
-            source(
-                tmp_path,
-                "produces: out\nverify:\n" + "".join(f"  c{i}: 'true'\n" for i in range(9)),
-            )
-        )
+
+
+def test_a_contract_can_name_many_inputs_outputs_and_checks(tmp_path: Path) -> None:
+    names = {field: [f"{field}{i}" for i in range(300)] for field in ("needs", "produces")}
+    fields = "".join(f"{field}: [{', '.join(found)}]\n" for field, found in names.items())
+    checks = "".join(f"  c{i}: 'true'\n" for i in range(300))
+    contract = parse_contract(source(tmp_path, f"{fields}verify:\n{checks}"))
+    assert list(contract.needs) == names["needs"] and list(contract.outputs) == names["produces"]
+    assert len(contract.checks) == 300
 
 
 def test_plan_reads_without_native_probe_install_config_or_writes(

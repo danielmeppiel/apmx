@@ -1,6 +1,7 @@
 """Bounded POSIX process-group observation for native contract attempts."""
 
 import contextlib
+import math
 import os
 import selectors
 import shutil
@@ -307,11 +308,10 @@ def _supervise_posix(
 def local_git(
     root: Path,
     *arguments: str,
-    maximum_bytes: int = 8 * 1024 * 1024,
     accepted_codes: tuple[int, ...] = (0,),
-    timeout_seconds: float = 30,
+    timeout_seconds: float = math.inf,
 ) -> bytes:
-    """Run a bounded local Git operation without inherited hooks or Git overrides."""
+    """Run a local Git operation without inherited hooks or Git overrides."""
     try:
         executable = get_git_executable()
     except FileNotFoundError as exc:
@@ -329,10 +329,7 @@ def local_git(
     errors = bytearray()
 
     def receive(stream: str, chunk: bytes) -> None:
-        destination = output if stream == "stdout" else errors
-        if len(destination) + len(chunk) > maximum_bytes:
-            raise ContractError("Local Git output exceeded its limit.", code="git_output_limit")
-        destination.extend(chunk)
+        (output if stream == "stdout" else errors).extend(chunk)
 
     observation = supervise_process(
         ProcessRequest(

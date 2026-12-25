@@ -781,7 +781,7 @@ jobs:
 - **The patch.** `apmx check --change DIRECTORY BASE HEAD [FACTORY]` makes it
   from Git's objects and hands it to the factory as its output. The factory
   must have one contract that produces one file, for example `produces:
-  changes.diff`. The patch can have 4 MiB and hold UTF-8 text files only.
+  changes.diff`. The patch can hold UTF-8 text files only.
   Binary files, links, submodules, changed file modes, new executable files and
   files outside the factory's directory are refused by name.
 - **Control files.** The run refuses a change to a contract, its `checks/`,

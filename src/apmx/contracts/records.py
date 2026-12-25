@@ -124,23 +124,6 @@ def _json_value(value: object) -> object:
     return value
 
 
-def _limit_identity(plan: LeafPlan) -> dict:
-    """Preserve the scalar limit shape when inventory limits are inapplicable."""
-    defaults = ContractLimits()
-    omitted = (
-        {"output_files", "output_total_bytes"}
-        if isinstance(plan.contract.produces, str)
-        and plan.limits.output_files == defaults.output_files
-        and plan.limits.output_total_bytes == defaults.output_total_bytes
-        else set()
-    )
-    return {
-        field.name: getattr(plan.limits, field.name)
-        for field in fields(plan.limits)
-        if field.name not in omitted
-    }
-
-
 def _allocate_directory(caller: Path, family: str) -> tuple[str, Path]:
     parent = caller / ".apm" / family
     if has_symlink_component(caller, parent):
@@ -213,7 +196,7 @@ def _record_bytes(path: Path, limits: ContractLimits) -> tuple[dict, str]:
             result[key] = value
         return result
 
-    raw, entry = _read(path.parent, path.name, limits.file_bytes)
+    raw, entry = _read(path.parent, path.name)
 
     def finite(value: str) -> float:
         number = float(value)
@@ -249,7 +232,7 @@ def _validate_retained_provenance(
     limits: ContractLimits,
 ) -> None:
     """Check the canonical captured inventory, not merely its descriptive digest fields."""
-    from .workspace import _read
+    from .workspace import _entry
 
     try:
         source = data["source"]
@@ -257,7 +240,6 @@ def _validate_retained_provenance(
         names = [entry.relative_path for entry in entries]
         if (
             not entries
-            or len(entries) > limits.baseline_files
             or any(not isinstance(name, str) for name in names)
             or len(set(names)) != len(names)
             or "contract.contract.md" not in names
@@ -269,9 +251,7 @@ def _validate_retained_provenance(
         ):
             raise ValueError("Retained provenance inventory differs from its capture.")
         for entry in entries:
-            if type(entry.size) is not int or not 0 <= entry.size <= limits.file_bytes:
-                raise ValueError("Retained provenance size is invalid.")
-            _, observed = _read(directory / "source", entry.relative_path, entry.size)
+            observed = _entry(directory / "source", entry.relative_path)
             # Capture records the requested read-only mode; Windows reports it differently.
             if not _same_json(_json_value(entry), replace(observed, mode=0o400)):
                 raise ValueError("Retained provenance bytes differ from their capture.")
@@ -288,7 +268,7 @@ def _retained_artifacts(
     data: dict, directory: Path, limits: ContractLimits
 ) -> tuple[Artifact, ...]:
     """Validate every member and the whole result, even for a subset consumer."""
-    from .workspace import _path, _read, artifact_inventory_digest
+    from .workspace import _entry, _path, artifact_inventory_digest
 
     try:
         _validate_version(data)
@@ -302,7 +282,7 @@ def _retained_artifacts(
             if set(raw) != {"files", "sha256"}:
                 raise ValueError("Unknown artifact inventory shape.")
             rows = raw["files"]
-        if not isinstance(rows, list) or not 1 <= len(rows) <= limits.output_files:
+        if not isinstance(rows, list) or not rows:
             raise ValueError("Invalid retained artifact inventory.")
         if any(
             not isinstance(row, dict)
@@ -312,8 +292,6 @@ def _retained_artifacts(
         ):
             raise ValueError("Invalid retained artifact identity.")
         files = tuple(Artifact(**{**row, "path": Path(row["path"])}) for row in rows)
-        if not 1 <= len(files) <= limits.output_files:
-            raise ValueError("Invalid retained artifact count.")
         names = [item.relative_path.casefold() for item in files]
         if len(set(names)) != len(names) or any(
             left.startswith(right + "/") or right.startswith(left + "/")
@@ -321,19 +299,14 @@ def _retained_artifacts(
             for right in names[index + 1 :]
         ):
             raise ValueError("Retained artifact names collide.")
-        if any(
-            type(item.size) is not int or not 0 <= item.size <= limits.output_bytes
-            for item in files
-        ):
+        if any(type(item.size) is not int for item in files):
             raise ValueError("Invalid retained artifact size.")
-        if sum(item.size for item in files) > limits.output_total_bytes:
-            raise ValueError("Retained output inventory exceeds its byte limit.")
         if inventory and raw["sha256"] != artifact_inventory_digest(files):
             raise ValueError("Retained inventory digest changed.")
         for item in files:
             if item.path != _path(directory / "artifacts", item.relative_path):
                 raise ValueError("Retained artifact location changed.")
-            _, observed = _read(directory / "artifacts", item.relative_path, item.size)
+            observed = _entry(directory / "artifacts", item.relative_path)
             if (observed.sha256, observed.size) != (item.sha256, item.size):
                 raise ValueError("Retained artifact bytes changed.")
         return files
@@ -349,24 +322,19 @@ def _validate_native_exports(
     data: dict, directory: Path, files: tuple[Artifact, ...], limits: ContractLimits
 ) -> None:
     """Export observations are ordinary retained evidence, separate from source provenance."""
-    from .workspace import _read
+    from .workspace import _entry
 
     try:
         rows = data["result"].get("native_exports", [])
-        if not isinstance(rows, list) or len(rows) > limits.output_files:
-            raise ValueError("Invalid native export inventory.")
+        if not isinstance(rows, list):
+            raise ValueError("Invalid native export inventory.")  # noqa: TRY004
         outputs = {item.relative_path: item for item in files}
         seen = set()
         for index, row in enumerate(rows, 1):
             entry = FileEntry(**row)
-            if (
-                entry.relative_path != f"observations/export-{index}.json"
-                or type(entry.size) is not int
-                or not 0 <= entry.size <= limits.file_bytes
-                or entry.mode != 0o400
-            ):
+            if entry.relative_path != f"observations/export-{index}.json" or entry.mode != 0o400:
                 raise ValueError("Invalid retained native export identity.")
-            _, observed = _read(directory, entry.relative_path, entry.size)
+            observed = _entry(directory, entry.relative_path)
             if not _same_json(_json_value(entry), replace(observed, mode=0o400)):
                 raise ValueError("Native export evidence changed.")
             receipt, digest = _record_bytes(directory / entry.relative_path, limits)
@@ -403,7 +371,6 @@ def validate_binding(binding: RetainedInput, caller: Path, limits: ContractLimit
         or record.name != "record.json"
         or _path(caller, record.relative_to(caller).as_posix()) != record
         or binding.artifact.path != directory / "artifacts" / binding.artifact.relative_path
-        or binding.artifact.size > limits.file_bytes
     ):
         raise ContractError(
             "Retained input must belong to this caller's run.", code="invalid_binding"
@@ -528,7 +495,7 @@ def _assessed_inputs(
     from .workspace import (
         SELECTION_SCHEMA,
         _digest,
-        _read,
+        _entry,
         inspect_retained_log,
         inspect_workspace,
         project_inventory,
@@ -570,7 +537,7 @@ def _assessed_inputs(
             "requested_model": plan.model,
             "input_bindings": plan.input_bindings,
             "imports": _import_identities(plan),
-            "limits": _limit_identity(plan),
+            "limits": plan.limits,
             "attempt_id": result.run_id + "/1",
             "evidence_root": str(plan.project_root / ".apm/runs"),
             "apm_backend": plan.apm_backend,
@@ -619,7 +586,7 @@ def _assessed_inputs(
             plan.contract, result, data, _digest(resources), rejected=rejected
         )
         for item in inventory:
-            _, observed = _read(directory / "baseline", item.relative_path, item.size)
+            observed = _entry(directory / "baseline", item.relative_path)
             if observed != item:
                 raise ValueError("Retained baseline changed.")
         if not _same_json(
@@ -718,7 +685,7 @@ def _validate_chain_completion(data: dict, result: ChainResult, nodes: list[dict
             snapshot = _project_capture(project)
             if snapshot.root != result.record_path.parent / "project":
                 raise ValueError("Factory project capture belongs to another invocation.")
-            validate_project(snapshot, caller, ContractLimits())
+            validate_project(snapshot, caller)
         for expected, node, run in zip(order, nodes, result.runs, strict=True):
             if (
                 node["contract"] != expected["contract"]
@@ -819,7 +786,7 @@ def _retained_completion(result: RunResult | ChainResult) -> tuple[tuple[Path, s
 
 def _retained_leaf_content(data: dict, directory: Path, limits: ContractLimits) -> None:
     """Validate retained bytes independently of now-removed preparation sources."""
-    from .workspace import _read, inspect_retained_log
+    from .workspace import _entry, inspect_retained_log
 
     # Only a refused change has no output, and it can't be the accepted attempt.
     files = _retained_artifacts(data, directory, limits) if data["artifact"] else ()
@@ -827,8 +794,7 @@ def _retained_leaf_content(data: dict, directory: Path, limits: ContractLimits) 
     _validate_native_exports(data, directory, files, limits)
     for row in data["baseline"]["files"]:
         entry = FileEntry(**row)
-        _, actual = _read(directory / "baseline", entry.relative_path, entry.size)
-        if actual != entry:
+        if _entry(directory / "baseline", entry.relative_path) != entry:
             raise ContractError("Retained baseline changed.", code="record_changed")
     if not _same_json(data["transcript"], inspect_retained_log(directory, limits.transcript_bytes)):
         raise ContractError("Retained transcript changed.", code="record_changed")
@@ -868,7 +834,7 @@ def _controller_document(
             and project.root != path.parent / "project"
         ):
             raise ValueError("Controller capture belongs to another invocation.")
-        validate_project(project, caller, limits)
+        validate_project(project, caller)
         for index, item in enumerate(attempts, start=1):
             child_path = caller / ".apm/runs" / item["run_id"] / "record.json"
             if (
@@ -927,7 +893,7 @@ def _controller_plan(plan: LeafPlan, result: RunResult) -> LeafPlan:
             )
         ):
             raise ValueError("Controller capture differs from the admitted invocation.")
-        validate_project(snapshot, plan.project_root, plan.limits)
+        validate_project(snapshot, plan.project_root)
         return replace(plan, project_snapshot=snapshot)
     except (ValueError, KeyError, TypeError) as exc:
         if isinstance(exc, ContractError):
@@ -1045,7 +1011,7 @@ def load_completed_result(path: Path) -> RunResult | ChainResult:
                     "runs": tuple(_decoded_run(run) for run in raw["runs"]),
                 }
             )
-            if result.record_path != path or not 1 <= len(result.runs) <= limits.chain_contracts:
+            if result.record_path != path or not result.runs:
                 raise ValueError("Factory record location/count differs.")
         elif schema in (RUN_SCHEMA, CONTROLLER_SCHEMA):
             result = _decoded_run(data["result"])
@@ -1239,7 +1205,7 @@ class AttemptStore:
                 "observed_models": [],
                 "input_bindings": plan.input_bindings,
                 "imports": _import_identities(plan),
-                "limits": _limit_identity(plan),
+                "limits": plan.limits,
                 "controls": {
                     "isolation": "unavailable",
                     "spend_cap": "unavailable",

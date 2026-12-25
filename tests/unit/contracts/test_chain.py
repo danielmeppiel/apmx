@@ -15,7 +15,7 @@ from test_opencode_stream import frame
 
 from apmx.cli import main
 from apmx.contracts import chain, engine, records, resolution, workspace
-from apmx.contracts.models import ContractError, ContractLimits, Outcome, ProcessRequest
+from apmx.contracts.models import ContractError, Outcome, ProcessRequest
 from apmx.core.contract_logger import ContractLogger
 from apmx.runtime.factory import RuntimeFactory
 
@@ -267,14 +267,10 @@ def test_no_result_reuse_on_second_invocation(
     assert {r.run_id for r in first.runs}.isdisjoint(r.run_id for r in second.runs)
 
 
-def test_graph_limit_and_ignored_harness_context(caller: Path) -> None:
+def test_harness_context_is_no_contract(caller: Path) -> None:
     two_nodes(caller)
     write_contract(caller, ".agents/skills/hidden.contract.md", (), "first.txt")
     assert len(resolution.resolve(Path("a-target.contract.md"), caller).catalog) == 2
-    with pytest.raises(ContractError, match="At most"):
-        resolution.resolve(
-            Path("a-target.contract.md"), caller, limits=ContractLimits(chain_contracts=1)
-        )
 
 
 @pytest.mark.parametrize(

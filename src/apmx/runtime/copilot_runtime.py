@@ -175,7 +175,8 @@ class CopilotRuntime:
                 "The attempt watchdog expired during native MCP inventory.", code="attempt_deadline"
             )
         # `-p` otherwise abandons running subagents 600 s after the main agent's last answer.
-        env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(remaining))
+        # Its timers can't hold more than 24 days.
+        env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(min(remaining, 2_000_000)))
         return ProcessRequest(
             argv=tuple(argv),
             cwd=snapshot.producer,

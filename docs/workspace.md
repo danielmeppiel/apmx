@@ -43,11 +43,17 @@ artifacts, never stale copies in the caller. A focused leaf can instead receive
 an upstream document as an explicit caller input.
 
 Selection never expands into parent or sibling projects. Selected symlinks,
-case-colliding paths, nested repositories, unsupported submodules, unsafe paths
-and file/count/byte-limit violations refuse capture. The default project limits
-are 10,000 files, 128 MiB total and 8 MiB per file. These are separate from the
-16 explicit-input limit and the bounded checker-resource limits. No list is
-silently truncated.
+case-colliding paths, nested repositories, unsupported submodules and unsafe paths
+refuse capture. No list is silently truncated.
+
+**There is no limit on files, bytes, inputs, outputs or checks.** What a run needs grows
+with the project: the disk holds several copies of it, and memory holds the change, not
+the project. APMX hashes a file once and again only when the system says that it changed.
+GitHub has limits of its own: 100 MB for one file, 2 GB for one push, 6 hours for one job.
+A [signed receipt](audit.md) can cover at most 1,024 changed files.
+
+**APMX sets no time of its own.** A `budget` in the contract does, and so does the job
+around it. A check that never ends runs until one of them, or Ctrl+C, stops it.
 
 **Ignore rules are not a secret scanner.** An ordinary unignored file, including
 an unignored secret, can be captured and made available to the producer. Inspect

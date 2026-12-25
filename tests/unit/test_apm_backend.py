@@ -129,7 +129,7 @@ def test_real_backend_installs_transitive_context_without_source_writes(tmp_path
     assert locate_backend().is_file()
     limits = ContractLimits()
     source = Path(__file__).resolve().parents[2] / "examples/contracts/packaged-job"
-    before = source_hash(source, limits)
+    before = source_hash(source)
     stage = tmp_path / "stage"
     stage.mkdir()
     monkeypatch.setenv("FORCE_COLOR", "1")
@@ -148,7 +148,7 @@ def test_real_backend_installs_transitive_context_without_source_writes(tmp_path
     assert any("Phase:" in line for line in output)
     assert all("\x1b" not in line for line in output)
     assert identity["version"] == "0.33.0"
-    assert source_hash(source, limits) == before
+    assert source_hash(source) == before
     assert (stage / "apm.lock.yaml").is_file()
     skills = list((stage / "apm_modules").rglob("SKILL.md"))
     assert skills

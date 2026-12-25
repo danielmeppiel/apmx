@@ -127,7 +127,6 @@ def load_context(config: Path) -> ExportContext:
             or run.parent.name != "runs"
             or run.parent.parent.name != ".apm"
             or not context.outputs
-            or len(context.outputs) > context.limits.output_files
         ):
             raise ValueError("Tool configuration does not identify its captured attempt.")
         return context
@@ -160,9 +159,8 @@ def capture_exports(
         or type(state["errors"]) is not int
         or not 0 <= state["errors"] <= subagent_failures
         or type(state["operations"]) is not int
-        or not 0 <= state["operations"] <= 64
+        or state["operations"] < 0
         or not isinstance(state["exports"], list)
-        or len(state["exports"]) > limits.output_files
     ):
         error = (
             state.get("error") if isinstance(state.get("error"), str) else "incomplete_operation"
@@ -186,7 +184,7 @@ def capture_exports(
             raise ContractError(
                 "Invalid export observation inventory.", code="export_evidence_changed"
             )
-        raw, entry = workspace._read(root, expected, limits.file_bytes)
+        raw, entry = workspace._read(root, expected)
         receipt, digest = records._record_bytes(root / expected, limits)
         output = receipt.get("output")
         if (

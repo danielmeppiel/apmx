@@ -26,14 +26,14 @@ from .models import (
 )
 
 
-def _read_bytes(path: Path, *, maximum: int, root: Path) -> bytes:
-    """Bound selected reads and reject symlinks, special files and observed drift."""
+def _read_bytes(path: Path, *, root: Path, maximum: int | None = None) -> bytes:
+    """Reject symlinks, special files and observed drift."""
     try:
         ensure_path_within(path, root)
         if has_symlink_component(root, path):
             raise ValueError("Nested symlinks are unsupported.")
         before = capture_path_stat(path)
-        if not stat.S_ISREG(before.st_mode) or before.st_size > maximum:
+        if not stat.S_ISREG(before.st_mode) or (maximum and before.st_size > maximum):
             raise ValueError("Expected a bounded regular file.")
         with os.fdopen(open_readonly_nofollow(path), "rb") as stream:
             opened = os.fstat(stream.fileno())
@@ -42,20 +42,15 @@ def _read_bytes(path: Path, *, maximum: int, root: Path) -> bytes:
                 opened.st_ino,
             ):
                 raise ValueError("Selected file changed before capture.")
-            raw = stream.read(maximum + 1)
+            raw = stream.read(before.st_size + 1)
             after = capture_path_stat(path)
-        if (
-            len(raw) > maximum
-            or len(raw) != before.st_size
-            or (
-                before.st_dev,
-                before.st_ino,
-                before.st_size,
-                before.st_mtime_ns,
-                before.st_ctime_ns,
-            )
-            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-        ):
+        if len(raw) != before.st_size or (
+            before.st_dev,
+            before.st_ino,
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_ctime_ns,
+        ) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise ValueError("Selected file changed during capture.")
         return raw
     except (OSError, ValueError) as exc:
@@ -105,7 +100,7 @@ def read_lock(root: Path, limits: ContractLimits) -> tuple[LockFile | None, str 
     path = resolve_lockfile_path_for_read(root, read_only=True)
     if not path.exists() and not path.is_symlink():
         return None, None
-    raw = _read_bytes(path, maximum=limits.file_bytes, root=root)
+    raw = _read_bytes(path, root=root)
     try:
         lock = LockFile.from_yaml(raw.decode("utf-8"))
     except (ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
@@ -116,7 +111,7 @@ def read_lock(root: Path, limits: ContractLimits) -> tuple[LockFile | None, str 
 def _context_files(root: Path, limits: ContractLimits) -> tuple[tuple[Path, str, str], ...]:
     from ..install.contract_source_validation import bounded_tree
 
-    files = bounded_tree(root, limits)
+    files = bounded_tree(root)
     nested_packages = []
     if (root / "apm.yml").exists():
         manifest, _, _ = read_project_manifest(root, limits)
@@ -220,8 +215,6 @@ def resolve_installed_skills(
         return (), lock_digest
     if lock is None:
         raise ContractError("Imports require an installed APM lock inventory.", code="missing_lock")
-    if len(lock.dependencies) > limits.resource_files:
-        raise ContractError("Import inventory exceeds its package limit.", code="import_limit")
     inventory = []
     for locked in lock.dependencies.values():
         root = locked.to_dependency_ref().get_install_path(project_root / "apm_modules")
@@ -249,7 +242,6 @@ def resolve_installed_skills(
     result = []
     seen_paths: set[Path] = set()
     seen_names: set[str] = set()
-    total = resource_count = 0
     for name in contract.imports:
         matches = [item for item in inventory if name in item[2]]
         direct = [item for item in matches if item[0].depth == 1]
@@ -315,7 +307,7 @@ def resolve_installed_skills(
                     )
             origin = Path(locked.anchored_local_path or locked.local_path or "")
             if origin.is_absolute() and origin.exists():
-                bounded_tree(origin, limits)
+                bounded_tree(origin)
         managed_metadata = ()
         if locked.source != "local":
             if not locked.resolved_commit or not locked.content_hash:
@@ -332,28 +324,20 @@ def resolve_installed_skills(
             seen_paths.add(path)
             seen_names.add(key)
             raw = _read_bytes(path, maximum=limits.source_bytes, root=root)
-            total += len(raw)
-            resource_count += 1
             resources = []
             if kind == "skill":
                 from ..install.contract_source_validation import bounded_tree
 
-                for relative in bounded_tree(path.parent, limits):
+                for relative in bounded_tree(path.parent):
                     if Path(relative).parts[0] not in {"references", "assets", "scripts"}:
                         continue
                     resource_path = path.parent / relative
-                    data = _read_bytes(resource_path, maximum=limits.file_bytes, root=root)
-                    total += len(data)
-                    resource_count += 1
+                    data = _read_bytes(resource_path, root=root)
                     resources.append(
                         ImportedResource(
                             resource_path, relative, hashlib.sha256(data).hexdigest(), len(data)
                         )
                     )
-                if len(resources) > limits.resource_files:
-                    raise ContractError("Skill resources exceed their limit.", code="import_limit")
-            if resource_count > limits.resource_files or total > limits.resource_bytes:
-                raise ContractError("Selected context exceeds its limit.", code="import_limit")
             result.append(
                 ImportedSkill(
                     name=name,

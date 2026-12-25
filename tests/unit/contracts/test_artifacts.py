@@ -103,7 +103,6 @@ def test_scalar_and_single_member_list_have_explicit_record_shapes(caller, monke
     record = json.loads((result.runs[0].run_directory / "record.json").read_bytes())
     assert record["schema"] == "apm-contract-run/0.3"
     assert "native_exports" not in record["result"]
-    assert ("output_files" not in record["limits"]) is scalar
     assert artifact_files(result.runs[0].artifact)[0].path.read_bytes() == b"\xff\0\r\n"
     if not scalar:
         with pytest.raises(ContractError, match="Multiple artifacts"):
@@ -173,7 +172,6 @@ def test_subset_receipt_revalidates_the_other_retained_artifact(caller, monkeypa
         [1],
         [None],
         [["nested"]],
-        ["x"] * 17,
     ],
 )
 def test_list_declarations_keep_path_collision_and_count_guards(caller, declaration):
@@ -182,8 +180,7 @@ def test_list_declarations_keep_path_collision_and_count_guards(caller, declarat
         frontend.plan_contract(contract, caller, harness="copilot")
 
 
-@pytest.mark.parametrize("fault", ["per-file", "combined", "count", "write"])
-def test_complete_capture_limits_and_atomic_publication(caller, monkeypatch, fault):
+def test_an_output_set_is_published_whole_or_not_at_all(caller, monkeypatch):
     write_contract(caller, "job.contract.md", ("seed.txt",), '["one", "two"]')
     plan = make_plan(caller).nodes[0].plan
     directory = caller / "owned-attempt"
@@ -191,22 +188,16 @@ def test_complete_capture_limits_and_atomic_publication(caller, monkeypatch, fau
     snapshot = workspace.capture_workspace(plan, directory)
     (snapshot.producer / "one").write_bytes(b"abc")
     (snapshot.producer / "two").write_bytes(b"def")
-    limits = replace(
-        plan.limits,
-        output_bytes=2 if fault == "per-file" else 4,
-        output_total_bytes=5 if fault == "combined" else 8,
-        output_files=1 if fault == "count" else 2,
-    )
     original = workspace._write
 
     def write(root, entry, raw):
-        if fault == "write" and entry.relative_path == "two":
+        if entry.relative_path == "two":
             raise OSError("publication failed")
         original(root, entry, raw)
 
     monkeypatch.setattr(workspace, "_write", write)
-    with pytest.raises((ContractError, OSError)):
-        workspace.capture_output(snapshot, plan.contract.produces, directory, limits)
+    with pytest.raises(OSError, match="publication failed"):
+        workspace.capture_output(snapshot, plan.contract.produces, directory)
     assert not (directory / "artifacts").exists()
     assert (snapshot.producer / "one").read_bytes() == b"abc"
 

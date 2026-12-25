@@ -71,7 +71,7 @@ def test_exact_bytes_and_independent_self_applied_patch(tmp_path: Path) -> None:
     assert workspace.local_git(snapshot.root, "show", "HEAD:input.txt") == b"old\r\n"
     patch = b"diff --git a/input.txt b/input.txt\n--- a/input.txt\n+++ b/input.txt\n@@ -1 +1 @@\n-old\r\n+new\r\n"
     (snapshot.producer / "fix.patch").write_bytes(patch)
-    artifact = workspace.capture_output(snapshot, "fix.patch", run, plan.limits)
+    artifact = workspace.capture_output(snapshot, "fix.patch", run)
     assert artifact is not None
     assert artifact.sha256 == hashlib.sha256(patch).hexdigest()
     for name in ("one", "two"):
@@ -120,20 +120,17 @@ def test_inventory_never_executes_configured_fsmonitor(tmp_path: Path) -> None:
     assert not marker.exists()
 
 
-def test_missing_empty_oversized_and_symlink_outputs_are_distinct(tmp_path: Path) -> None:
+def test_missing_empty_and_symlink_outputs_are_distinct(tmp_path: Path) -> None:
     plan, run = _capture(tmp_path)
     snapshot = workspace.capture_workspace(plan, run)
-    assert workspace.capture_output(snapshot, "fix.patch", run, plan.limits) is None
+    assert workspace.capture_output(snapshot, "fix.patch", run) is None
     output = snapshot.producer / "fix.patch"
     output.symlink_to(tmp_path / "input.txt")
     with pytest.raises(ContractError):
-        workspace.capture_output(snapshot, "fix.patch", run, plan.limits)
+        workspace.capture_output(snapshot, "fix.patch", run)
     output.unlink()
-    output.write_bytes(b"too large")
-    with pytest.raises(ContractError):
-        workspace.capture_output(snapshot, "fix.patch", run, replace(plan.limits, output_bytes=1))
     output.write_bytes(b"")
-    artifact = workspace.capture_output(snapshot, "fix.patch", run, plan.limits)
+    artifact = workspace.capture_output(snapshot, "fix.patch", run)
     assert artifact is not None
     assert artifact.size == 0
     assert artifact.sha256 == hashlib.sha256(b"").hexdigest()
@@ -145,7 +142,7 @@ def test_changed_check_resource_is_incomplete(tmp_path: Path) -> None:
     (tmp_path / "checks" / "condition.txt").write_bytes(b"authoritative")
     snapshot = workspace.capture_workspace(plan, run)
     (snapshot.producer / "fix.patch").write_bytes(b"candidate")
-    artifact = workspace.capture_output(snapshot, "fix.patch", run, plan.limits)
+    artifact = workspace.capture_output(snapshot, "fix.patch", run)
     assert artifact is not None
     root = workspace.prepare_check_workspace(snapshot, artifact, run, "one")
     assert workspace.verify_check_integrity(snapshot, artifact, root)
