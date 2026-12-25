@@ -8,7 +8,7 @@
 name: apmx audit
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]   # edited: another base branch
 permissions: { contents: read, attestations: read }
 jobs:
   audit:

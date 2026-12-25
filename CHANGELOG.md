@@ -37,12 +37,23 @@
 
 - **Breaking: `run.yml` contains each check with bubblewrap.** A check can write
   only to its own folder, `/tmp` and an empty `HOME`, and has no `sudo`, no
-  Docker and no view of other processes. The network stays. Before, tested code
-  could rewrite its own result.
+  Docker and no view of other processes. The network stays.
 - **Breaking: checks no longer see secret variables**, on any machine: names
   with `TOKEN`, `SECRET`, `PASSWORD` or `KEY`, and Git settings given by variable.
 - **Breaking: a pull request that leaves out a delivered change fails**
-  `apmx audit`. Before, this was only noted.
+  `apmx audit`. Before, this was only noted. A file mode that wasn't checked
+  fails too.
+- **Breaking: the gate now also checks the branch that called the signing
+  workflow.** In the pull request's own repository it must be the base branch.
+  For a signer in another repository, name it in the policy:
+  `ref: refs/heads/main`. Receipts signed by earlier versions aren't accepted
+  for other branches.
+- **Breaking: `run.yml` has no inputs `apmx-version` and `apmx-ref` any more.**
+  Every job runs apmx from the commit of `run.yml` itself, with its lock file.
+  Jobs compare the artifacts they take from each other with job outputs.
+- **Breaking: with `request`, a contract must list `request-file` in `needs`,**
+  so that the receipt records it. Packages from `checks-requirements` are
+  installed inside the containment, and only the checks see them.
 - **During a Copilot run, your installed plug-ins are off** and the repository's
   agent files are left out of the working copy. Tool servers named by your own
   agent files are disabled. An own agent file with hooks stops the run before it

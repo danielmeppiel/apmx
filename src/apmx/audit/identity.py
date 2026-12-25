@@ -13,7 +13,7 @@ and the Fulcio certificate. It is pinned to the signer
 workflow in ``factories.signers``, the predicate type, and GitHub-hosted
 runners. apmx then re-checks the verified statement independently: subjects,
 PASSED result, the caller's binding (files, statements, definition), OIDC
-issuer, signer workflow, its ``@ref``, its ``workflow_sha`` when pinned, and
+issuer, the repository and the branch the workflow was called from, signer workflow, its ``@ref``, its ``workflow_sha`` when pinned, and
 that the VSA's ``verifier.id`` names the signing workflow at the signing
 commit. Anything unexpected is treated as unsigned or unavailable, never as
 signed.
@@ -71,6 +71,7 @@ class Identity:
     summary: dict | None = None
     repository: str | None = None
     signer_digest: str | None = None
+    source_ref: str | None = None
 
 
 def _gh(argv: list[str]) -> tuple[int, bytes, bytes]:
@@ -120,7 +121,7 @@ def statement_of(result: dict) -> dict:
     return (result.get("verificationResult") or {}).get("statement") or {}
 
 
-def _certificate(result: dict, workflow: str) -> tuple[str | None, str]:
+def _certificate(result: dict, workflow: str, repo: str, source_ref: str) -> tuple[str | None, str]:
     certificate = ((result.get("verificationResult") or {}).get("signature") or {}).get(
         "certificate"
     ) or {}
@@ -132,10 +133,18 @@ def _certificate(result: dict, workflow: str) -> tuple[str | None, str]:
     prefix = f"https://github.com/{_workflow(workflow)}@"
     if not uri.lower().startswith(prefix):
         return None, "signed by a different workflow"
+    source = str(certificate.get("sourceRepositoryURI") or "")
+    if source.lower() != f"https://github.com/{repo}".lower():
+        return None, "called from another repository"
+    if certificate.get("sourceRepositoryRef") != source_ref:
+        called = _ascii(certificate.get("sourceRepositoryRef") or "an unknown ref", 80)
+        return None, f"called from {called}, not {_ascii(source_ref, 80)}"
     return uri[len(prefix) :], ""
 
 
-def _check(result: dict, *, digest: str, accept: Accept, workflow: str) -> tuple[str | None, str]:
+def _check(
+    result: dict, *, digest: str, accept: Accept, workflow: str, repo: str, source_ref: str
+) -> tuple[str | None, str]:
     """Re-check one verified summary; return (signer ref, reason it does not match)."""
     statement = statement_of(result)
     if statement.get("predicateType") != PREDICATE_TYPE:
@@ -150,7 +159,7 @@ def _check(result: dict, *, digest: str, accept: Accept, workflow: str) -> tuple
     predicate = statement.get("predicate") or {}
     if predicate.get("verificationResult") != "PASSED":
         return None, "verification summary is not PASSED"
-    ref, reason = _certificate(result, workflow)
+    ref, reason = _certificate(result, workflow, repo, source_ref)
     if ref is None:
         return None, reason
     certificate = result["verificationResult"]["signature"]["certificate"]
@@ -276,7 +285,7 @@ def statements(
     *,
     run: Runner | None = None,
 ) -> list[dict]:
-    """Statements the same signer, at the same commit, attested about ``artifact``.
+    """Statements the same signer, at the same commit and called from the same ref, attested.
 
     Raises ``ValueError`` when the store cannot be read; the caller binds the
     statements to the verification summary's ``inputAttestations`` by digest.
@@ -292,7 +301,9 @@ def statements(
         if status != "found":
             raise ValueError(f"attestations could not be fetched ({results})")
         for result in results:
-            ref, _ = _certificate(result, str(identity.signer))
+            ref, _ = _certificate(
+                result, str(identity.signer), str(identity.repository), str(identity.source_ref)
+            )
             certificate = result["verificationResult"]["signature"]["certificate"]
             if ref is None or (
                 str(certificate.get("buildSignerDigest") or "").lower() != identity.signer_digest
@@ -310,18 +321,7 @@ def verify(
     signers,
     *,
     default_repository: str | None,
-    run: Runner | None = None,
-) -> Identity:
-    """The first PASSED verification summary about ``artifact`` from an allowed signer."""
-    return verify_all(artifact, accept, signers, default_repository=default_repository, run=run)[0]
-
-
-def verify_all(
-    artifact: Path,
-    accept: Accept,
-    signers,
-    *,
-    default_repository: str | None,
+    base_ref: str | None = None,
     run: Runner | None = None,
 ) -> list[Identity]:
     """Every PASSED verification summary about ``artifact`` from the allowed signers.
@@ -329,6 +329,9 @@ def verify_all(
     ``accept`` re-checks a summary's binding (the files it covers, the
     statements it names); it returns why a summary does not match, or None.
     Without a match, the one entry says why nothing is ``signed``.
+
+    The workflow must have been called from a trusted ref: the signer's own, or
+    ``base_ref``, the pull request's base branch, for ``default_repository``.
     """
     run = run or _gh
     digest = verifier.sha256(artifact.read_bytes())
@@ -343,6 +346,14 @@ def verify_all(
         repo = signer.repo or default_repository
         if repo is None:
             unavailable.append(f"{signer.workflow}: no repository to look up attestations in")
+            continue
+        own = default_repository is not None and repo.lower() == default_repository.lower()
+        source_ref = signer.source_ref or (base_ref if own else None)
+        if source_ref is None:
+            mismatches.append(
+                f"{signer.workflow}: the policy names no ref of {repo} to trust, such as "
+                "ref: refs/heads/main"
+            )
             continue
         try:
             status, results = _attestations(artifact, repo, signer.workflow, PREDICATE_TYPE, run)
@@ -366,7 +377,14 @@ def verify_all(
             unavailable.append(f"{signer.workflow}: {results}")
             continue
         for result in results if isinstance(results, list) else []:
-            ref, reason = _check(result, digest=digest, accept=accept, workflow=signer.workflow)
+            ref, reason = _check(
+                result,
+                digest=digest,
+                accept=accept,
+                workflow=signer.workflow,
+                repo=repo,
+                source_ref=source_ref,
+            )
             if ref is not None and signer.ref is not None and ref != signer.ref:
                 ref, reason = None, f"signed at {ref}, not {signer.ref}"
             if ref is None:
@@ -384,6 +402,7 @@ def verify_all(
                 "requiredSignerSha": signer.workflow_sha,
                 "signerPin": _pin(signer),
                 "sourceRepository": certificate.get("sourceRepositoryURI"),
+                "sourceRef": source_ref,
                 "run": certificate.get("runInvocationURI"),
             }
             at = sha[:12] if sha else None
@@ -429,6 +448,7 @@ def verify_all(
                     summary=statement_of(result),
                     repository=repo,
                     signer_digest=raw,
+                    source_ref=source_ref,
                 )
             )
     return signed or [_unsigned(facts, unresolved, unavailable, mismatches, wrong)]

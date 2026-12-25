@@ -290,6 +290,7 @@ def test_sarif_reports_failing_and_warning_rows(plain_receipt, tmp_path, monkeyp
 SIGNERS = (
     "factories:\n  signers:\n"
     "    - workflow: acme/platform/.github/workflows/run.yml\n      repo: acme/platform\n"
+    "      ref: refs/heads/main\n"
 )
 
 

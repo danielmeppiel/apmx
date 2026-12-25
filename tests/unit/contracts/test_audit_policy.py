@@ -166,6 +166,7 @@ def test_null_means_no_opinion_and_empty_means_none() -> None:
         "factories:\n  signers: [{workflow: run.yml}]\n",
         f"factories:\n  signers: [{{workflow: {WORKFLOW}, digest: abc}}]\n",
         f"factories:\n  signers: [{{workflow: {WORKFLOW}, repo: not-a-repo}}]\n",
+        f"factories:\n  signers: [{{workflow: {WORKFLOW}, ref: main}}]\n",
         "factories:\n  signers: [{repo: acme/app}]\n",
         f"factories:\n  revoked: [{{purl: {PURL}}}]\n",
         f"factories:\n  revoked: [{{purl: style, bodySha256: {DIGEST}}}]\n",

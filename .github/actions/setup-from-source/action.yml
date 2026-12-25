@@ -1,8 +1,8 @@
-name: Set up apmx from source (apmx CI only)
+name: Set up apmx from source
 description: >
-  Install apmx from a source checkout plus the pinned, verified APM backend.
-  Used by apmx's own CI to exercise run.yml before a release exists.
-  Consumers use ../setup, which installs a verified release archive.
+  Install apmx from a checkout of its repository: the packages of its lock
+  file, that commit's source and the pinned, verified APM backend. run.yml uses
+  it with its own commit. To install a release elsewhere, use ../setup.
 inputs:
   path:
     description: Path to a danielmeppiel/apmx checkout.
@@ -17,10 +17,19 @@ runs:
       shell: bash
       env:
         TOOLING: ${{ inputs.path }}
+        UV_NO_CONFIG: "true"
+      # In a virtualenv of its own: checks and later steps keep the runner's python3.
+      # -I: a module in the current folder is never imported.
       run: |
         cd "$TOOLING"
-        python -m pip install --disable-pip-version-check --quiet .
-        python scripts/release.py provision-apm --target linux-x86_64 \
+        python -m pip install --disable-pip-version-check --quiet uv==0.11.26
+        python -m uv sync --quiet --frozen --no-install-project --python "$(command -v python)"
+        echo "$PWD/src" > .venv/lib/python3.12/site-packages/apmx.pth
+        mkdir -p "$RUNNER_TEMP/apmx-bin"
+        printf '#!/bin/sh\nexec "%s" -I -m apmx "$@"\n' "$PWD/.venv/bin/python" > "$RUNNER_TEMP/apmx-bin/apmx"
+        chmod +x "$RUNNER_TEMP/apmx-bin/apmx"
+        echo "$RUNNER_TEMP/apmx-bin" >> "$GITHUB_PATH"
+        .venv/bin/python scripts/release.py provision-apm --target linux-x86_64 \
           --output "$RUNNER_TEMP/apm-backend"
     - shell: bash
       env:

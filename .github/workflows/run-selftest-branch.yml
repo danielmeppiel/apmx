@@ -23,7 +23,6 @@ permissions: {}
 env:
   BRANCH: apmx-selftest/branch-${{ github.run_id }}-${{ github.run_attempt }}
   FACTORY: tests/fixtures/run-workflow-branch
-  SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   prepare:
@@ -39,8 +38,6 @@ jobs:
       head: ${{ steps.push.outputs.head }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ env.SHA }}
       - id: push
         name: Commit the change as a member would, and push its branch
         run: |
@@ -62,8 +59,6 @@ jobs:
     with:
       factory: tests/fixtures/run-workflow-branch
       branch: apmx-selftest/branch-${{ github.run_id }}-${{ github.run_attempt }}
-      apmx-version: source
-      apmx-ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
   verify:
     needs: [prepare, branch]
@@ -81,7 +76,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ env.SHA }}
           path: apmx
           persist-credentials: false
       - uses: ./apmx/.github/actions/setup-from-source
@@ -107,9 +101,9 @@ jobs:
           escapes = json.load(open(sys.argv[1]))["escapes"]
           assert escapes == ["docker", "home", "job", "processes", "python", "result", "secret", "sudo"], escapes
           PY
-      - name: The receipt starts at the shared commit and claims no producer
+      - name: The receipt starts at the commit this ran on and claims no producer
         run: |
-          test "$BASE" = "$SHA"
+          test "$BASE" = "$GITHUB_SHA"
           cd "$RUNNER_TEMP"
           env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH \
             apmx audit "$GITHUB_WORKSPACE/receipt/receipt.intoto.jsonl" --offline --format json > audit.json
@@ -133,6 +127,7 @@ jobs:
             require_signed: true
             signers:
               - workflow: ${GITHUB_REPOSITORY}/.github/workflows/run.yml
+                ref: ${GITHUB_REF}   # the base branch, outside this self-test
                 workflow_sha: ${GITHUB_SHA}
           EOF
           cd target

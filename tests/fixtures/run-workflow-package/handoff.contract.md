@@ -1,5 +1,5 @@
 ---
-needs: notes.md
+needs: [notes.md, request.md]
 produces: handoff.json
 verify:
   identity: python3 checks/check.py handoff.json

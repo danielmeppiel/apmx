@@ -44,6 +44,7 @@ def repo(tmp_path) -> Path:
             PRICE: "PRICE = 1\n",
             "job/src/old.py": "OLD = 1\n",
             "README.md": "shop\n",
+            ".gitmodules": '[submodule "lib"]\n\tpath = job/lib\n\turl = ./lib\n\tignore = all\n',
         },
     )
     _commit(root, "base")
@@ -55,6 +56,17 @@ def _commit(root: Path, message: str) -> str:
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", message)
     return _git(root, "rev-parse", "HEAD")
+
+
+def _executable(job: Path) -> None:
+    (job / "run.sh").write_text("true\n")
+    (job / "run.sh").chmod(0o755)
+
+
+def _submodule(job: Path) -> None:
+    """.gitmodules asks Git to leave it out of every diff."""
+    _git(job, "init", "-q", "lib")
+    _git(job / "lib", "commit", "-q", "--allow-empty", "-m", "lib")
 
 
 def _check(repo: Path, tmp_path: Path, head: str):
@@ -153,7 +165,9 @@ def test_a_factory_folder_that_is_not_the_base_gets_no_receipt(repo, tmp_path) -
         "job/checks/helper.py",
         "job/change.contract.md",
         ".github/workflows/gate.yml",
-        ".claude/settings.local.json",
+        ".github/hooks/hooks.json",
+        "job/.claude/settings.local.json",
+        ".mcp.json",
         "apm-policy.yml",
     ],
 )
@@ -170,6 +184,8 @@ def test_a_control_file_is_refused_by_name(repo, tmp_path, name) -> None:
         (lambda job: (job / "logo.png").write_bytes(b"\0\1"), "a binary file"),
         (lambda job: (job / "link").symlink_to("src/price.py"), "a symbolic link"),
         (lambda job: (job / "src/price.py").chmod(0o755), "a changed file mode"),
+        (_executable, "a new executable file"),
+        (_submodule, "a submodule"),
         (lambda job: (job / "old.txt").write_bytes(b"caf\xe9\n"), "a text encoding"),
         (lambda job: (job.parent / "README.md").write_text("x\n"), "README.md is outside job/"),
     ],

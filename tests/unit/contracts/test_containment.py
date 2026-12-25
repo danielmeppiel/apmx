@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from apmx.contracts.containment import ENV_CONTAIN, check_request
+from apmx.contracts import containment
+from apmx.contracts.containment import ENV_CONTAIN, ENV_PATH, check_request
 from apmx.contracts.process import supervise_process
 
 HOSTILE = Path(__file__).parents[2] / "fixtures/run-workflow-branch-change/price.py"
@@ -40,13 +41,21 @@ def test_no_check_sees_a_secret_variable(monkeypatch, tmp_path) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process supervision")
 def test_a_check_that_cannot_be_contained_does_not_run(monkeypatch, tmp_path) -> None:
-    shell = shutil.which("sh")
-    monkeypatch.setattr("apmx.contracts.check_command.find_check_shell", lambda: shell)
+    monkeypatch.setattr(containment, "_bubblewrap", lambda root: (str(tmp_path / "missing"),))
     monkeypatch.setenv(ENV_CONTAIN, "1")
-    monkeypatch.setenv("PATH", str(tmp_path))
     observed, _ = _run("echo > ran", tmp_path)
     assert observed.returncode is None and "Could not start" in observed.error
     assert not (tmp_path / "ran").exists()
+
+
+def test_only_the_check_sees_programs_of_its_requirements(monkeypatch, tmp_path) -> None:
+    """apmx's own programs never come from there."""
+    monkeypatch.setenv(ENV_CONTAIN, "1")
+    monkeypatch.setenv(ENV_PATH, str(tmp_path))
+    request = check_request("true", tmp_path, 1)
+    assert request.env["PATH"].startswith(str(tmp_path))
+    assert Path(request.argv[0]).is_absolute() and str(tmp_path) not in request.argv[0]
+    assert Path(request.argv[request.argv.index("--") + 1]).is_absolute()
 
 
 @contained

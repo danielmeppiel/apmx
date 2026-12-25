@@ -1,30 +1,29 @@
 """The change between two commits, read from Git's objects, never from working files."""
 
 import re
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 from . import patches
 from .models import ContractError, ContractLimits
 from .process import local_git
 
-# fnmatch's * also crosses directories.
-CONTROL_FILES = (
-    "apm-policy.yml",
-    ".github/workflows/*",
-    ".github/actions/*",
-    ".github/copilot/settings*.json",
-    ".claude/settings*.json",
-    "*/.claude/settings*.json",
-    "*.contract.md",
+# At every level: what GitHub, agent tools and editors read as rules, rights or hooks.
+CONTROL_DIRECTORIES = frozenset(
+    {".github", ".agents", ".claude", ".copilot", ".cursor", ".codex", ".opencode", ".vscode"}
 )
+CONTROL_FILES = frozenset({"apm-policy.yml", "apm.yml", "apm.lock", "apm.lock.yaml", ".mcp.json"})
 # Plumbing: unlike `git diff`, it ignores the settings people make for their own reading.
-_DIFF = ("-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false", "diff-tree", "-r")
+# A submodule can ask to be left out of diffs; it isn't.
+_DIFF = (
+    *("-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false"),
+    *("diff-tree", "-r", "--ignore-submodules=none"),
+)
 _UNSUPPORTED = (
     (rb"GIT binary patch$", "a binary file"),
     (rb"(new|deleted) file mode 120000$|index \S+ 120000$", "a symbolic link"),
     (rb"(new|deleted) file mode 160000$|index \S+ 160000$", "a submodule"),
     (rb"old mode ", "a changed file mode"),
+    (rb"new file mode 100755$", "a new executable file"),
 )
 
 
@@ -52,12 +51,18 @@ def control_files(paths: list[str], contract_paths: list[str]) -> list[str]:
     ``contract_paths`` are the contract's own files and directories, such as ``checks``.
     """
     own = [name.strip("/").casefold() for name in contract_paths]
-    return [
-        path
-        for path in paths
-        if any(fnmatchcase(path.casefold(), pattern) for pattern in CONTROL_FILES)
-        or any(path.casefold() == name or path.casefold().startswith(f"{name}/") for name in own)
-    ]
+    found = []
+    for path in paths:
+        folded = path.casefold()
+        *directories, name = folded.split("/")
+        if (
+            not CONTROL_DIRECTORIES.isdisjoint(directories)
+            or name in CONTROL_FILES
+            or name.endswith(".contract.md")
+            or any(folded == item or folded.startswith(f"{item}/") for item in own)
+        ):
+            found.append(path)
+    return found
 
 
 def make_patch(repository: Path, base: str, head: str, target: Path) -> None:
@@ -98,7 +103,11 @@ def make_patch(repository: Path, base: str, head: str, target: Path) -> None:
         ) from exc
     for section in re.split(rb"^(?=diff --git )", raw, flags=re.MULTILINE)[1:]:
         files = patches.parse(section)
-        if not files or patches.unsafe(files[0].path):
+        if (
+            not files
+            or patches.unsafe(files[0].path)
+            or (files[0].old is None and files[0].mode != "100644")
+        ):
             header = section.split(b"\n", 1)[0].decode("utf-8", "backslashreplace")
             reason = next(
                 (text for pattern, text in _UNSUPPORTED if re.search(rb"(?m)^" + pattern, section)),

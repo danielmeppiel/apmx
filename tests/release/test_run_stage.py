@@ -38,6 +38,21 @@ def test_a_local_factory_directory_is_copied_without_git_or_apm_state(caller, tm
     assert not (temp / "factory/.apm").exists()
 
 
+def test_a_gitignore_line_hides_no_file_from_the_checks(caller, tmp_path) -> None:
+    from apmx.contracts.process import local_git
+
+    (caller / "factory/.gitignore").write_text("*.txt\nsrc/\n")
+    (caller / "factory/src").mkdir()
+    (caller / "factory/src/app.py").write_text("x\n")
+    root = Path(run_stage.stage(caller, "factory", ".", tmp_path / "temp")["APMX_RUN_ROOT"])
+    assert local_git(root, "ls-files").decode().split() == [
+        ".gitignore",
+        "checks/requirements.txt",
+        "src/app.py",
+    ]
+    assert local_git(root, "remote") == b""
+
+
 def test_a_package_factory_runs_against_a_copy_of_the_workspace(caller, tmp_path) -> None:
     temp = tmp_path / "temp"
     values = run_stage.stage(caller, "owner/factory#v1", "app", temp)
@@ -47,8 +62,6 @@ def test_a_package_factory_runs_against_a_copy_of_the_workspace(caller, tmp_path
         "APMX_DELIVERY": "app",
     }
     assert (temp / "workspace/notes.md").is_file()
-    root = run_stage.stage(caller, "owner/factory#v1", ".", tmp_path / "temp2")["APMX_RUN_ROOT"]
-    assert not (Path(root) / ".git").exists()
 
 
 @pytest.mark.parametrize(
@@ -195,6 +208,27 @@ def test_the_request_is_written_inside_the_run_root(tmp_path) -> None:
     for relative in ("../request.md", "/tmp/request.md"):
         with pytest.raises(run_stage.StageError, match="inside the factory"):
             run_stage.request(root, relative, "x")
+    with pytest.raises(run_stage.StageError, match=r"inside \.git"):
+        run_stage.request(root, ".git/config", "x")
+
+
+def test_a_request_the_receipt_does_not_name_is_refused(tmp_path) -> None:
+    root = tmp_path / "root"
+    bundle = _receipt(root / ".apm/runs", "0" * 64)
+    run_stage.request(root, "request.md", "Add free shipping")
+    with pytest.raises(run_stage.StageError, match="no contract lists request.md"):
+        run_stage.package(root, ".", tmp_path / "out", "request.md")
+    statement = run_stage._statements(bundle)[0]
+    statement["predicate"]["buildDefinition"]["resolvedDependencies"].append(
+        {
+            "name": "request.md",
+            "digest": {"sha256": hashlib.sha256(b"Add free shipping\n").hexdigest()},
+            "annotations": {"apmx.role": "input"},
+        }
+    )
+    payload = base64.b64encode(json.dumps(statement).encode()).decode()
+    bundle.write_text(json.dumps({"payload": payload}) + "\n")
+    assert run_stage.package(root, ".", tmp_path / "recorded", "request.md")["prefix"] == ""
 
 
 def _credentials_log(tmp_path, *records) -> Path:

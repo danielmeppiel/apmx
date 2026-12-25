@@ -1,7 +1,7 @@
 """Stage a factory for .github/workflows/run.yml (produce and check jobs).
 
-Standard library only: run.yml also runs with the native apmx release, which
-has no importable apmx package.
+Standard library only: it runs with the runner's Python, without apmx's
+dependencies.
 
     stage         Copy what apmx runs out of the caller's Git checkout (or the
                   target repository's tree, in platform mode). A local
@@ -14,7 +14,7 @@ has no importable apmx package.
     credentials   apmx CI only: the hermetic agent saw no credential-shaped
                   environment value, no Git credential and no .git directory.
     requirements  Install the factory's checks-requirements file into a fresh
-                  virtualenv and put its python3 first on PATH.
+                  virtualenv, whose python3 only the checks use.
     verify        Require the installed requirements file to be the one the
                   receipt's factory definition records.
     package       Package the receipt of record (apmx-receipt: the bundle,
@@ -23,7 +23,9 @@ has no importable apmx package.
                   .apmx-deleted listing the files the factory deleted).
 
 apmx refuses native runs inside a Git repository with remotes (fail-closed
-no-policy prerequisite), so the factory or workspace runs from a plain copy.
+no-policy prerequisite), so the factory or workspace runs from a copy. The copy
+is a Git repository without remotes that tracks every file, so that a
+.gitignore line can't hide one from the checks.
 """
 
 from __future__ import annotations
@@ -79,11 +81,16 @@ def base(repository: str, commit: str) -> dict[str, str]:
     return {"APMX_BASE_REPOSITORY": repository, "APMX_BASE_COMMIT": commit}
 
 
+def _copy(source: Path, root: Path) -> None:
+    shutil.copytree(source, root, ignore=shutil.ignore_patterns(".git", ".apm"))
+    _git("init", "--quiet", cwd=root)
+    _git("add", "--all", "--force", ".", cwd=root)
+
+
 def stage(
     caller: Path, factory: str, workspace: str, temp: Path, target: bool = False
 ) -> dict[str, str]:
     """Copy the factory (local) or the workspace (package) and describe the run."""
-    ignore = shutil.ignore_patterns(".git", ".apm")
     if target and "#" not in factory:
         raise StageError(
             "with target-repository, factory must be a pinned package reference "
@@ -92,7 +99,7 @@ def stage(
     local = _inside(caller, factory, "factory") if factory not in ("", ".") else caller.resolve()
     if local.is_dir():
         root = temp / "factory"
-        shutil.copytree(local, root, ignore=ignore)
+        _copy(local, root)
         return {"APMX_RUN_ROOT": str(root), "APMX_FACTORY_REF": "", "APMX_DELIVERY": factory}
     if "#" not in factory:
         raise StageError(
@@ -103,13 +110,15 @@ def stage(
     if not source.is_dir():
         raise StageError(f"workspace is not a directory in this repository: {workspace}")
     root = temp / "workspace"
-    shutil.copytree(source, root, ignore=ignore)
+    _copy(source, root)
     return {"APMX_RUN_ROOT": str(root), "APMX_FACTORY_REF": factory, "APMX_DELIVERY": workspace}
 
 
 def request(root: Path, relative: str, text: str) -> Path:
     """Write the request text into the run root, where the factory reads its inputs."""
     path = _inside(root, relative, "request-file")
+    if ".git" in path.relative_to(root.resolve()).parts:
+        raise StageError(f"request-file is inside .git: {relative}")
     if path.is_dir():
         raise StageError(f"request-file is a directory: {relative}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,9 +186,12 @@ def requirements(root: Path, ref: str, relative: str, temp: Path) -> Path:
     args = ["--disable-pip-version-check", "--no-input", "--quiet", "-r", str(target)]
     if "--hash=" in target.read_text(encoding="utf-8"):
         args.append("--require-hashes")
-    subprocess.run([str(venv / "bin/python"), "-m", "pip", "install", *args], check=True)
-    with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as stream:
-        stream.write(f"{venv / 'bin'}\n")
+    # Installing a package can run its code, so it is contained like a check.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from apmx.contracts.containment import contained
+
+    install, env = contained((str(venv / "bin/python"), "-m", "pip", "install", *args), venv)
+    subprocess.run(install, env=env, check=True)
     return target
 
 
@@ -234,8 +246,14 @@ def _prefix(delivery: str) -> str:
     return value + "/"
 
 
-def package(root: Path, delivery: str, output: Path) -> dict[str, str]:
-    """apmx-receipt and a code-only apmx-delivery from the receipt of record."""
+def package(
+    root: Path, delivery: str, output: Path, request_file: str | None = None
+) -> dict[str, str]:
+    """apmx-receipt and a code-only apmx-delivery from the receipt of record.
+
+    A ``request_file`` that was written over the base must be among the inputs
+    the receipt names: otherwise it says less than what the checks saw.
+    """
     found = sorted(root.glob(".apm/*/*/receipt.intoto.jsonl"))
     if len(found) != 1:
         raise StageError(f"expected one receipt of record under {root}/.apm, found {len(found)}")
@@ -252,6 +270,15 @@ def package(root: Path, delivery: str, output: Path) -> dict[str, str]:
         for item in provenance["resolvedDependencies"]
         if (item.get("annotations") or {}).get("apmx.role") == "base"
     ]
+    if request_file is not None:
+        digest = hashlib.sha256((root / request_file).read_bytes()).hexdigest()
+        if not any(
+            (item.get("annotations") or {}).get("apmx.role") == "input"
+            and item["name"] == PurePosixPath(request_file).as_posix()
+            and item["digest"]["sha256"] == digest
+            for item in provenance["resolvedDependencies"]
+        ):
+            raise StageError(f"no contract lists {request_file} in its needs, so it isn't recorded")
     prefix = _prefix(delivery)
     tree = output / "delivery"
     tree.mkdir(parents=True)
@@ -265,7 +292,7 @@ def package(root: Path, delivery: str, output: Path) -> dict[str, str]:
     digest, _ = _definition(bundle)
     return {
         "definition": digest,
-        "receipt": hashlib.sha256(bundle.read_bytes()).hexdigest(),
+        "receipt": hashlib.sha256((receipt / "receipt.intoto.jsonl").read_bytes()).hexdigest(),
         "prefix": prefix,
     }
 
@@ -315,14 +342,20 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "requirements":
             root = Path(os.environ["APMX_RUN_ROOT"])
             installed = requirements(root, os.environ.get("APMX_FACTORY_REF", ""), args.file, temp)
-            _env(APMX_CHECKS_REQUIREMENTS=str(installed))
+            _env(
+                APMX_CHECKS_REQUIREMENTS=str(installed),
+                APMX_CHECKS_PATH=str(temp / "checks-python/bin"),
+            )
             print(f"Installed {args.file} into a fresh virtualenv for the checks")
         elif args.command == "verify":
             digest = verify(args.receipt, args.file, Path(os.environ["APMX_CHECKS_REQUIREMENTS"]))
             print(f"{args.file} sha256:{digest[:12]}.. is the factory definition's own file")
         else:
             values = package(
-                Path(os.environ["APMX_RUN_ROOT"]), os.environ.get("APMX_DELIVERY", "."), args.output
+                Path(os.environ["APMX_RUN_ROOT"]),
+                os.environ.get("APMX_DELIVERY", "."),
+                args.output,
+                os.environ.get("REQUEST_FILE") or None,
             )
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 for key, value in values.items():

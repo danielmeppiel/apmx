@@ -57,7 +57,8 @@ class ReplayRuntime:
             command: tuple[str, ...] = (str(plan.executable),)
             env[ENV_INTERNAL] = "1"
         else:
-            command = (str(plan.executable), "-B", "-m", "apmx.runtime.replay")
+            # -P: it starts in the project's folder, whose modules must not be imported.
+            command = (str(plan.executable), "-B", "-P", "-m", "apmx.runtime.replay")
             # The child must import this same apmx, whatever the caller's environment.
             source = str(Path(__file__).resolve().parents[2])
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (source, env.get("PYTHONPATH"))))

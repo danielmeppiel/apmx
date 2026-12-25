@@ -26,8 +26,6 @@ jobs:
     with:
       factory: tests/fixtures/run-workflow-factory
       checks-requirements: checks/requirements.txt
-      apmx-version: source
-      apmx-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       hermetic-actor: true
       attest: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
@@ -105,6 +103,7 @@ jobs:
             require_signed: true
             signers:
               - workflow: ${GITHUB_REPOSITORY}/.github/workflows/run.yml
+                ref: ${GITHUB_REF}   # the base branch, outside this self-test
           EOF
           GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json" \
             apmx audit --policy "$RUNNER_TEMP/policy.yml" | tee "$RUNNER_TEMP/gate.txt"
@@ -132,9 +131,11 @@ jobs:
             printf '{"pull_request":{"number":1,"base":{"sha":"%s"},"head":{"sha":"%s"}}}' \
               "$BASE" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/event.json"
           }
-          printf 'factories:\n  require_signed: true\n  signers:\n    - workflow: %s\n' \
-            "${GITHUB_REPOSITORY}/.github/workflows/not-the-signer.yml" > "$RUNNER_TEMP/other.yml"
+          printf 'factories:\n  require_signed: true\n  signers:\n    - workflow: %s\n      ref: %s\n' \
+            "${GITHUB_REPOSITORY}/.github/workflows/not-the-signer.yml" "$GITHUB_REF" > "$RUNNER_TEMP/other.yml"
           expect "$RUNNER_TEMP/other.yml" "^\[x\] Identity      no PASSED verification summary"
+          sed "s#ref: .*#ref: refs/heads/another-branch#" "$RUNNER_TEMP/policy.yml" > "$RUNNER_TEMP/branch.yml"
+          expect "$RUNNER_TEMP/branch.yml" "called from ${GITHUB_REF}, not refs/heads/another-branch"
           printf ' ' >> "$FACTORY/handoff.json"
           git commit -qam "edit the delivered file"
           event

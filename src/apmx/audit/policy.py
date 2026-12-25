@@ -35,7 +35,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import astuple, dataclass, field
 from pathlib import Path
 
 POLICY_FILE = "apm-policy.yml"
@@ -50,7 +50,8 @@ _WORKFLOW = re.compile(
 )
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _FACTORY_KEYS = {"allow", "require_signed", "signers", "revoked", "enforcement"}
-_SIGNER_KEYS = {"workflow", "repo", "workflow_sha"}
+_SIGNER_KEYS = {"workflow", "repo", "ref", "workflow_sha"}
+_SOURCE_REF = re.compile(r"refs/[^\s@]+")
 _LOADED = {"found", "empty"}
 _ABSENT = {"absent", "no_git_remote"}
 _RAW_BYTES = 1024 * 1024
@@ -69,18 +70,25 @@ class Signer:
     stored; it defaults to the repository being audited. ``workflow_sha`` pins
     the signer workflow's immutable Git object: the certificate's Build Signer
     Digest (``job_workflow_sha``). A ref alone is mutable: a tag or branch can move.
+
+    ``source_ref`` (``ref:`` in the file) is the branch or tag of ``repo`` that
+    must have called the workflow. Without it, only the base branch of a pull
+    request in ``repo`` itself is trusted.
     """
 
     workflow: str
     ref: str | None = None
     repo: str | None = None
     workflow_sha: str | None = None
+    source_ref: str | None = None
 
     def allows(self, other: Signer) -> bool:
         """True when every receipt ``other`` accepts is also accepted by this entry."""
         return (
             self.workflow == other.workflow
             and self.repo == other.repo
+            # Not "any" when unset, so a child can't add one either.
+            and self.source_ref == other.source_ref
             and self.ref in (None, other.ref)
             and self.workflow_sha in (None, other.workflow_sha)
         )
@@ -223,7 +231,7 @@ def factories_section(value: object, label: str) -> dict:
                 or set(map(str, item)) - _SIGNER_KEYS
             ):
                 raise PolicyError(
-                    f"{where} must be a mapping of workflow and optional repo and workflow_sha"
+                    f"{where} must be a mapping of workflow and optional repo, ref and workflow_sha"
                 )
             match = _WORKFLOW.fullmatch(str(item["workflow"]))
             if not isinstance(item["workflow"], str) or match is None:
@@ -233,6 +241,11 @@ def factories_section(value: object, label: str) -> dict:
             repo = item.get("repo")
             if repo is not None and (not isinstance(repo, str) or not _REPO.fullmatch(repo)):
                 raise PolicyError(f"{where}.repo must be owner/repo")
+            source_ref = item.get("ref")
+            if source_ref is not None and (
+                not isinstance(source_ref, str) or not _SOURCE_REF.fullmatch(source_ref)
+            ):
+                raise PolicyError(f"{where}.ref must be a full ref, such as refs/heads/main")
             ref, sha = match.group("ref"), item.get("workflow_sha")
             if sha is not None and (not isinstance(sha, str) or not _GIT_SHA.fullmatch(sha)):
                 raise PolicyError(f"{where}.workflow_sha must be a 40-hex Git SHA")
@@ -242,7 +255,7 @@ def factories_section(value: object, label: str) -> dict:
                     raise PolicyError(f"{where}: workflow @{ref} and workflow_sha differ")
                 ref, sha = None, ref
             sha = None if sha is None else sha.lower()
-            signers.append(Signer(match.group("workflow"), ref, repo, sha))
+            signers.append(Signer(match.group("workflow"), ref, repo, sha, source_ref))
         result["signers"] = tuple(signers)
     if value.get("revoked") is not None:
         if not isinstance(value["revoked"], list):
@@ -270,7 +283,7 @@ def merge(documents: Iterable[dict], *, source: str) -> FactoryPolicy:
     ``require_signed`` ORs, ``revoked`` unions, and ``factories.enforcement``
     is ``block`` unless every level that sets it says ``warn``. A signer entry
     is kept only if every level has an entry that allows it (same workflow and
-    repo, and no ref or ``workflow_sha`` it lacks), so a child can pin a signer
+    repo and calling ref, and no ref or ``workflow_sha`` it lacks), so a child can pin a signer
     its parent lists unpinned but never unpin one. Top-level
     ``enforcement: off`` (APM's switch) disables the rules only when every level
     that has a ``factories`` section or sets the switch says ``off``.
@@ -324,7 +337,7 @@ def merge(documents: Iterable[dict], *, source: str) -> FactoryPolicy:
         else tuple(
             sorted(
                 signers,
-                key=lambda s: (s.workflow, s.ref or "", s.repo or "", s.workflow_sha or ""),
+                key=lambda s: tuple(value or "" for value in astuple(s)),
             )
         ),
         revoked=tuple(revoked),

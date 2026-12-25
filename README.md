@@ -222,6 +222,7 @@ factories:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
       workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # git rev-parse v0.8.0^{commit}
       repo: acme/factories
+      ref: refs/heads/main   # the branch there that may call it (after 0.8.0)
 ```
 
 `run.yml` signs a SLSA Verification Summary over the delivered files and

@@ -248,6 +248,7 @@ def run_audit(
     change: changes.Change | None = None,
     prefix: str = "",
     selection: str | None = None,
+    base_ref: str | None = None,
     run: identities.Runner | None = None,
 ) -> Audit:
     """Audit an explicit bundle (the offline route), optionally binding a PR change."""
@@ -316,6 +317,7 @@ def run_audit(
         offline=offline,
         artifact=artifact,
         accept=_bundle_binding(receipt) if structural else None,
+        base_ref=base_ref,
         run=run,
     )
     return audit
@@ -329,6 +331,7 @@ def _identity(
     offline: bool,
     artifact: Path | None,
     accept: identities.Accept | None,
+    base_ref: str | None,
     run: identities.Runner | None = None,
 ) -> identities.Identity | None:
     """Verify a signed summary only against the workflows the policy trusts."""
@@ -362,8 +365,9 @@ def _identity(
             accept,
             rules.signers,
             default_repository=identities.repository(policies.repository_root(Path.cwd())),
+            base_ref=base_ref,
             run=run,
-        )
+        )[0]
     _identity_row(audit, rules, result)
     return result
 
@@ -449,11 +453,12 @@ def run_gate(
         # carries a factory attestation; files the delivery does not name have none.
         for first in present[:10]:
             artifact.write_bytes(head[first][1])
-            found = identities.verify_all(
+            found = identities.verify(
                 artifact,
                 covers,
                 rules.signers,
                 default_repository=identities.repository(change.root),
+                base_ref=change.pull.base_ref,
                 run=run,
             )
             if found[0].status != "unsigned" or found[0].notes:
@@ -462,11 +467,14 @@ def run_gate(
         if result.status != "signed":
             if result.status == "unsigned":
                 uncovered = [note for note in result.notes if "does not cover" in note]
+                unnamed = [note for note in result.notes if "names no ref" in note]
                 result.detail = (
                     f"no PASSED verification summary from factories.signers covers every "
                     f"changed file ({uncovered[0].rsplit('does not cover ', 1)[1].rstrip(')')} "
                     f"is not a delivered file)"
                     if uncovered
+                    else unnamed[0]
+                    if unnamed
                     else "no PASSED verification summary from factories.signers covers the "
                     "changed files"
                 )
@@ -489,7 +497,7 @@ def run_gate(
         for signed in found:
             attempt = copy.deepcopy(audit)
             _identity_row(attempt, rules, signed)
-            key = (signed.repository, signed.signer, signed.signer_digest)
+            key = (signed.repository, signed.signer, signed.signer_digest, signed.source_ref)
             receipt, structural = None, False
             try:
                 if key not in store:
@@ -939,6 +947,7 @@ def audit_command(
                 change=None if outputs is not None else change,
                 prefix=prefix,
                 selection=selection,
+                base_ref=pull.base_ref if pull is not None else None,
             )
     except ReceiptMissing as exc:
         if output_format == "json":

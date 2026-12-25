@@ -79,7 +79,8 @@ A factory PR (opened from `run.yml`'s `apmx-delivery`) contains only the
 delivered files, no receipt folder. In a PR, apmx reads the event's base and
 head commits, diffs `merge-base..head`, and:
 
-1. hashes every added or modified file at head;
+1. hashes every added or modified file at head. A modified file must keep the
+   mode it has at the base, and an added file can't be executable;
 2. asks GitHub for the attestations stored for those digests, like npm
    provenance (`gh api repos/<signer repo>/attestations/sha256:<digest>`),
    and verifies them with `gh attestation verify <file> --bundle <bundles>
@@ -129,7 +130,7 @@ attestations up from, and the result is INCOMPLETE (exit 2).
 # .github/workflows/audit.yml in the receiving repository
 on:
   pull_request_target:            # runs the base branch's copy of this file
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
 permissions:
   contents: read
   attestations: read
@@ -228,6 +229,7 @@ factories:                               # apmx's section
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml   # optional @<ref>
       workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # git rev-parse v0.8.0^{commit}
       repo: acme/factories                 # where the factory ran (default: this repository)
+      ref: refs/heads/main                 # the branch there that may call the workflow
   revoked:                               # capability content revoked by incident response
     - purl: "pkg:github/acme/style@3f2a..."
       bodySha256: "dead..."
@@ -251,6 +253,12 @@ is `factories` as `empty`; apmx still applies its rules and runs
   optional `workflow_sha`, and an optional `repo: owner/repo`: the repository
   the factory ran in, where its attestations are stored. `repo` defaults to the
   repository being audited.
+- `ref` (after 0.8.0): the branch or tag of `repo` that must have called the
+  workflow, as a full ref. In a PR of `repo` itself the default is the PR's
+  **base branch**. For a signer in another repository, and outside a PR, there
+  is no default: without `ref` nothing it signed is accepted, and the Identity
+  row says what to add. Deliveries signed by earlier versions follow the same
+  rule.
 - `workflow_sha` (40 hex) pins the signer workflow's code. Whoever controls the
   workflow's repository can move a tag or a branch, so `@<ref>` alone does not
   pin the reviewed `run.yml`; `workflow_sha` does. Pin the **commit**: `git
@@ -288,7 +296,7 @@ is `factories` as `empty`; apmx still applies its rules and runs
   sets them allows, `require_signed` is true if any level sets it, `revoked`
   is the union, and `factories.enforcement` is `warn` only if every level that
   sets it says `warn`. A level allows a signer entry when it lists the same
-  `workflow` and `repo` with no `@<ref>` or `workflow_sha` the entry lacks: a
+  `workflow`, `repo` and `ref` with no `@<ref>` or `workflow_sha` the entry lacks: a
   child can pin a signer its parent lists unpinned, but it cannot unpin one
   (an unpinned child entry is dropped and the parent's pinned entry is kept),
   and two different pins allow nothing.
@@ -411,7 +419,7 @@ https://slsa.dev/verification_summary/v1`.
 
 `--format json` records the signer in `facts.identity`: `signer`, `signerRef`,
 `signerSha` (the certificate's Build Signer Digest), `signerCommit`,
-`requiredSignerSha`, `signerPin`, `sourceRepository` and `run`.
+`requiredSignerSha`, `signerPin`, `sourceRepository`, `sourceRef` and `run`.
 
 **Assumptions.** Verification trusts `gh attestation verify` and the Sigstore
 public-good instance it uses, GitHub's OIDC issuer for workflow identity, and
@@ -448,9 +456,18 @@ jobs:
       agent-token: ${{ secrets.COPILOT_TOKEN }}   # seen only by the produce job
 ```
 
-`run.yml`'s `apmx-version` and `apmx-ref` inputs default to the same release,
-so its jobs install that apmx and use the setup and attest actions from that
-tag. If you call `run.yml` by a commit SHA, pass the same SHA as `apmx-ref`.
+Every job runs apmx from the commit of `run.yml` itself, with the packages of
+its lock file. Pin `run.yml` by tag or commit and you have pinned everything;
+there is no version input. GitHub Enterprise Server doesn't name that commit,
+so `run.yml` stops there.
+
+A job uses another job's artifact only if its SHA-256 is the one that job put
+out. The exception is the producer's receipt,
+which is untrusted anyway: only its output bytes are used, and checked again.
+
+If you pass `request`, a contract must list `request-file` in its `needs`.
+Otherwise the receipt wouldn't show what the checks saw, and the check job
+fails.
 
 `factory` can also be an APM package reference pinned to a tag or commit,
 `owner/repo[/path]#ref`. The package runs against the caller's `workspace`
@@ -474,8 +491,9 @@ fail the checks is REJECTED there.
 Checks run with `python3` from `PATH`. A factory whose checks need Python
 packages names its own approved requirements file in `checks-requirements`.
 `run.yml` installs it into a fresh virtual environment in the produce and
-check jobs only (`--require-hashes` when the file has hashes), and the check
-job requires it to be the `checks/` resource the factory definition records.
+check jobs only (`--require-hashes` when the file has hashes). In the check job
+the installation is contained like a check, and only the checks see that
+environment. The check job requires it to be the `checks/` resource the factory definition records.
 
 `apmx-delivery` holds exactly the delivered files at their repository paths,
 plus `.apmx-deleted` (one path per line) for files the factory deleted: a
@@ -505,19 +523,22 @@ jobs:
 ```
 
 - **What is checked.** `run.yml` resolves the branch to one commit, once. The
-  base is the last commit it shares with the branch the workflow runs on. If
-  the branch merged `main`, the base is that newer commit. Only commits are
-  read: a receipt or result made elsewhere has no effect.
+  base is the commit the workflow runs on, so today's contract and checks
+  apply. The branch must contain it; otherwise the run stops with `merge main
+  into the branch first`. Only commits are read: a receipt or result made
+  elsewhere has no effect.
 - **The patch.** `apmx check --change DIRECTORY BASE HEAD [FACTORY]` makes it
   from Git's objects and hands it to the factory as its output. The factory
   must have one contract that produces one file, for example `produces:
   changes.diff`. The patch can have 4 MiB and hold UTF-8 text files only.
-  Binary files, links, submodules, changed file modes and files outside the
-  factory's directory are refused by name.
+  Binary files, links, submodules, changed file modes, new executable files and
+  files outside the factory's directory are refused by name.
 - **Control files.** The run refuses a change to a contract, its `checks/`,
-  `apm-policy.yml`, `.github/workflows/`, `.github/actions/`,
-  `.github/copilot/settings*.json` or `.claude/settings*.json`. People change
-  those separately.
+  `apm-policy.yml`, `apm.yml` and its lock file, `.mcp.json`, and anything in
+  `.github/`, `.agents/`, `.claude/`, `.copilot/`, `.cursor/`, `.codex/`,
+  `.opencode/` or `.vscode/`, at every level. People change those separately. A
+  change to `.gitignore` is fine: the checks get every tracked file, whatever it
+  says. A check that lists new files with Git needs `git add --all --force`.
 - **The receipt** has the same definition digest as an ordinary run of the
   factory, so the same policy entry allows it. It claims no producer:
   `harness` is `null`, no model is named, and `checkedBy` is `apmx check
@@ -593,6 +614,7 @@ the target. Each target's gate pins the platform as the signer:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
       workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # or the tag object SHA
       repo: acme/factory-platform
+      ref: refs/heads/main
 ```
 
 Without `target-repository`, `run.yml` behaves as before: the caller's

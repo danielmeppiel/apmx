@@ -4,7 +4,7 @@ Locally, the receipt is the newest COMPLETE run's ``receipt.intoto.jsonl``
 under ``./.apm/``. In a GitHub pull request the PR carries code only: its own
 change (merge-base..head) is bound to the delivery a signed verification
 summary names. Every file the PR adds or modifies must be a delivered file
-with the same SHA-256 at head; every file it deletes must be a recorded
+with the same SHA-256 at head and the mode it has at the base; every file it deletes must be a recorded
 deletion; and it must leave out nothing that was delivered. Freshness: each file the PR touches must have, at the PR base, the
 before-image the factory started from, and a recorded base commit must be in
 the PR base's history. Nothing is guessed: ambiguity is exit 2, a mismatch is
@@ -43,6 +43,7 @@ class PullRequest:
     head: str
     number: int | None = None
     repository: str | None = None
+    base_ref: str | None = None
 
     @property
     def label(self) -> str:
@@ -58,6 +59,7 @@ def pull_request(env: dict[str, str] | None = None) -> PullRequest | None:
         event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
         pr = event["pull_request"]
         base, head = pr["base"]["sha"], pr["head"]["sha"]
+        branch = pr["base"].get("ref")
     except (KeyError, OSError, ValueError, TypeError):
         return None
     if not (
@@ -68,7 +70,8 @@ def pull_request(env: dict[str, str] | None = None) -> PullRequest | None:
     ):
         return None
     number = pr.get("number") if isinstance(pr.get("number"), int) else None
-    return PullRequest(base, head, number, env.get("GITHUB_REPOSITORY"))
+    ref = f"refs/heads/{branch}" if isinstance(branch, str) and branch else None
+    return PullRequest(base, head, number, env.get("GITHUB_REPOSITORY"), ref)
 
 
 def latest_local(cwd: Path) -> tuple[Path, int] | None:
@@ -121,7 +124,8 @@ class Change:
                     "use actions/checkout with fetch-depth: 0"
                 ) from exc
         merge_base = _git(root, "merge-base", pull.base, pull.head).decode().strip()
-        raw = _git(root, "diff", "--name-status", "--no-renames", "-z", merge_base, pull.head)
+        options = ("--name-status", "--no-renames", "--ignore-submodules=none", "-z")
+        raw = _git(root, "diff", *options, merge_base, pull.head)
         parts = raw.decode("utf-8", errors="surrogateescape").split("\0")
         changed = {parts[i + 1]: parts[i] for i in range(0, len(parts) - 1, 2) if parts[i]}
         return cls(pull, root, merge_base, changed)
@@ -234,7 +238,8 @@ def bind(
     if len(changed) > 10_000:
         raise ChangeUnavailable("the PR changes more than 10000 files")
     present = sorted(path for path, status in changed.items() if status != "D")
-    head = change.digests(change.pull.head, present)
+    head = change.files(change.pull.head, present)
+    base = change.files(change.pull.base, sorted(changed))
     unbound = []
     for path, status in sorted(changed.items()):
         if status == "D":
@@ -243,12 +248,14 @@ def bind(
             continue
         if path not in head:
             unbound.append(f"changes {path}, which is missing at head")
-        elif head[path] is None:
+        elif head[path][1] is None:
             unbound.append(f"changes {path} into a symlink, directory or submodule")
         elif path not in subjects:
             unbound.append(f"changes {path}, which is not a delivered file")
-        elif head[path] != subjects[path]:
+        elif hashlib.sha256(head[path][1]).hexdigest() != subjects[path]:
             unbound.append(f"changes {path}, whose bytes differ from the delivered file (SHA-256)")
+        elif head[path][0] != (base[path][0] if path in base else "100644"):
+            unbound.append(f"changes {path}, whose file mode {head[path][0]} was not checked")
     # A delivered file can be unchanged in the PR only because the base already had it.
     unchanged = sorted((set(subjects) | set(deleted)) - set(changed))
     at_head = change.digests(change.pull.head, unchanged)
@@ -265,7 +272,10 @@ def bind(
             facts,
         )
     touched = sorted(changed)
-    at_base = change.digests(change.pull.base, touched)
+    at_base = {
+        path: None if raw is None else hashlib.sha256(raw).hexdigest()
+        for path, (_, raw) in base.items()
+    }
     stale = []
     for path in touched:
         if path not in before:
