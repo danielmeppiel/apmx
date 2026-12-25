@@ -1,9 +1,9 @@
 """Stand-in for Copilot: a script that follows a plan. It is no agent and no proof about Copilot.
 
-It treats APMX's private plug-in as GitHub documents it: hooks from `hooks.json` run with their
-event on standard input, `additionalContext` reaches the main agent, and `decision: block` gives
-it another turn, eight times in a row at most. Whether the real Copilot does the same is not
-shown here.
+It treats APMX's private plug-in as GitHub documents it: hooks from `hooks.json` get their event
+as an HTTP request, `additionalContext` reaches the main agent, and `decision: block` gives it
+another turn, eight times in a row at most. Whether the real Copilot does the same is not shown
+here.
 
 STAND_IN names a folder outside the project. plan.json is read there: one list of steps for each
 start. What this start was given and told is written to seen-N.json.
@@ -11,12 +11,19 @@ start. What this start was given and told is written to seen-N.json.
 
 import json
 import os
-import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 RECORDS = Path(os.environ.get("STAND_IN", "."))
+
+
+def send(url: str, body: dict, seconds: float | None = None) -> dict | None:
+    """Like Copilot, this follows HTTP_PROXY and NO_PROXY."""
+    request = urllib.request.Request(url, json.dumps(body).encode())
+    with urllib.request.urlopen(request, timeout=seconds) as answer:
+        return json.loads(answer.read() or b"null")
 
 
 def emit(kind: str, *, agent: str | None = None, **data) -> None:
@@ -49,7 +56,7 @@ class StandIn:
             "turns": [],
             "replies": [],
         }
-        self.output, self.calls, self.server = None, 0, None
+        self.output, self.calls, self.tools = None, 0, None
         self.save()
 
     def save(self) -> None:
@@ -61,17 +68,13 @@ class StandIn:
         event = {"sessionId": self.session, "timestamp": 1, "cwd": os.getcwd(), **event}
         answer = {}
         for hook in self.hooks.get(name, []):
-            done = subprocess.run(
-                ["bash", "-c", hook["bash"]],
-                input=json.dumps(event).encode(),
-                capture_output=True,
-                timeout=hook["timeoutSec"],
-                check=False,
-            )
-            if done.returncode == 0 and done.stdout.strip():
-                answer = json.loads(done.stdout)
-            elif done.returncode:
-                self.seen.setdefault("failed hooks", []).append(done.stderr.decode())
+            try:
+                if os.environ.get("COPILOT_HOOK_ALLOW_LOCALHOST") != "1":
+                    raise OSError("hooks may not call this machine")
+                assert hook["type"] == "http"
+                answer = send(hook["url"], event, hook["timeoutSec"])
+            except OSError as exc:
+                self.seen.setdefault("failed hooks", []).append(str(exc))
         return answer
 
     def tool(self, name: str = "view", *, agent: str | None = None) -> None:
@@ -84,7 +87,7 @@ class StandIn:
     def after(self, name: str, agent: str | None = None) -> None:
         event = {"toolName": name, "toolArgs": {}, "toolResult": {"resultType": "success"}}
         if agent:
-            event["sessionId"] = agent  # Some versions of Copilot send no agentId here.
+            event["sessionId"] = agent  # Copilot's own record shows no agentId here.
         text = self.hook("postToolUse", **event).get("additionalContext")
         if text:
             assert len(text.encode()) <= 10 * 1024, "Copilot would cut this"
@@ -92,37 +95,36 @@ class StandIn:
         self.save()
 
     def post(self, arguments: dict) -> None:
-        if self.server is None:
-            entry = self.seen["servers"]["apmx_member"]
-            self.server = subprocess.Popen(
-                [entry["command"], *entry["args"]],
-                env={**os.environ, **entry["env"]},
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-            )
-            self.request("initialize", {})
-            assert self.request("tools/list", {})["tools"][0]["name"] == "post"
+        if self.tools is None:
+            self.request("initialize", {"protocolVersion": "2025-11-25"})
+            url = self.seen["servers"]["apmx_member"]["url"]
+            assert send(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+            self.tools = self.request("tools/list", {})["tools"]
+            assert [tool["name"] for tool in self.tools] == ["post"]
         reply = self.request("tools/call", {"name": "post", "arguments": arguments})
         self.seen["replies"].append(reply["content"][0]["text"])
         self.tool("apmx_member-post")
 
     def request(self, method: str, params: dict) -> dict:
-        line = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        self.server.stdin.write(json.dumps(line).encode() + b"\n")
-        self.server.stdin.flush()
-        return json.loads(self.server.stdout.readline())["result"]
+        entry = self.seen["servers"]["apmx_member"]
+        assert entry["type"] == "http"
+        call = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        return send(entry["url"], call)["result"]
 
     def step(self, name: str, value=None) -> None:
         if name == "tool":
             self.tool()
         elif name == "subagent":
             self.tool(agent="sub-1")
+        elif name == "subagent ends":
+            self.hook("agentStop", sessionId="sub-1", agentId="sub-1", stopReason="end_turn")
         elif name == "hire":
             call = {"toolCallId": "task-1"}
             brief = {"name": "helper", "agent_type": "explore", "prompt": value}
             emit("tool.execution_start", toolName="task", arguments=brief, **call)
             emit("subagent.started", agent="sub-1", agentName="explore", **call)
         elif name == "hired one is done":
+            self.step("subagent ends")
             emit("subagent.completed", agent="sub-1", agentName="explore", toolCallId="task-1")
             emit("tool.execution_complete", toolCallId="task-1", success=True)
             self.after("task")
@@ -152,9 +154,6 @@ class StandIn:
             self.seen["turns"].append(answer["reason"])
             self.save()
         emit("assistant.message", messageId="m", content="Done.", phase="final_answer")
-        if self.server:
-            self.server.stdin.close()
-            self.server.wait(10)
         self.save()
         print('{"type":"result","exitCode":0,"sessionId":"s","usage":{}}', flush=True)
 

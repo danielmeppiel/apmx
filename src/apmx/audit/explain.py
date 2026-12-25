@@ -104,8 +104,7 @@ def _member(member: dict, reported_by: str | None) -> list[str]:
         ran = isinstance(hooks, dict) and hooks and all(hooks.values())
         lines.append(
             f"  {'':<16}   attempt {number}: {mail.get('received')} received, "
-            f"{mail.get('sent')} sent, {mail.get('undelivered')} never handed over, "
-            f"{mail.get('unconfirmed')} unconfirmed"
+            f"{mail.get('sent')} sent, {mail.get('undelivered')} never handed over"
             + ("" if ran else "; not all mail hooks were seen to run")
         )
     return lines

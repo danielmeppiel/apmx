@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -335,13 +336,14 @@ def run_attempt(
             if seat:
                 seat.started(pid)
 
-        producer = process.supervise_process(
-            request,
-            on_bytes=decoder.feed,
-            on_started=started,
-            events=events,
-            limits=plan.limits,
-        )
+        with seat.serve(request.timeout_seconds, decoder.subagents) if seat else nullcontext():
+            producer = process.supervise_process(
+                request,
+                on_bytes=decoder.feed,
+                on_started=started,
+                events=events,
+                limits=plan.limits,
+            )
         decoder.finish()
         completed = decoder.completion_seen and decoder.native_exit_code == 0
         observed_models = tuple(decoder.observed_models)

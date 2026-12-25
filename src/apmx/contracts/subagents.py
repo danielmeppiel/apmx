@@ -21,7 +21,7 @@ def _append(path: Path, raw: bytes) -> None:
 
 
 class SubagentLog:
-    """One durable line per event and each brief once; only counts stay in memory.
+    """One durable line per event and each brief once; only counts and who works stay in memory.
 
     Nothing is created for an attempt without subagents. A line is on disk before
     the next event is read, so an interrupted attempt keeps what it recorded.
@@ -30,6 +30,7 @@ class SubagentLog:
     def __init__(self, run_directory: Path) -> None:
         self.root = run_directory / DIRECTORY
         self.events: Counter[str] = Counter()
+        self.working: set[str] = set()
         self._digest = hashlib.sha256()
 
     def record(self, event: str, **facts: object) -> None:
@@ -38,6 +39,10 @@ class SubagentLog:
         _append(self.root / EVENTS, raw)
         self._digest.update(raw)
         self.events[event] += 1
+        if event == "started":
+            self.working.add(facts["agent"])
+        elif event in ("completed", "failed", "cancelled"):
+            self.working.discard(facts["agent"])
 
     def brief(self, text: str) -> str:
         raw = text.encode("utf-8", errors="surrogatepass")

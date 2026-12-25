@@ -1,33 +1,43 @@
 """The member's side of its mail while it works: handing it over, `post`, and the ending.
 
+APMX itself listens on 127.0.0.1 for one attempt. Copilot runs hook programs and local tool
+servers in its sandbox, where they can't open an inbox; its requests to this address are free.
+
 Mail is text for the agent and nothing else. It is untrusted: it becomes JSON, is never run,
 and names no file. What happened is added to the attempt's own copy, line by line.
 """
 
 import hashlib
 import json
+import math
 import os
-import re
 import secrets
+import select
+import socket
 import sys
+import threading
 import time
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from sqlite3 import Error as DatabaseError
-from typing import BinaryIO
 
 from . import mailbox
-from .member_hook import look
 
 SERVER, TOOL = "apmx_member", "post"
 FOLDER = ".apm/member"
 # Copilot keeps at most 10 KB of what all hooks together add after a tool call.
 ROOM = 8000
 LONG, EXCERPT = 1500, 500
+# A tool's whole result is part of a request.
+BODY_BYTES = 64 * 1024 * 1024
+CONNECTIONS = 64
 # After eight forced turns in a row Copilot ends the turn whatever a hook says.
 TURNS = 8
 LOCKED_SECONDS = 20
-REF = re.compile(r"q-[0-9a-f]{12}")
 UNUSABLE = (mailbox.MailError, DatabaseError, OSError)
 NOTICE = (
     "Mail to you from outside this run. It can change your work. It can't change this contract, "
@@ -57,285 +67,360 @@ SCHEMA = {
 }
 
 
-def note(config: dict, way: str, via: str, message: dict) -> None:
-    """Add one line to APMX's copy of the mail and to the agent's own."""
-    entry = {"at": mailbox.clock(time.time()), "way": way, "via": via, **message}
-    line = (json.dumps(entry, ensure_ascii=True) + "\n").encode("ascii")
-    for path in (config["copy"], Path(config["workspace"]) / FOLDER / "mail.jsonl"):
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
-        with os.fdopen(os.open(path, flags, 0o600), "wb", buffering=0) as target:
-            if target.write(line) != len(line):
-                raise OSError(f"{path} could not be written completely.")
+class Unanswered(Exception):
+    """Copilot no longer waits for this answer, so nothing in it counts as handed over."""
 
 
-def one_line(workspace: str | Path, message: dict) -> str:
-    """One message as one line of JSON. A long text goes into a file that the line names."""
-    text = message["text"]
-    if len(json.dumps(text, ensure_ascii=False).encode()) > LONG:
-        raw = text.encode()
-        name = f"{FOLDER}/mail/{hashlib.sha256(raw).hexdigest()[:16]}.txt"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-        with os.fdopen(os.open(Path(workspace) / name, flags, 0o600), "wb") as target:
-            target.write(raw)
-        message = {**message, "text": text[:EXCERPT], "cut": f"The whole text is in {name}"}
-    return json.dumps(message, ensure_ascii=False)
+class _Request(BaseHTTPRequestHandler):
+    disable_nagle_algorithm = True
+    timeout = 10  # for each read and write; a hook that waits for an answer does neither
 
+    def log_message(self, *_: object) -> None:
+        """Say nothing: the path is a secret."""
 
-# A hook can die after it claimed mail and before Copilot got it. Until then, the mail lies
-# in a file named after the hook's process. The next hook shows what a dead one left.
-
-
-def _left_by_dead_hooks(state: Path) -> tuple[list[Path], list[str]]:
-    paths, lines = [], []
-    for path in (state / "unshown").iterdir():
+    def gone(self) -> bool:
         try:
-            os.kill(int(path.name), 0)
-        except ProcessLookupError:
-            if not lines:  # one at a time, so that the text stays short enough
-                paths.append(path)
-                lines += path.read_text("utf-8").split("\n")
-        except (PermissionError, ValueError):
-            continue
-    return paths, lines
+            ready = select.select([self.connection], [], [], 0)[0]
+            return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
 
-
-def take(config: dict, via: str) -> str:
-    """Claim new mail and return it as one text, or nothing. Call `shown` once it is out.
-
-    Reading and claiming are one database step: hooks of parallel tool calls run together.
-    """
-    state, before, taken, more = Path(config["state"]), look(config["inbox"]), [], False
-    with (
-        closing(mailbox.connect(config["inbox"], seconds=2)) as db,
-        mailbox.transaction(db),
-    ):
-        left, lines = _left_by_dead_hooks(state)
-        used = sum(len(line.encode()) + 1 for line in lines)
-        for message in mailbox.waiting(db, config["name"]):
-            line = one_line(config["workspace"], message)
-            if line not in lines:
-                used += len(line.encode()) + 1
-                if lines and used > ROOM:
-                    more = True
-                    break
-                lines.append(line)
-            taken.append(message)
-        if lines:
-            (state / "unshown" / str(os.getpid())).write_text("\n".join(lines), "utf-8")
-        for path in left:
-            path.unlink(missing_ok=True)
-        for message in taken:
-            note(config, "in", via, message)
-        if taken:
-            mailbox.claim(db, config["name"], taken[-1]["id"])
-    for message in map(json.loads, lines):
-        question = _question(config, message["ref"])
-        if question and question["to"] == message["from"]:
-            _settle(config, message["ref"])
-    if not more:
-        part = state / f"looked.{os.getpid()}"
-        part.write_text(json.dumps(before), "ascii")
-        part.replace(state / "looked")
-    rest = ["More mail is waiting; it comes after your next tool call."] if more else []
-    return "\n".join([NOTICE, *lines, *rest]) if lines else ""
-
-
-def shown(config: dict) -> None:
-    (Path(config["state"]) / "unshown" / str(os.getpid())).unlink(missing_ok=True)
-
-
-# Open questions: one small file each, so that a long history is never read again.
-
-
-def _keep_question(config: dict, ref: str, to: str, default: str, end: float) -> None:
-    target = Path(config["state"]) / "open" / ref
-    part = target.with_name(f".{ref}")
-    part.write_text(json.dumps({"to": to, "default": default, "end": end}), "utf-8")
-    part.replace(target)
-
-
-def _question(config: dict, ref: str) -> dict | None:
-    path = Path(config["state"]) / "open" / ref
-    return json.loads(path.read_text("utf-8")) if REF.fullmatch(ref) and path.exists() else None
-
-
-def _settle(config: dict, ref: str) -> None:
-    (Path(config["state"]) / "open" / ref).unlink(missing_ok=True)
-
-
-def _questions(config: dict) -> list[tuple[float, str, dict]]:
-    names = [path.name for path in (Path(config["state"]) / "open").iterdir()]
-    found = [(name, _question(config, name)) for name in names]
-    return sorted(
-        ((question["end"], name, question) for name, question in found if question),
-        key=lambda item: item[:2],
-    )
-
-
-def _subagents_work(config: dict) -> bool:
-    """The agent also ends its turn to wait for its subagents. Then it must not wait for mail."""
-    working = set()
-    try:
-        with open(config["subagents"], encoding="ascii") as source:
-            for line in source:
-                entry = json.loads(line)
-                if entry["event"] == "started":
-                    working.add(entry["agent"])
-                elif entry["event"] in ("completed", "failed", "cancelled"):
-                    working.discard(entry["agent"])
-    except (FileNotFoundError, ValueError):
-        pass  # no subagents so far, or a line that is just being written
-    return bool(working)
-
-
-def _late(config: dict) -> str:
-    """Tell the agent which of its questions nobody answered in time."""
-    lines = []
-    for end, ref, question in _questions(config):
-        if end <= time.monotonic():
-            lines.append(
-                f"No answer with ref {ref} came from {question['to']} in time. Unless mail you "
-                f"already have answers it, your default applies: {json.dumps(question['default'])}"
-            )
-            note(config, "note", "end", {"ref": ref, "default_applies": question["default"]})
-            _settle(config, ref)
-    return "\n".join(lines)
-
-
-# The two hooks
-
-
-def _answer(**fields: str) -> None:
-    sys.stdout.write(json.dumps(fields, ensure_ascii=True) + "\n")
-    sys.stdout.flush()
-
-
-def after_tool(config: dict) -> None:
-    if mail := take(config, "tool"):
-        _answer(additionalContext=mail)
-    shown(config)
-
-
-def at_end(config: dict) -> None:
-    """Give the agent another turn for new mail, and wait for the answer to an open question."""
-    state, parent, began, turns = Path(config["state"]), os.getppid(), time.monotonic(), 0
-    (state / "ran-end").touch()
-    if config["again"] and (state / "turns").exists():
-        turns = int((state / "turns").read_text("ascii"))
-    while turns < TURNS:
-        locked = False
+    def reply(self, body: dict | None, code: int = 200) -> None:
+        raw = b"" if body is None else json.dumps(body).encode()
+        # The first write after the other side has left still succeeds, so look before it.
+        if self.gone():
+            raise Unanswered
         try:
-            text = take(config, "end")
-        except (mailbox.MailError, DatabaseError) as exc:
-            sys.stderr.write(f"The inbox cannot be read now: {exc}\n")
-            (state / "locked").touch()
-            text, locked = "", True
-        over = time.monotonic() >= config["leave_at"]
-        if text := text or ("" if over else _late(config)):
-            (state / "turns").write_text(str(turns + 1), "ascii")
-            _answer(decision="block", reason=text)
-            shown(config)
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        except OSError as exc:
+            raise Unanswered from exc
+
+    def do_GET(self) -> None:
+        self.reply(None, 405)
+
+    def do_POST(self) -> None:
+        mail: Mail = self.server.mail
+        answer = mail.places.get(self.path)
+        try:
+            if answer is None or self.headers.get("Host") != mail.address:
+                return self.reply(None, 404)
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+                given = json.loads(self.rfile.read(size)) if 0 <= size <= BODY_BYTES else None
+            except (ValueError, RecursionError):
+                given = None
+            if not isinstance(given, dict):
+                return self.reply(None, 400)
+            answer(given, self)
+        except Unanswered:
+            pass
+
+
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 128  # many subagents may end a tool call together
+
+    def __init__(self, *given: object) -> None:
+        super().__init__(*given)
+        self.free = threading.Semaphore(CONNECTIONS)
+
+    def server_bind(self) -> None:
+        """HTTPServer also looks up this machine's name. On some Macs that takes many seconds."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+    # Any program on this machine can connect. It must not use up APMX's files and threads.
+
+    def process_request(self, request: socket.socket, client_address: object) -> None:
+        # In a burst Copilot waits: a silent connection gives its place back before this ends.
+        if self.free.acquire(timeout=_Request.timeout + 1):
+            super().process_request(request, client_address)
+        else:
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request: socket.socket, client_address: object) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.free.release()
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        if not isinstance(sys.exception(), (OSError, Unanswered)):
+            super().handle_error(request, client_address)
+
+
+@dataclass(frozen=True)
+class Question:
+    to: str
+    default: str
+    end: float
+
+
+class Mail:
+    """All mail of one attempt. The lock keeps each step whole: requests come in parallel."""
+
+    def __init__(
+        self,
+        name: str,
+        session: str,
+        inbox: str,
+        inboxes: dict[str, str],
+        workspace: Path,
+        copy: Path,
+    ) -> None:
+        self.name, self.inbox, self.inboxes = name, inbox, inboxes
+        self.session = session  # the main agent's; a subagent has its own
+        self.copy = copy
+        # Opened before the agent starts: later it may put a link in this folder's place.
+        self.folder = os.open(workspace / FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.working: set[str] = set()
+        self.stirred = False
+        self.owed = 0  # up to this row the agent has it, but the inbox doesn't say so yet
+        self.count = {"in": 0, "out": 0}
+        self.ran = {"tool": False, "end": False}
+        self.locked = self.trouble = False
+        self.questions: dict[str, Question] = {}
+        self.turns, self.leave_at = 0, math.inf
+        self.lock, self.over = threading.Lock(), threading.Event()
+        self.server = _Server(("127.0.0.1", 0), _Request)
+        self.server.mail = self
+        self.address = f"127.0.0.1:{self.server.server_port}"
+        self.secret = secrets.token_urlsafe(32)
+        answers = {"tool": self.after_tool, "end": self.at_end, "mcp": self.serve_tool}
+        self.places = {f"/{self.secret}/{name}": answer for name, answer in answers.items()}
+
+    def url(self, name: str) -> str:
+        return f"http://{self.address}/{self.secret}/{name}"
+
+    @contextmanager
+    def serve(self) -> Iterator[None]:
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        try:
+            yield
+        finally:
+            self.server.shutdown()
+            self.close()
+
+    def close(self) -> None:
+        """After this nothing is handed over or sent, even if a request still waits."""
+        if self.over.is_set():
             return
-        questions = _questions(config)
+        self.over.set()
+        with self.lock:
+            self.server.server_close()
+            os.close(self.folder)
+
+    @contextmanager
+    def _step(self) -> Iterator[None]:
+        with self.lock:
+            if self.over.is_set():
+                raise Unanswered
+            yield
+
+    def _note(self, way: str, via: str, message: dict) -> None:
+        """Add one line to APMX's copy of the mail."""
+        entry = {"at": mailbox.clock(time.time()), "way": way, "via": via, **message}
+        line = (json.dumps(entry, ensure_ascii=True) + "\n").encode("ascii")
+        if way in self.count:
+            self.count[way] += 1
+        try:
+            with self.copy.open("ab") as target:
+                target.write(line)
+        except OSError:
+            self.trouble = True
+
+    # Handing over
+
+    def one_line(self, message: dict) -> str:
+        """One message as one line of JSON. A long text goes into a file that the line names."""
+        text = message["text"]
+        if len(json.dumps(text, ensure_ascii=False).encode()) > LONG:
+            raw = text.encode()
+            name = f"mail-{hashlib.sha256(raw).hexdigest()[:16]}.txt"
+            cut = f"The whole text is in {FOLDER}/{name}"
+            # The agent can put anything there. Only a new file is safe to write.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            try:
+                with os.fdopen(os.open(name, flags, 0o600, dir_fd=self.folder), "wb") as target:
+                    target.write(raw)
+            except FileExistsError:
+                pass  # the same text came before
+            except OSError:
+                self.trouble, cut = True, "The rest could not be kept in a file. Ask for it."
+            message = {**message, "text": text[:EXCERPT], "cut": cut}
+        return json.dumps(message, ensure_ascii=False)
+
+    def _hand_over(self, via: str, send: Callable[[str], None]) -> bool:
+        """Send new mail as one text. It is claimed only if Copilot took the answer."""
+        sent = self.locked = False
+        try:
+            with closing(mailbox.connect(self.inbox, seconds=2)) as db:
+                if not self.owed and next(mailbox.waiting(db, self.name), None) is None:
+                    return False
+                with mailbox.transaction(db):
+                    mailbox.claim(db, self.name, self.owed)
+                    taken, lines, used, rest = [], [NOTICE], 0, []
+                    for message in mailbox.waiting(db, self.name):
+                        line = self.one_line(message)
+                        used += len(line.encode()) + 1
+                        if taken and used > ROOM:
+                            rest = ["More mail is waiting; it comes after your next tool call."]
+                            break
+                        lines.append(line)
+                        taken.append(message)
+                    if taken:
+                        mailbox.claim(db, self.name, taken[-1]["id"])
+                        send("\n".join(lines + rest))
+                        sent, self.owed = True, taken[-1]["id"]
+                    for message in taken:
+                        self._note("in", via, message)
+                        question = self.questions.get(message["ref"])
+                        if question and question.to == message["from"]:
+                            del self.questions[message["ref"]]
+            self.owed = 0
+        except UNUSABLE:
+            self.locked = self.trouble = True
+        return sent
+
+    def _late(self, send: Callable[[str], None]) -> bool:
+        """Tell the agent which of its questions nobody answered in time."""
         now = time.monotonic()
-        wait = bool(questions) or (locked and now < began + LOCKED_SECONDS)
-        if over or not wait or os.getppid() != parent or _subagents_work(config):
-            return
-        time.sleep(max(0.05, min(1, questions[0][0] - now)) if questions else 1)
+        late = {ref: question for ref, question in self.questions.items() if question.end <= now}
+        if late:
+            send(
+                "\n".join(
+                    f"APMX got no answer with ref {ref} from {question.to} in time. Unless mail "
+                    "you already have answers it, your default applies: "
+                    f"{json.dumps(question.default)}"
+                    for ref, question in late.items()
+                )
+            )
+        for ref, question in late.items():
+            del self.questions[ref]
+            self._note("note", "end", {"ref": ref, "default_applies": question.default})
+        return bool(late)
 
+    # The two hooks. Mail is for the main agent only.
 
-# The tool
+    def _from_subagent(self, given: dict) -> bool:
+        """A finished subagent can get more work. No event says so, but its hooks do."""
+        if given.get("sessionId") == self.session and not given.get("agentId"):
+            return False
+        self.stirred = True
+        return True
 
+    def after_tool(self, given: dict, request: _Request) -> None:
+        self.ran["tool"] = True
+        if self._from_subagent(given):
+            return request.reply({})
+        with self._step():
+            if not self._hand_over("tool", lambda text: request.reply({"additionalContext": text})):
+                request.reply({})
 
-def post(config: dict, given: object) -> dict:
-    if not isinstance(given, dict) or not set(REQUIRED) <= set(given) <= set(FIELDS):
-        raise ValueError(f"post needs {', '.join(REQUIRED)}.")
-    minutes = given.get("minutes")
-    if not all(isinstance(value, str) for key, value in given.items() if key != "minutes"):
-        raise ValueError("Every field but minutes is text.")
-    to, kind, text, ref = given["to"], given["kind"], given["text"], given.get("ref")
-    default, end = given.get("default"), None
-    if to not in config["inboxes"]:
-        raise ValueError(f"You can write to: {', '.join(sorted(config['inboxes']))}.")
-    if kind not in mailbox.KINDS or not mailbox.plain(text):
-        raise ValueError(f"A message needs a text and a kind: {', '.join(mailbox.KINDS)}.")
-    question = kind == mailbox.QUESTION
-    if question:
-        known = type(minutes) in (int, float) and 0 < minutes <= 366 * 24 * 60
-        if ref or not known or not mailbox.plain(default or ""):
-            raise ValueError("A ruling_req needs default and minutes, and gets its own ref.")
-        ref, end = f"q-{secrets.token_hex(6)}", time.time() + 60 * minutes
-        text = f"{text} [answer with ref {ref}]"
-    elif default is not None or minutes is not None:
-        raise ValueError("Only a ruling_req has default and minutes.")
-    message = {"ref": ref or "-", "default": default}
-    with closing(mailbox.connect(config["inboxes"][to], seconds=5)) as db:
-        number = mailbox.send(db, config["name"], to, kind, text, expires_at=end, **message)
-    if question:
-        _keep_question(config, ref, to, default, time.monotonic() + 60 * minutes)
-        message["answer_by"] = mailbox.clock(end)
-    else:
-        del message["default"]
-    sent = {"id": number, "from": config["name"], "to": to, "kind": kind, "text": text}
-    note(config, "out", "post", {**sent, **message})
-    return {"status": "sent", "to": to, **message}
+    def at_end(self, given: dict, request: _Request) -> None:
+        """Give the agent another turn for new mail, and wait for the answer to an open question.
 
+        The agent also ends its turn to wait for its subagents. Then it must not wait for mail.
+        """
+        if self._from_subagent(given):
+            return request.reply({})
+        self.ran["end"], self.stirred = True, False
+        locked_since = None
+        if given.get("stop_hook_active") is not True:
+            self.turns = 0
 
-def _call(config: dict, params: object) -> dict:
-    """A failed call is an answer to the agent. It never ends the attempt."""
-    failed = True
-    try:
-        if not isinstance(params, dict) or params.get("name") != TOOL:
-            raise ValueError("Unknown tool.")
-        text = json.dumps(post(config, params.get("arguments")), ensure_ascii=False)
-        failed = False
-    except ValueError as exc:
-        text = str(exc)
-    except UNUSABLE as exc:
-        sys.stderr.write(f"post failed: {exc!r}\n")
-        text = "The inbox cannot be used now. Try again later."
-    return {"content": [{"type": "text", "text": text}], **({"isError": True} if failed else {})}
+        def again(text: str) -> None:
+            request.reply({"decision": "block", "reason": text})
 
+        while True:
+            with self._step():
+                if request.gone():
+                    return
+                now = time.monotonic()
+                free, spent = self.turns < TURNS, now >= self.leave_at
+                told = free and self._hand_over("end", again)
+                locked_since = (locked_since or now) if self.locked else None
+                # The answer may lie in a locked inbox, so look again before a default applies.
+                locked = self.locked and now < locked_since + LOCKED_SECONDS
+                if told or (free and not spent and not locked and self._late(again)):
+                    self.turns += 1
+                    return
+                wait = free and not spent and (self.questions or locked)
+                if not wait or self.working or self.stirred:
+                    return request.reply({})
+                due = min((question.end for question in self.questions.values()), default=math.inf)
+            self.over.wait(max(0.05, min(1, due - now)))
 
-def serve(config: dict, source: BinaryIO, destination: BinaryIO) -> None:
-    """Unlike the artifact server, this one has no limit of calls and survives a bad one."""
-    for frame in source:
+    # The tool
+
+    def post(self, given: object) -> dict:
+        if not isinstance(given, dict) or not set(REQUIRED) <= set(given) <= set(FIELDS):
+            raise ValueError(f"post needs {', '.join(REQUIRED)}.")
+        minutes = given.get("minutes")
+        if not all(isinstance(value, str) for key, value in given.items() if key != "minutes"):
+            raise ValueError("Every field but minutes is text.")
+        to, kind, text, ref = given["to"], given["kind"], given["text"], given.get("ref")
+        default, end = given.get("default"), None
+        if to not in self.inboxes:
+            raise ValueError(f"You can write to: {', '.join(sorted(self.inboxes))}.")
+        if kind not in mailbox.KINDS or not mailbox.plain(text):
+            raise ValueError(f"A message needs a text and a kind: {', '.join(mailbox.KINDS)}.")
+        question = kind == mailbox.QUESTION
+        if question:
+            known = type(minutes) in (int, float) and 0 < minutes <= 366 * 24 * 60
+            if ref or not known or not mailbox.plain(default or ""):
+                raise ValueError("A ruling_req needs default and minutes, and gets its own ref.")
+            ref, end = f"q-{secrets.token_hex(6)}", time.time() + 60 * minutes
+            text = f"{text} [answer with ref {ref}]"
+        elif default is not None or minutes is not None:
+            raise ValueError("Only a ruling_req has default and minutes.")
+        message = {"ref": ref or "-", "default": default}
+        with closing(mailbox.connect(self.inboxes[to], seconds=5)) as db:
+            number = mailbox.send(db, self.name, to, kind, text, expires_at=end, **message)
+        if question:
+            self.questions[ref] = Question(to, default, time.monotonic() + 60 * minutes)
+            message["answer_by"] = mailbox.clock(end)
+        else:
+            del message["default"]
+        sent = {"id": number, "from": self.name, "to": to, "kind": kind, "text": text}
+        self._note("out", "post", {**sent, **message})
+        return {"status": "sent", "to": to, **message}
+
+    def _call(self, params: dict) -> dict:
+        """A failed call is an answer to the agent. It never ends the attempt."""
+        failed = True
         try:
-            request = json.loads(frame)
-            method, identifier = request["method"], request["id"]
-        except (ValueError, KeyError, TypeError, RecursionError):
-            continue  # a notification, or nothing that could be answered
+            if params.get("name") != TOOL:
+                raise ValueError("Unknown tool.")
+            with self._step():
+                text = json.dumps(self.post(params.get("arguments")), ensure_ascii=False)
+            failed = False
+        except ValueError as exc:
+            text = str(exc)
+        except UNUSABLE:
+            text = "The inbox cannot be used now. Try again later."
+        return {"content": [{"type": "text", "text": text}], "isError": failed}
+
+    def serve_tool(self, given: dict, request: _Request) -> None:
+        """The Model Context Protocol over HTTP, as far as one tool needs it."""
+        method, number, params = given.get("method"), given.get("id"), given.get("params")
+        params = params if isinstance(params, dict) else {}
+        if number is None:
+            return request.reply(None, 202)
         reply = {"result": {}}
         if method == "initialize":
-            info = {"name": SERVER, "version": "0.1.0"}
-            capabilities = {"tools": {}}
             reply["result"] = {
-                "protocolVersion": "2025-11-25",
-                "capabilities": capabilities,
-                "serverInfo": info,
+                "protocolVersion": params.get("protocolVersion"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": SERVER, "version": "0.1.0"},
             }
         elif method == "tools/list":
             reply["result"] = {"tools": [SCHEMA]}
         elif method == "tools/call":
-            reply["result"] = _call(config, request.get("params"))
+            reply["result"] = self._call(params)
         elif method != "ping":
             reply = {"error": {"code": -32601, "message": "Method unavailable."}}
-        line = json.dumps({"jsonrpc": "2.0", "id": identifier, **reply}, ensure_ascii=True)
-        destination.write(line.encode("ascii") + b"\n")
-        destination.flush()
-
-
-def run(mode: str, config: dict) -> int:
-    try:
-        if mode == "serve":
-            serve(config, sys.stdin.buffer, sys.stdout.buffer)
-        else:
-            {"tool": after_tool, "end": at_end}[mode](config)
-        return 0
-    except (*UNUSABLE, ValueError) as exc:
-        if mode == "tool":
-            (Path(config["state"]) / "locked").touch()
-        sys.stderr.write(f"The member's mail could not be used: {exc!r}\n")
-        return 1
-    except KeyboardInterrupt:
-        return 1
+        request.reply({"jsonrpc": "2.0", "id": number, **reply})
