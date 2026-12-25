@@ -27,9 +27,14 @@
   left. A subagent's error or failed file call no longer counts as the main
   agent's. Each attempt records who was started, by whom, with which brief and
   model, and how it ended (`.apm/runs/<id>/subagents/`, and a `subagents`
-  byproduct in receipts). Definition digests and existing receipts don't change.
+  byproduct in receipts). This is what Copilot reported: with automatic model choice,
+  requests and their briefs can be missing, except with `--member`. Definition digests and existing receipts don't change.
   For now, all agents of an attempt share two limits of APMX's file tools: 64
   file operations and 256 messages to their server.
+- **Every tool call of a member that Copilot's hooks report is recorded.** Copilot's
+  live output leaves calls out when it chooses the model itself. APMX writes each
+  reported call with its arguments to `member/tool-calls.jsonl` in the run folder. The receipt has their number
+  and the file's SHA-256. See [docs/evidence.md](docs/evidence.md#tool-calls).
 - `record.json` keeps the numbers of Copilot's final usage message as
   `native_usage`.
 - **GitHub can check a branch.** `run.yml` has a new input `branch`: no agent

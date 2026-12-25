@@ -424,7 +424,15 @@ class ContractStreamDecoder:
         elif kind in ("assistant.message", "assistant.usage") and isinstance(model, str) and model:
             self._observe_model({"model": model[:256]})
 
-    def _subagent_requested(self, data: dict, *, by: str | None) -> bool:
+    def add_requests(self, calls: list[dict]) -> None:
+        """Add what only a hook saw. Its time is when the call returned, not when it was made."""
+        known = {call for _, call in self._requested}
+        for call in calls:
+            if isinstance(call["call"], str) and call["call"] not in known:
+                data = {"toolCallId": call["call"], "arguments": call["arguments"]}
+                self._subagent_requested(data, by=call["agent"], returned=call["at"])
+
+    def _subagent_requested(self, data: dict, *, by: str | None, **more: str) -> bool:
         """Record a call once: Copilot repeats its start when the main agent collects the result."""
         call = data.get("toolCallId")
         if isinstance(call, str):
@@ -447,6 +455,7 @@ class ContractStreamDecoder:
             type=arguments.get("agent_type"),
             model=arguments.get("model"),
             brief=brief,
+            **more,
         )
         return True
 

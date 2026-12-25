@@ -190,7 +190,10 @@ questions.
 For each contract: name, manager, the SHA-256 of `member.md`, of every `.md` file
 in the prompt and of the list of all brief files (`member/brief.sha256`). For each
 attempt: messages received, sent, and never handed over, the SHA-256 of APMX's
-copy of the mail, and whether the hooks were seen to run. `apmx audit --explain stages`
+copy of the mail, the number of tool calls and the SHA-256 of
+[their list](evidence.md#tool-calls), and whether the hooks were seen to run.
+Copilot reported the calls through hooks; that doesn't prove what a command did.
+`apmx audit --explain stages`
 shows it. It also says that the checks ran on the member's machine, which is no proof.
 After `apmx check` it is marked as reported by the producer.
 

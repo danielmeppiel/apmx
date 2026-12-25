@@ -355,6 +355,8 @@ def run_attempt(
                 limits=plan.limits,
             )
         decoder.finish()
+        if seat:
+            decoder.add_requests(seat.mail.hired)
         completed = decoder.completion_seen and decoder.native_exit_code == 0
         ended = completed and producer.returncode == 0 and producer.cleanup_confirmed
         if seat and ended and producer.stop_reason == "lingering_children":

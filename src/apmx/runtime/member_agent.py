@@ -25,6 +25,7 @@ from pathlib import Path
 from socketserver import TCPServer
 from sqlite3 import Error as DatabaseError
 
+from ..contracts.subagents import append
 from . import mailbox
 
 SERVER, TOOL = "apmx_member", "post"
@@ -114,6 +115,7 @@ class _Request(BaseHTTPRequestHandler):
             except (ValueError, RecursionError):
                 given = None
             if not isinstance(given, dict):
+                mail.trouble = True  # it may have been a tool call
                 return self.reply(None, 400)
             answer(given, self)
         except Unanswered:
@@ -170,10 +172,12 @@ class Mail:
         inboxes: dict[str, str],
         workspace: Path,
         copy: Path,
+        calls: Path,
     ) -> None:
         self.name, self.inbox, self.inboxes = name, inbox, inboxes
         self.session = session  # the main agent's; a subagent has its own
-        self.copy = copy
+        self.copy, self.calls = copy, calls
+        self.called, self.hired = 0, []  # how many tool calls, and those that asked for a subagent
         # Opened before the agent starts: later it may put a link in this folder's place.
         self.folder = os.open(workspace / FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.working: set[str] = set()
@@ -189,7 +193,12 @@ class Mail:
         self.server.mail = self
         self.address = f"127.0.0.1:{self.server.server_port}"
         self.secret = secrets.token_urlsafe(32)
-        answers = {"tool": self.after_tool, "end": self.at_end, "mcp": self.serve_tool}
+        answers = {
+            "tool": self.after_tool,
+            "failed": self.after_failure,
+            "end": self.at_end,
+            "mcp": self.serve_tool,
+        }
         self.places = {f"/{self.secret}/{name}": answer for name, answer in answers.items()}
 
     def url(self, name: str) -> str:
@@ -303,7 +312,7 @@ class Mail:
             self._note("note", "end", {"ref": ref, "default_applies": question.default})
         return bool(late)
 
-    # The two hooks. Mail is for the main agent only.
+    # The hooks. Mail is for the main agent only.
 
     def _from_subagent(self, given: dict) -> bool:
         """A finished subagent can get more work. No event says so, but its hooks do."""
@@ -312,9 +321,37 @@ class Mail:
         self.stirred = True
         return True
 
+    def _record(self, given: dict, *, ok: bool) -> bool:
+        """Note a call that has ended, and whether a subagent made it.
+
+        Copilot's own output leaves calls out when it chooses the model itself; hooks report more.
+        """
+        subagent = self._from_subagent(given)
+        entry = {
+            "at": mailbox.clock(time.time()),
+            "agent": str(given.get("agentId") or given.get("sessionId")) if subagent else None,
+            "tool": given.get("toolName"),
+            "call": given.get("toolCallId"),
+            "ok": ok,
+            "arguments": given.get("toolArgs"),
+        }
+        with self._step():
+            self.called += 1  # first, so that a line that can't be written shows as a gap
+            try:
+                append(self.calls, (json.dumps(entry, ensure_ascii=True) + "\n").encode("ascii"))
+            except OSError:
+                self.trouble = True
+            if entry["tool"] == "task":
+                self.hired.append(entry)
+        return subagent
+
+    def after_failure(self, given: dict, request: _Request) -> None:
+        self._record(given, ok=False)
+        request.reply({})
+
     def after_tool(self, given: dict, request: _Request) -> None:
         self.ran["tool"] = True
-        if self._from_subagent(given):
+        if self._record(given, ok=True):
             return request.reply({})
         with self._step():
             if not self._hand_over("tool", lambda text: request.reply({"additionalContext": text})):

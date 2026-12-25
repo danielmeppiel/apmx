@@ -487,7 +487,10 @@ def _member(attempts: list[RunResult], documents: dict[str, dict]) -> dict:
     first = rows[0][1]
     return {
         **{key: first[key] for key in ("name", "manager", "page_sha256", "brief", "checked")},
-        "attempts": [{"run": run, "mail": row["mail"], "hooks": row["hooks"]} for run, row in rows],
+        "attempts": [
+            {"run": run, **{key: row[key] for key in ("mail", "tool_calls", "hooks")}}
+            for run, row in rows
+        ],
     }
 
 

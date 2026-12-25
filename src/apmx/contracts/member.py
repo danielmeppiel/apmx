@@ -44,6 +44,7 @@ from .worktree import Worktree
 
 FOLDER = member_agent.FOLDER
 LAST_RUN = "last-run.json"
+CALLS = "tool-calls.jsonl"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PAGE_BYTES = 64 * 1024
 # Linux takes at most this much in one program argument, and the prompt is one.
@@ -573,13 +574,19 @@ class Seat:
             page.inboxes,
             snapshot.producer,
             self.state / "mail.jsonl",
+            self.state / CALLS,
         )
+        (self.state / CALLS).touch(0o600)
 
         def hook(name: str, seconds: int) -> list[dict]:
             return [{"type": "http", "url": self.mail.url(name), "timeoutSec": seconds}]
 
         # The end hook answers in time by itself. Copilot's timers can't hold more than 24 days.
-        self.hooks = {"postToolUse": hook("tool", 60), "agentStop": hook("end", 2_000_000)}
+        self.hooks = {
+            "postToolUse": hook("tool", 60),
+            "postToolUseFailure": hook("failed", 60),
+            "agentStop": hook("end", 2_000_000),
+        }
         self.servers = {
             member_agent.SERVER: {
                 "type": "http",
@@ -812,12 +819,14 @@ class Seat:
         self.mail.close()
         if producer is not None and producer.cleanup_confirmed:
             self._remember(None)
-        ran, count, digest, undelivered = self.mail.ran, self.mail.count, None, None
+        ran, count, undelivered = self.mail.ran, self.mail.count, None
+        digests = dict.fromkeys(("mail.jsonl", CALLS))
         # Copilot may have died before it read its prompt. Then the mail in it stays new.
-        heard = completed or any(ran.values()) or count["out"]
+        heard = completed or any(ran.values()) or count["out"] or self.mail.called
         try:
-            with (self.state / "mail.jsonl").open("rb") as source:
-                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            for name in digests:
+                with (self.state / name).open("rb") as source:
+                    digests[name] = hashlib.file_digest(source, "sha256").hexdigest()
             with closing(mailbox.connect(self.page.inbox)) as db:
                 if heard:
                     mailbox.claim(db, self.page.name, self.mail.owed)
@@ -828,7 +837,12 @@ class Seat:
             "received": self.at_start["in"] + count["in"] if heard else 0,
             "sent": count["out"],
             "undelivered": undelivered,
-            "sha256": digest,
+            "sha256": digests["mail.jsonl"],
+        }
+        calls = {
+            "count": self.mail.called,
+            "sha256": digests[CALLS],
+            "source": "reported by Copilot through hooks; no proof of what a command did",
         }
         hooks = {"after_tool": ran["tool"], "at_end": ran["end"]}
         problems = []
@@ -849,10 +863,11 @@ class Seat:
             problems.append(f"Copilot was not seen to run APMX's hook {'; nor '.join(missing)}.")
         if self.mail.trouble:
             problems.append(
-                "The member's inbox or APMX's copy of the mail could not be used at times, so mail "
-                "may be late or missing in the copy."
+                "The member's inbox or APMX's records of mail and tool calls could not be used at "
+                "times, so mail may be late, and the records may miss something."
             )
-        return {**self.facts(), "mail": mail, "hooks": hooks}, " ".join(problems)
+        facts = {**self.facts(), "mail": mail, "tool_calls": calls, "hooks": hooks}
+        return facts, " ".join(problems)
 
 
 def save(path: Path, value: dict) -> None:
