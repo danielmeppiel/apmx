@@ -111,6 +111,220 @@ def inspect_draft(
     return release, assets
 
 
+NOTES_0_9_0 = """\
+## Changes in v0.9.0: Agents on your team, branches checked by GitHub
+
+**0.8.0 and earlier have security gaps. Everyone should update.** The section *Security* \
+below says what they are and what to do.
+
+An agent can now work as a member of your team: in a Git worktree that stays, with a \
+sandboxed shell, and you can write to it while it works. GitHub can check a branch that \
+already holds the work and sign the result, without running an agent. An organization's \
+policy now always applies.
+
+### What you can do now
+
+**Let an agent work in your team (`--member`).** It compiles, tests and commits in its own \
+worktree. Your mail reaches it while it works, and it can report and ask. The contract \
+doesn't change. Copilot on macOS and Linux.
+
+```sh
+git -C ~/shop worktree add ~/work/ana -b apmx/ana origin/main
+cd ~/work/ana
+apmx ./factory --member ~/team/ana/member.md --allow-host-access --allow-unproven-inputs
+```
+
+```markdown
+---
+name: ana
+manager: lead
+inboxes:
+  lead: ~/team/lead.db
+---
+You are ana. You report to lead. Ask lead about anything that changes the payment interface.
+```
+
+A result on the member's machine is a draft. For proof, push the branch and let GitHub check \
+it. See [Work as a member of a team]({docs}/member.md).
+
+**Let GitHub check a branch.** Start this workflow from the branch the work goes to. It \
+repeats the factory's checks on the branch's commits and signs. The gate then accepts the \
+branch's own pull request.
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      branch: { type: string, required: true }
+jobs:
+  factory:
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
+    with:
+      factory: path/to/factory
+      branch: ${{ inputs.branch }}
+    permissions: { contents: read, id-token: write, attestations: write }
+```
+
+See [Check a branch]({docs}/audit.md#check-a-branch).
+
+Copilot agents can also use subagents and search files, with no setting. For a member, APMX \
+records every tool call that Copilot's hooks report.
+
+### What breaks, and what to change
+
+| What changed | What to do |
+| --- | --- |
+| `run.yml` has no `apmx-version`, `apmx-ref` and `harness`. It runs apmx from its own commit, and \
+always Copilot, whose CLI now has a fixed version, 1.0.129. | Remove these inputs. Run OpenCode on your \
+own machine. Newer models may need a newer `run.yml`. |
+| The policy pins the commit of `run.yml`. | Set `workflow_sha` to `git rev-parse v0.9.0^{commit}`. |
+| The gate accepts a signature only if the signing workflow was called from the pull \
+request's base branch. | Start the workflow from that branch. For a signer in another \
+repository, add `ref: refs/heads/main` to its entry in `apm-policy.yml`. |
+| apmx 0.8.0 can't read a policy with `ref`. | Change the policy and the gate's `setup` \
+action to 0.9.0 in one pull request. With a policy for a whole organization, update the \
+gates first. In between, the gate refuses deliveries. |
+| GitHub blocks `pull_request_target` in public repositories since 2 December 2026, so a gate \
+on that event never starts. | See *The gate in a public repository* below. |
+| A gate on `pull_request_target` needs the event type `edited` and only the default branch. | \
+`types: [opened, synchronize, reopened, edited]` and `branches: [main]` |
+| A change to contracts, checks, `apm-policy.yml`, `apm.yml`, `.github/`, or folders of agent \
+tools and editors gets no signature. | A person changes them in a separate pull request. |
+| A pull request that leaves out a delivered change, or has an unchecked file mode, fails. | \
+Deliver all of it, or run the factory again. |
+| In `run.yml`, a check has no `sudo`, no Docker and an empty `HOME`. | Set the variable that \
+tells your build tool where its set-up is. A check that needs Docker can't run there. |
+| No check sees variables with `TOKEN`, `SECRET`, `PASSWORD` or `KEY` in their name. | Write \
+checks that need no login. |
+| With `request`, the receipt must record the text. | List `request-file` in the contract's `needs`. |
+| Your Copilot plug-ins are off during a run. | Import skills through the contract. Tool servers and hooks from plug-ins aren't available. |
+| An organization's policy always applies. A repository's `apm-policy.yml` and `--policy` can only \
+make it stricter, also without `extends: org`. | Loosen rules in the \
+organization's policy. If it lists `signers`, each repository's list must share one with it. |
+| A policy that can't be read stops the audit; only 'not found' counts as none. | \
+If your policy is private, give each gate a token that can read it, and [let a public one point to \
+it]({docs}/audit.md#when-the-organizations-policy-cant-be-seen). |
+
+### The gate in a public repository
+
+While the gate can't start, any other job of the same name satisfies the \
+required check, even one that the pull request brings. So act at once. Private and internal \
+repositories aren't affected.
+
+- **An organization with GitHub Enterprise Cloud:** an owner requires the gate workflow by a \
+ruleset. [Steps]({docs}/audit.md#a-required-workflow-for-an-organization). We have only read about \
+this way, not tried it.
+- **Everyone else:** a repository administrator allows the event for this one file with an Actions \
+policy. [Steps]({docs}/audit.md#your-own-gate-file-allowed-by-an-actions-policy). This is tested.
+
+**A gate file of your own doesn't hold against someone who can push a branch, including an agent.** \
+It guards against mistakes and forks. [The guide]({docs}/audit.md#a-pr-cannot-rewrite-its-own-gate) \
+says what would hold.
+
+### Security: 0.8.0 and earlier are affected
+
+You are affected if you use `run.yml` or accept pull requests with `apmx audit`. Both exist \
+since 0.6.0. The third point concerns organizations with a policy of their own.
+
+1. **The gate didn't check which branch called the signing workflow.** Whoever could push a \
+branch in the repository that holds the attestations could get other files accepted. An \
+approved fingerprint (definition digest) and a pinned workflow commit didn't prevent it.
+2. **`run.yml` and the release workflows used a version of `actions/download-artifact` with a \
+known path traversal** ([GHSA-6jrj-vc65-c983](https://github.com/advisories/GHSA-6jrj-vc65-c983)). \
+A prepared artifact could write files outside its folder.
+3. **A repository's own policy file replaced the organization's unless \
+it said `extends: org`.** Whoever could change that file on the base branch could so leave out the \
+organization's rules. With `extends: org`, `enforcement: off` could switch off its factory rules.
+
+An ordinary run could also get changes to control files signed, such as checks or workflows.
+
+What to do:
+
+- Update `run.yml` and the gate to 0.9.0, and remove `apmx-version`, `apmx-ref` and `harness`.
+- Add `ref` for signers in other repositories.
+- If your organization has a policy, look for repositories with an `apm-policy.yml` that doesn't \
+extend it. Deliveries there were judged without the organization's rules.
+- Protect the branch that may call the signing workflow. Whoever can push to it can still \
+have anything signed.
+- Treat every branch that untrusted people or agents could push as the risk. If there were \
+any while you used 0.8.0 or earlier, look at the deliveries merged since then. The Identity row \
+of `apmx audit` links the run that signed, and the run names its branch.
+- If your own workflows use `actions/download-artifact` v4, update it too, for example to v8.0.1.
+
+We know of no misuse, but we haven't searched for it, so this is no proof.
+
+### What is proven, and what isn't
+
+Real runs on GitHub. GitHub deletes their logs after some months.
+
+| Shown | Run |
+| --- | --- |
+| **The whole way, with a coordinator that is itself an agent:** one member with one helper moved \
+a small billing program to whole pence. A rule changed by mail while it worked. 8 of 8 checks \
+passed at the first attempt, GitHub repeated them and signed 35 files. A copy with one changed \
+line was refused. A later look still found a change for one kind of invoice that no check had tried \
+and nobody had listed: [what checks don't tell you](https://danielmeppiel.github.io/apmx/docs/agent-contracts/#what-checks-dont-tell-you) | [checked and signed](https://github.com/danielmeppiel/contoso-payments/actions/runs/51817881658), \
+[accepted](https://github.com/danielmeppiel/contoso-payments/pull/17), \
+[refused](https://github.com/danielmeppiel/contoso-payments/pull/18). No person approved the checks; \
+an agent did. Nothing was rejected in that run, so it doesn't show how a rejection is handled. \
+Signing and gate ran an earlier commit of 0.9.0. The agents worked on a Mac; their logs aren't public |
+| The gate in a public repository, with the Actions policy: a signed delivery is accepted. An \
+ordinary change is refused, also one with its own `audit` job that always passes, and the same from \
+a branch named like a commit | [accepted](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818736522), \
+[ordinary](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818727407), \
+[own job](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818714046), \
+[branch name](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818801000). They show \
+GitHub's trigger and merge rule; the gate itself was 0.8.0 |
+| A branch is checked, signed and accepted. With a file left out it is refused. Eight ways out \
+of a check work without containment, none with it. The signing job refuses a list with other bytes, a file less or a file more | \
+[self-test](https://github.com/danielmeppiel/apmx/actions/runs/51817890263), without an agent |
+| Called from the base branch: accepted. From another branch: refused | \
+[accepted](https://github.com/danielmeppiel/contoso-payments/actions/runs/51789616017), \
+[refused](https://github.com/danielmeppiel/contoso-payments/actions/runs/51789620277) |
+| A member builds, tests and commits, goes on after a rejection and after `kill -9`, and can't \
+change APMX's files or find a planted secret from its shell | Copilot 1.0.129 on Linux: \
+[work and crash](https://github.com/danielmeppiel/contoso-payments/actions/runs/51797822322), \
+[files and fence](https://github.com/danielmeppiel/contoso-payments/actions/runs/51798522620); \
+at an earlier commit on [macOS 15](https://github.com/danielmeppiel/contoso-payments/actions/runs/51792890137) |
+| Mail reaches a working member, and a question waits for its answer | \
+[Linux](https://github.com/danielmeppiel/contoso-payments/actions/runs/51781065724); at an earlier \
+commit on [macOS 15](https://github.com/danielmeppiel/contoso-payments/actions/runs/51779729798) |
+| A subagent's brief, model and end match Copilot's own log. A subagent can't do what the main \
+agent may not | [Linux](https://github.com/danielmeppiel/contoso-payments/actions/runs/51772061170): \
+28 checks passed. The run is red because the model didn't try 3 others |
+| APMX records the tool calls that Copilot's live output leaves out: 66 instead of 32 | \
+[Linux](https://github.com/danielmeppiel/contoso-payments/actions/runs/51794719514) |
+| A member and its helper have none of the tools that reach your account, by their own lists | \
+[Linux and macOS](https://github.com/danielmeppiel/contoso-payments/actions/runs/51812887592), the \
+jobs `member` |
+| APM's organization rules fail a receipt, also with a lenient file in the repository | \
+[Linux](https://github.com/danielmeppiel/apmx/actions/runs/51821581651), with a pull request event \
+made by hand |
+
+**Not possible yet:** members on Windows, several contracts for one member, and binary files, \
+links, submodules or changed file modes in a member's or a branch's change.
+
+GitHub signs at most 1,024 changed files; larger changes come in the next version. Until then the \
+signing job fails for them and the gate refuses. Split the change.
+
+**Not proven:**
+
+- A member with Copilot's stored login. The runs used a token variable.
+- Large repositories. APMX takes at most 10,000 files and 128 MiB, and we haven't tried it near that.
+- `run.yml` called by a release tag in this form, and its agent's job with a real model in this version.
+- An organization's policy with a `factories` section, a private one with its public pointer, and pull \
+requests from forks.
+- A gate that a ruleset requires, and one that signs its result.
+- The stop after a late source edit (`export_stale`), with the real Copilot.
+- Checks with build tools that keep their set-up in `HOME`.
+
+See the [v0.9.0 changelog]({repository}/blob/v0.9.0/CHANGELOG.md).
+
+""".replace("{docs}", f"https://github.com/{REPOSITORY}/blob/v0.9.0/docs").replace(
+    "{repository}", f"https://github.com/{REPOSITORY}"
+)
+
+
 def release_notes(version: str, commit: str) -> str:
     current_results = tuple(map(int, version.split("."))) >= (0, 4, 0)
     record_notes = (
@@ -309,8 +523,10 @@ def release_notes(version: str, commit: str) -> str:
             f"See the [v0.8.0 changelog](https://github.com/{REPOSITORY}/blob/v{version}/"
             "CHANGELOG.md).\n\n"
         )
-    return (
-        f"Standalone apmx {version}; candidate commit `{commit}`.\n\n{patch_notes}"
+    if version == "0.9.0":
+        patch_notes = NOTES_0_9_0
+    # Old news: later notes would mix it with what this release breaks.
+    old_notes = (
         "## What's new since v0.2.0\n\n"
         "- Run a factory directory without writing orchestration: APMX derives execution "
         "order from the contracts' declared file dependencies.\n"
@@ -336,6 +552,10 @@ def release_notes(version: str, commit: str) -> str:
         "Do not patch generated `apm_modules` copies or edit lock digests by hand. "
         f"[Migration guide](https://github.com/{REPOSITORY}/blob/v{version}/"
         "docs/install.md#migrating-from-v020-to-v030).\n\n"
+        if tuple(map(int, version.split("."))) < (0, 9, 0) else "## Running and records\n\n"
+    )
+    return (
+        f"Standalone apmx {version}; candidate commit `{commit}`.\n\n{patch_notes}{old_notes}"
         f"{record_notes}"
         "Factory execution asks for consent interactively. Automation must pass "
         "`--allow-host-access --allow-unproven-inputs`; these flags do not admit failed "

@@ -97,6 +97,15 @@ class PromotionTests(unittest.TestCase):
         self.assertIn("blob/v0.8.0/CHANGELOG.md", notes)
         self.assertNotIn("## Changes in v0.7.1", notes)
 
+    def test_v090_notes_tell_what_breaks_and_what_was_unsafe(self):
+        notes = promotion.release_notes("0.9.0", "a" * 40)
+        self.assertIn("## Changes in v0.9.0: Agents on your team", notes)
+        self.assertIn("branch: ${{ inputs.branch }}", notes)
+        self.assertIn("### Security: 0.8.0 and earlier are affected", notes)
+        self.assertIn("blob/v0.9.0/docs/member.md", notes)
+        self.assertNotIn("imported skill metadata", notes)
+        self.assertIn("Factory execution asks for consent", notes)
+
     def test_v042_notes_preserve_failed_v041_candidate_truth(self):
         notes = promotion.release_notes("0.4.2", "a" * 40)
         self.assertIn("No GitHub release or native assets were published for v0.4.1", notes)

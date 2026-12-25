@@ -22,50 +22,57 @@ check and a final verdict: VALID (exit 0), INVALID (exit 1) or INCOMPLETE
 <summary>Full <code>apmx audit --help</code></summary>
 
 <Tabs syncKey="apmx-release">
-<TabItem label="v0.8.0">
+<TabItem label="v0.9.0">
 
-```text title="apmx audit --help (v0.8.0)"
+```text title="apmx audit --help (v0.9.0)"
 Usage: apmx audit [OPTIONS] [RECEIPT]
 
   Verify a factory delivery: integrity (intact and well-formed against the
   pinned standards schemas), factory definition, checks, dependencies,
   revocation, outputs and identity.
 
-  With no arguments it picks what to audit for you. Locally: the newest
-  COMPLETE run's receipt.intoto.jsonl under ./.apm/, with its outputs/ re-
-  hashed. In a GitHub pull request, which carries code only: the PR's changed
-  files (merge-base..head) are looked up by SHA-256 in the attestation store
-  of the policy's factories.signers; every changed file must be a subject of
-  one PASSED verification summary from an allowed signer, which binds the
-  receipt statements by digest; files the PR touches must match the recorded
-  before-images at the PR base. A PR none of whose files carries a factory
-  attestation fails as not a factory delivery: the check only passes factory
-  deliveries. RECEIPT is the offline route: a receipt.intoto.jsonl (or its run
-  directory), with --outputs DIR.
+  With no arguments it picks what to audit for you. Locally: the newest COMPLETE
+  run's receipt.intoto.jsonl under ./.apm/, with its outputs/ re-hashed. In a
+  GitHub pull request, which carries code only: the PR's changed files (merge-
+  base..head) are looked up by SHA-256 in the attestation store of the policy's
+  factories.signers; every changed file must be a subject of one PASSED
+  verification summary from an allowed signer, which binds the receipt
+  statements by digest; files the PR touches must match the recorded before-
+  images at the PR base. A PR none of whose files carries a factory attestation
+  fails as not a factory delivery: the check only passes factory deliveries.
+  RECEIPT is the offline route: a receipt.intoto.jsonl (or its run directory),
+  with --outputs DIR.
 
-  The policy is discovered like `apm audit`: --policy, else the repository's
-  apm-policy.yml (the PR base copy in a PR), else the org policy from the git
-  remote. Its `factories` section (apmx's own) adds the Factory, Revocation
-  and Identity rules; APM's keys are enforced by APM. No policy is reported,
-  never assumed.
+  The organization's apm-policy.yml always applies. The repository's apm-
+  policy.yml (the PR base copy in a PR) and --policy can only make it stricter.
+  The `factories` section (apmx's own) adds the Factory, Revocation and Identity
+  rules; APM's keys are enforced by APM. The Policy row names every policy in
+  force.
 
   Dependencies are audited by the bundled pinned APM: the receipt's inline
   apm.yml and apm.lock.yaml are reinstalled with `apm install --frozen` in a
   temporary project and checked with `apm audit --ci`.
 
   --explain [factory|stages|checks|dependencies|outputs] prints what a receipt
-  records (factory includes the standards it conforms to); --export abom
-  writes its CycloneDX 1.5 inventory as a standalone file.
+  records (factory includes the standards it conforms to); --export abom writes
+  its CycloneDX 1.5 inventory as a standalone file.
 
   Exit codes: 0 valid; 1 invalid or policy failure; 2 usage error, missing or
-  ambiguous receipt, unloadable policy, or dependencies or signatures that
-  could not be checked (network/auth); use --offline to skip them.
+  ambiguous receipt, unloadable policy, or dependencies or signatures that could
+  not be checked (network/auth); use --offline to skip them.
 
 Options:
-  --outputs DIR                   Re-hash the delivered files in DIR against
-                                  the receipt (offline route).
-  --policy SOURCE                 Override discovery: org, owner/repo, an
-                                  https:// URL or an apm-policy.yml file.
+  --outputs DIR                   Re-hash the delivered files in DIR against the
+                                  receipt (offline route).
+  --change REPOSITORY BASE HEAD PREFIX
+                                  RECEIPT must list exactly the files that
+                                  differ between two commits of a Git
+                                  repository, bare or not, with their bytes
+                                  there. PREFIX is the directory RECEIPT's paths
+                                  are in: '' or dir/.
+  --policy SOURCE                 Apply this policy too: owner/repo, an https://
+                                  URL or an apm-policy.yml file. `org` requires
+                                  that the organization has one.
   --offline                       Do not launch APM or use the network:
                                   dependencies, signatures and org policy are
                                   reported as not checked. Only a local policy
@@ -152,6 +159,7 @@ Options:
 | --- | --- |
 | `RECEIPT` | A `receipt.intoto.jsonl`, or the run directory that holds it. Omitted: the newest local receipt, or the PR gate in a pull request (see [what gets audited](#what-gets-audited)). |
 | `--outputs DIR` | Re-hash the delivered files in `DIR` against the receipt's subjects. Must be a directory, else exit 2. Turns off PR binding. |
+| `--change REPOSITORY BASE HEAD PREFIX` | For a signer (since v0.9.0): `RECEIPT` must list exactly the files that differ between two commits of a Git repository, with their bytes there, and no control file. `PREFIX` is the directory of the receipt's paths, `''` or `dir/`. Not with `--outputs`. |
 | `--policy SOURCE` | Apply this policy too: `owner/repo` (also `github.com/owner/repo`), an `https://` URL, or a local `apm-policy.yml` file. `org` requires that the organization has one. In v0.8.0 and earlier it replaced the others. |
 | `--offline` | Launch no APM and use no network. Dependencies, signatures and the organization's policy are reported as not checked; only local policy files are read. With a non-file `--policy` it is a usage error: `--offline can only read a local --policy file; org, owner/repo and URLs need the network.` |
 | `--format FORMAT` | `text` (default), `json` or `sarif`. See [output formats](#output-formats). |
@@ -289,7 +297,7 @@ Ingredients. Not to be confused with a contract's Dependencies
 | --- | --- |
 | Verifies | Every statement names the same subjects: safe relative paths, not under `.git`, `.gitmodules` or `.apm`. One `base` descriptor; before-images, created and deleted files consistent and covering exactly the delivered and deleted files. A VSA's subjects equal the delivered files under one directory prefix. Then either the re-hash (regular files, at most 16 MiB, no symlinks) or the PR binding. |
 | `[+]` | `N files bound: a b c ...`. Re-hashed: `N/N delivered files match receipt subjects (re-hashed)`. PR: `PR #N: K changed file(s) = delivered files at head <12>; before-images match base <12>`, with notes. |
-| `[x]` | `<file> differs from its receipt subject (SHA-256)`, `<file> is missing from --outputs`, `<file> is a symlink in --outputs; refused`. PR: `PR #N changes <path>, which is not a delivered file`, `built on a stale base: ...; rerun the factory`. |
+| `[x]` | `<file> differs from its receipt subject (SHA-256)`, `<file> is missing from --outputs`, `<file> is a symlink in --outputs; refused`. PR: `PR #N changes <path>, which is not a delivered file`, `PR #N leaves out <path>, which the delivery changes`, `built on a stale base: ...; rerun the factory`. |
 | `[!]` | `the PR change could not be read (...)`: INCOMPLETE. |
 
 ### Identity
@@ -445,7 +453,9 @@ For each `factories.signers` entry, Identity:
 3. Re-checks each result itself: a VSA covering this file's digest, with
    `verificationResult` PASSED; a GitHub Actions OIDC certificate from a
    GitHub-hosted runner, signed by that workflow; a `verifier.id` naming the
-   workflow at its signer digest. Locally the summary's `inputAttestations`
+   workflow at its signer digest. The workflow must have been called from the
+   entry's `ref`, or, in a pull request of `repo` itself, from the base branch.
+   Locally the summary's `inputAttestations`
    must equal this receipt's line digests and its `policy.digest` the
    definition digest; in the PR gate it must cover every changed file.
 4. Matches an `@<ref>` in the signer entry against the certificate's ref.
@@ -627,6 +637,8 @@ could not be checked; it is never a pass.
 | `[x] Identity  unsigned: no attestation from factories.signers` | INVALID (with `require_signed`) | No summary from an allowed signer binds this receipt, for example a local or re-checked receipt. | Audit the CI receipt of record, or drop `require_signed` for local use. |
 | `attestation ignored (summary binds different statements than this receipt)` (note under Identity) | INVALID (with `require_signed`) | The files are attested, but by a summary of another receipt, for example after you re-ran `apmx check` locally. | Audit the receipt of record the signer signed. |
 | `[x] Identity  signed by <wf> at <x>, policy requires <y>` | INVALID | The signer's commit differs from `workflow_sha`. | Re-pin after reviewing the new `run.yml`. |
+| `attestation ignored (called from <ref>, not <ref>)` (note under Identity) | INVALID (with `require_signed`, or in a PR) | The signing workflow was started from another branch (since v0.9.0). | Start it from the base branch, or name the branch in the signer's `ref`. |
+| `the policy names no ref of <repo> to trust, such as ref: refs/heads/main` (note under Identity) | INVALID (with `require_signed`, or in a PR) | The signer is in another repository and its entry has no `ref`. | Add `ref`. |
 | `[x] Identity  no PASSED verification summary ... (<path> is not a delivered file)` | INVALID (PR) | The PR changes a file the delivery did not deliver. | Remove the edit, or run the factory again. |
 | `[x] Not a factory delivery: ...` | INVALID (PR) | A human pull request. | Merge it the normal way, for example a ruleset bypass. |
 | `[x] Outputs  built on a stale base: ...; rerun the factory` | INVALID (PR) | The base moved under the delivery. | Run the factory again on the new base. |

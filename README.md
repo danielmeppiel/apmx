@@ -9,7 +9,7 @@ Share not just the skills for doing the work, but the goals and checks for
 accepting it.**
 
 **Install** the experimental
-[v0.8.0 release](https://github.com/danielmeppiel/apmx/releases/tag/v0.8.0)
+[v0.9.0 release](https://github.com/danielmeppiel/apmx/releases/tag/v0.9.0)
 with the [native installation guide](docs/install.md#install-a-prebuilt-archive).
 It runs contracts through native Copilot or the native
 [OpenCode profile](docs/opencode.md); authenticate in your chosen harness, whose
@@ -53,7 +53,8 @@ Each contract runs as an **agent loop**: the harness does the work, then the
 checks independently judge the delivered files. A contract can author a
 [repair budget](docs/repair.md), for example at most three attempts sharing
 600 seconds; only eligible assessed rejections are retried. Without a budget,
-a contract gets one attempt.
+a contract gets one attempt, or as many as it needs with
+[`--member`](docs/member.md).
 
 Checks are your own commands. **Gherkin is optional**; the example's
 patch-aware checks use it to test the changed application independently:
@@ -125,7 +126,8 @@ produces:
   - implementation.md
 ```
 
-Agents work on private copies; your checkout is unchanged. The patch is
+Agents work on private copies; your checkout is unchanged. Only with
+[`--member`](docs/member.md) does the agent work in your Git worktree. The patch is
 produced by a bounded Git exporter, not hand-written hunks. Every declared output must exist and every required check
 must pass before a downstream contract receives anything. A rejected run says
 which check failed, keeps its attempts under `Saved`, and prints the rerun
@@ -158,7 +160,7 @@ five-stage example is one 37 KB bundle of 11 lines
 its evidence is not checked in.
 
 Anyone holding the bundle can verify it without rerunning the factory. Here
-v0.8.0 audits that receipt; add `--outputs <dir>` to re-hash the delivered
+`apmx audit` reads that receipt; add `--outputs <dir>` to re-hash the delivered
 files as well:
 
 ```text
@@ -166,7 +168,8 @@ $ apmx audit receipt-v2/receipt.intoto.jsonl
 Receipt   receipt-v2/receipt.intoto.jsonl   5 contracts   unsigned
 
 [i] Policy        none found
-                  no apm-policy.yml in project and no git origin for org policy
+                  no apm-policy.yml in project
+                  no git origin, so no organization policy
 [+] Integrity     11 statements intact and well-formed; line digests computed; evidence not present (optional)
 [+] Factory       definition sha256:0bec0549b9af..  danielmeppiel/apmx-demo-factory#v1.0.0  5 contracts, 9 checks
 [+] Checks        9/9 passed (in-toto test-result)
@@ -198,7 +201,8 @@ inputs and transcripts, so review it before sharing. See [audit](docs/audit.md)
 and the [`apmx audit` reference](https://danielmeppiel.github.io/apmx/docs/reference/audit/).
 
 **Local execution is not a sandbox.** Agents and checks can use host files,
-network and logins; model usage may cost money. An interactive factory asks
+network and logins; model usage may cost money. With `--member`, the agent's shell
+runs in Copilot's own sandbox, but the checks don't. An interactive factory asks
 before it executes, defaulting to No. Exit codes: **0** COMPLETE, **20**
 REJECTED, **21** UNPROVEN (never success), **22** HALTED, **23** receipt export
 failed after a COMPLETE run. See [results](docs/results.md).
@@ -206,7 +210,7 @@ failed after a COMPLETE run. See [results](docs/results.md).
 ## Accept factory PRs on trusted evidence
 
 Run the factory in CI with [`run.yml`](.github/workflows/run.yml)
-(`uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.8.0`). The agent,
+(`uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0`). The agent,
 the checks of record (`apmx check`) and the signature each run in a separate
 job. The signature comes from a **trusted signer**: today the `attest` job of
 `run.yml`, a GitHub Actions workflow signing through Sigstore. If the work is
@@ -220,9 +224,9 @@ factories:
   require_signed: true
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # git rev-parse v0.8.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.0^{commit}`
       repo: acme/factories
-      ref: refs/heads/main   # the branch there that may call it (after 0.8.0)
+      ref: refs/heads/main   # the branch there that may call it (since 0.9.0)
 ```
 
 `run.yml` signs a SLSA Verification Summary over the delivered files and
@@ -239,7 +243,7 @@ checks the statements it binds against the policy read from the PR base, and
 refuses a PR built on a stale base:
 
 ```yaml
-- uses: danielmeppiel/apmx/.github/actions/setup@v0.8.0   # installs apmx 0.8.0
+- uses: danielmeppiel/apmx/.github/actions/setup@v0.9.0   # installs apmx 0.9.0
 - run: apmx audit
   env: { GH_TOKEN: "${{ github.token }}" }
 ```

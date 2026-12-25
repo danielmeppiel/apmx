@@ -184,7 +184,7 @@ killed, its agent may still be working. The next run finds it through
 run's own copy of the mail is `member/mail.jsonl` in its run folder. It is written
 line by line, so it is readable after a crash.
 
-An organization can forbid plug-in hooks. APMX then says that the hooks were not
+An organization or a setting can forbid hooks. APMX then says that the hooks were not
 seen to run. The agent gets mail only at the start, and nothing waits for its
 questions.
 

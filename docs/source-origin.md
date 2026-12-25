@@ -347,7 +347,7 @@ Host-access-only keeps the strict handoff policy; it does not grant an additiona
 permission. Existing single-contract consent behavior is unchanged.
 
 The local exception never changes a leaf outcome or certifies native isolation.
-Current v0.8.0 source and downloads separate COMPLETE/0 execution from unproven
+Current v0.9.0 source and downloads separate COMPLETE/0 execution from unproven
 native assurance; historical v0.3.2 and the `be9c5be` source pin keep their UNPROVEN/21
 outcomes. See [record-version migration](results.md). Every required check must
 pass on the retained subject; missing output, undecided checks, rejection,
@@ -384,6 +384,10 @@ configuration. The server is dispatched through the APMX runtime, including
 the bundled executable, rather than requiring a source checkout or another
 system Python to run the helper.
 
+This and the next paragraphs describe runs without `--member`. With it, the agent
+has a shell, its own Copilot folder and no artifact tools; see
+[member.md](member.md).
+
 On Copilot, the main agent can always search files (`grep`, `glob`) and use
 subagents (`task`, `read_agent`, `write_agent`, `list_agents`). There is no
 field or option. APMX sets `COPILOT_SUBAGENT_MAX_CONCURRENT` to 256 and
@@ -411,7 +415,7 @@ Your general user hooks still run, for the main agent and its subagents alike.
 Agents that an organization provides remotely can't be inspected before the
 run; Copilot doesn't run hooks from those.
 
-Export the patch after every source edit, including those of subagents. If a
+Export the patch after the last source edit, including those of subagents. If a
 source file changes after the export, the attempt ends with `export_stale`
 instead of delivering a patch that misses work.
 
@@ -444,7 +448,7 @@ and resource discovery compatibility.
 Runs deliberately remain under the **caller's** `.apm/runs/<fresh-run-id>/`.
 This is local evidence compatibility, distinct from APM's normal user configuration.
 Historical single-file results retain `apm-contract-run/0.1`; historical
-multiple-artifact results retain `apm-contract-run/0.2`. Current v0.8.0 source
+multiple-artifact results retain `apm-contract-run/0.2`. Current v0.9.0 source
 and downloads use leaf schema `apm-contract-run/0.3` for both and factory schema
 `apmx-contract-chain/0.2`, with separate execution and assurance fields.
 An `artifact.files` inventory and aggregate digest describe a multi-file delivery.

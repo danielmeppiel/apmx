@@ -20,7 +20,7 @@ All keys sit under `factories:`.
 | --- | --- | --- | --- | --- |
 | `allow` | list of non-empty strings | no opinion: any definition passes the Factory row | Each entry is `<package pattern>[@sha256:<64 lowercase hex>]`. A pattern with `sha256:` anywhere else is rejected. | Only `name@sha256:<definition digest>` entries allow anything; the name is a label. Unpinned patterns such as `acme/*` allow nothing. `[]` allows none. |
 | `require_signed` | boolean | `false` | Must be `true` or `false`. | Unsigned or unverifiable deliveries fail Identity (exit 1), or are INCOMPLETE when the signature cannot be checked. |
-| `signers` | list of mappings | no opinion | Each item has `workflow` (required), and optionally `repo` and `workflow_sha`; no other keys. `workflow` is `[host/]owner/repo/.github/workflows/<file>.yml` or `.yaml`, optionally `@<ref>`. `repo` is `owner/repo`. `workflow_sha` is 40 hex characters. `workflow: x.yml@<40 hex>` means the same as `workflow_sha`, and both must agree. | The workflows allowed to sign. `repo` is where the factory ran and its attestations are stored (default: the repository being audited). `@<ref>` pins the certificate's ref, which can move. `workflow_sha` pins the signer's commit; the annotated tag object's SHA is also accepted. |
+| `signers` | list of mappings | no opinion | Each item has `workflow` (required), and optionally `repo`, `ref` and `workflow_sha`; no other keys. `workflow` is `[host/]owner/repo/.github/workflows/<file>.yml` or `.yaml`, optionally `@<ref>`. `repo` is `owner/repo`. `ref` is a full ref, such as `refs/heads/main`. `workflow_sha` is 40 hex characters. `workflow: x.yml@<40 hex>` means the same as `workflow_sha`, and both must agree. | The workflows allowed to sign. `repo` is where the factory ran and its attestations are stored (default: the repository being audited). `ref` (since v0.9.0) is the branch or tag there that must have called the workflow. In a pull request of `repo` itself it defaults to the base branch; for another repository there is no default, and nothing is accepted without it. `@<ref>` pins the certificate's ref, which can move. `workflow_sha` pins the signer's commit; the annotated tag object's SHA is also accepted. |
 | `revoked` | list of mappings | none | Each item has exactly `purl` (`pkg:...`) and `bodySha256` (64 lowercase hex). | A skill is revoked only when both match exactly. |
 | `enforcement` | `block` or `warn` | `block` | Other values are rejected. | `warn` turns Factory, Revocation and Identity violations from `[x]` into `[!]`, for a staged rollout. APM's own top-level `enforcement: warn` does not affect it. |
 
@@ -37,9 +37,10 @@ factories:
     - "danielmeppiel/apmx-demo-factory#v1.0.0@sha256:0bec0549b9af1e093c5204610163203ca6a58ea7602ad1021cdd381c042b039e"
   require_signed: true
   signers:
-    - workflow: danielmeppiel/apmx/.github/workflows/run.yml@refs/tags/v0.8.0   # optional @ref
-      workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63                  # git rev-parse v0.8.0^{commit}
+    - workflow: danielmeppiel/apmx/.github/workflows/run.yml@refs/tags/v0.9.0   # optional @ref
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.0^{commit}`
       repo: acme/factories            # repository where run.yml ran (attestations stored there)
+      ref: refs/heads/main            # the branch there that may call it (since v0.9.0)
   revoked: []
   enforcement: block
 ```
@@ -134,7 +135,7 @@ tighten:
 | Key | Merged |
 | --- | --- |
 | `allow` | intersection of the policies that set it |
-| `signers` | intersection of the policies that set it; one may pin a signer another lists unpinned, never unpin one. If nothing is left, every delivery is refused. |
+| `signers` | intersection of the policies that set it; one may pin a signer another lists unpinned, never unpin one. `ref` must be the same. If nothing is left, every delivery is refused. |
 | `require_signed` | true if any policy says true |
 | `revoked` | union |
 | `enforcement` | `warn` only if every policy with a `factories` section says `warn` |
@@ -182,7 +183,9 @@ That audit row is named Dependencies. In v0.7.1 it is named Ingredients.
 - `require_signed` with `signers`: a hand-written or forged receipt has no
   summary from your signer. Audited online; offline it is INCOMPLETE.
 - `workflow_sha`: a moved tag cannot change which `run.yml` code signs. A
-  signer without `workflow_sha` trusts every run of that workflow file.
+  signer without `workflow_sha` trusts every version of that workflow file.
+- `ref`: a run started from another branch cannot sign for this repository.
+  Whoever can push to the named branch can have anything signed, so protect it.
 - `revoked`: a skill found to be bad stops counting, by exact content.
 
 The full picture is in the [trust model](/apmx/docs/trust-model/#what-it-stops-and-under-which-policy).

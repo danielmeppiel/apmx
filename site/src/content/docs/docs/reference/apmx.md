@@ -23,27 +23,24 @@ and [`apmx check`](/apmx/docs/reference/check/). There is no `apmx run`,
 directory with either name as `./audit` or `./check`.
 
 <details>
-<summary>Full <code>apmx --help</code> (v0.7.1)</summary>
-
-The capture ran the binary under the name `apmx-v071`; the text is otherwise
-verbatim and identical in v0.8.0.
+<summary>Full <code>apmx --help</code> (v0.9.0)</summary>
 
 ```text
-Usage: apmx-v071 [OPTIONS] [FACTORY_OR_CONTRACT_OR_PACKAGE]
+Usage: apmx [OPTIONS] [FACTORY_OR_CONTRACT_OR_PACKAGE]
 
   Run a Git package, local factory directory or one .contract.md file. A
   factory's input and output files determine which steps run first.
 
-  Packages default to the whole factory at their root. With --from, an
-  optional entry selects a package-relative directory or .contract.md file.
-  Package inputs and evidence belong to the calling directory.
+  Packages default to the whole factory at their root. With --from, an optional
+  entry selects a package-relative directory or .contract.md file. Package
+  inputs and evidence belong to the calling directory.
 
   An existing positional directory is its own input, policy and evidence root.
-  Use ./PATH to require a local directory; use --from to select a source
-  package even when a local directory has the same name.
+  Use ./PATH to require a local directory; use --from to select a source package
+  even when a local directory has the same name.
 
-  Every COMPLETE run delivers a receipt. Verify the newest with 'apmx audit',
-  or one with 'apmx audit RECEIPT' (see 'apmx audit --help'). 'apmx check
+  Every COMPLETE run delivers a receipt. Verify the newest with 'apmx audit', or
+  one with 'apmx audit RECEIPT' (see 'apmx audit --help'). 'apmx check
   PRODUCER_RECEIPT' re-checks another run's outputs here (see 'apmx check
   --help'). 'audit' and 'check' are reserved: run a directory with either name
   as ./audit or ./check.
@@ -55,12 +52,16 @@ Options:
                            copilot]
   --model MODEL            Model to use through the selected agent CLI.
   --plan                   Show steps and checks without running agents or
-                           installing dependencies. A package not installed
-                           here is fetched read-only into a temporary
-                           workspace.
-  --allow-unproven-inputs  For factories, permit fully checked native
-                           handoffs; not certification. A single contract has
-                           no handoffs, so it ignores this flag.
+                           installing dependencies. A package not installed here
+                           is fetched read-only into a temporary workspace.
+  --member FILE            Run the main agent as a member of a team outside
+                           APMX: FILE says who it is and whom it can write to.
+                           It works in the current Git worktree with a sandboxed
+                           shell, and mail reaches it while it works. Copilot on
+                           macOS and Linux only.
+  --allow-unproven-inputs  For factories, permit fully checked native handoffs;
+                           not certification. A single contract has no handoffs,
+                           so it ignores this flag.
   --allow-host-access      Allow the selected agent CLI and checks to use host
                            files, network and available login details.
   -v, --verbose            Stream native debug logs and show source/process
@@ -97,10 +98,11 @@ Error: No factory selected. Pass a local directory, .contract.md file, Git packa
 | `--on TEXT` | `copilot` | The harness: `copilot` or `opencode` (exactly 1.2.24). `codex` is refused (`Runtime codex does not support native contracts.`); any other name gives `Unknown runtime: <name>`. Both are UNPROVEN, exit 21. |
 | `--model MODEL` | the harness default | Passed to the harness. APMX never falls back to another model. |
 | `--plan` | | Show the contracts, handoffs and checks without running agents or installing dependencies. A package not installed locally is fetched read-only into a temporary workspace. Exit 0, or 2 if the package cannot be fetched. |
+| `--member FILE` | | Run the agent as a member of a team outside APMX, in your Git worktree with a sandboxed shell and with mail while it works. Copilot on macOS and Linux only; not with `--plan`. Since v0.9.0. See [Work as a member of a team](https://github.com/danielmeppiel/apmx/blob/main/docs/member.md). |
 | `--allow-unproven-inputs` | | Factories only: permit fully checked handoffs between contracts ("not certification"). A single contract ignores it. Required, with `--allow-host-access`, for unattended factory runs. |
 | `--allow-host-access` | | Consent: the harness, APM and your checks may use host files, network and logins. |
 | `-v`, `--verbose` | | Stream debug logs and process details. |
-| `--version` | | Print `apmx, version 0.8.0`. Root command only. |
+| `--version` | | Print `apmx, version 0.9.0`. Root command only. |
 | `-h`, `--help` | | Show help. Works on all three commands. |
 
 ## Consent
@@ -125,7 +127,8 @@ A run is not sandboxed, so APMX asks before it starts:
 
 A run, including `--plan`, stops with UNPROVEN (exit 21) when:
 
-- the calling directory is inside a Git repository that has **any remote**;
+- the calling directory is inside a Git repository that has **any remote**
+  (fine with `--member`);
 - the calling directory's `apm.yml` has a `policy` key;
 - `APM_POLICY_DISABLE=1` or `APM_NO_SCRIPTS` is set.
 
@@ -188,7 +191,8 @@ local factory, or the calling directory for a contract or `--from`.
 | `record.json` | the run record (not part of the receipt) |
 
 Agents work on private copies of the project; your files are not modified by
-the run. Receipts are never overwritten.
+the run. With `--member`, the agent works in your worktree instead, and the
+results are in the member's folder. Receipts are never overwritten.
 
 A COMPLETE run ends like this (from `apmx check`, which uses the same run
 pipeline):
@@ -225,7 +229,7 @@ COMPLETE is not trust, certification, correctness or permission to merge.
 
 | Variable | Effect |
 | --- | --- |
-| `COPILOT_GITHUB_TOKEN` | The Copilot CLI token. `run.yml` passes its `agent-token` secret as this, in the agent's job only. |
+| `COPILOT_GITHUB_TOKEN` | The Copilot CLI token. `run.yml` passes its `agent-token` secret as this, in the agent's job only. APMX gives it to Copilot and to no other program it starts. |
 | `CI` | Non-empty disables interactive confirmation. |
 | `APMX_APM_BACKEND` | Source installs only: absolute path to the pinned APM executable. The native bundle ignores it and uses `libexec/apm/apm`. |
 | `APM_POLICY_DISABLE=1`, `APM_NO_SCRIPTS` | Make runs refuse (see above). |
@@ -236,7 +240,7 @@ and `COPILOT_YOLO` are removed from the Copilot CLI's environment.
 
 ## Limits
 
-- **Not sandboxed.** Every run record says `"isolation": "unavailable"`. The
+- **Not sandboxed,** apart from a member's shell. Every run record says `"isolation": "unavailable"`. The
   agent and your checks can use your host files, network and logins.
 - **No cost cap.** Records carry `spend_cap: "unavailable"`; a budget limits
   attempts and time only.

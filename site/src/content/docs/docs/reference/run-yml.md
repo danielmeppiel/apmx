@@ -8,7 +8,7 @@ description: Inputs, secrets, outputs, permissions, jobs and artifacts of APMX's
 ```yaml title=".github/workflows/factory.yml (job)"
 jobs:
   run:
-    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.8.0
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
     permissions: { contents: read, id-token: write, attestations: write }
     with:
       factory: danielmeppiel/apmx-demo-factory#v1.0.0
@@ -20,7 +20,11 @@ jobs:
 - The caller grants `contents: read, id-token: write, attestations: write`.
   `run.yml` itself declares top-level `permissions: {}` and grants each job
   its own subset.
-- Call it by release tag. APMX publishes no moving major tag.
+- Call it by release tag or commit. APMX publishes no moving major tag.
+- Every job runs APMX from the commit of `run.yml` itself, so there is no
+  version input. v0.8.0 had `apmx-version` and `apmx-ref`: remove them.
+- Call it from your base branch. The gate refuses what was signed in a run
+  started from another branch; see [`ref`](/apmx/docs/reference/policy/#keys).
 
 A walk-through is in [run a factory in CI](/apmx/docs/run-in-ci/).
 
@@ -32,10 +36,11 @@ A walk-through is in [run a factory in CI](/apmx/docs/run-in-ci/).
 | `workspace` | string | `"."` | The caller directory a package factory runs against (its inputs and evidence root). Ignored for a local factory directory. |
 | `model` | string | `""` | Passed to Copilot; empty means its default. Newer models may need a newer `run.yml`, because it names the Copilot CLI's version. |
 | `attest` | boolean | `true` | Sign the receipt of record. Needs `id-token: write` and `attestations: write`. |
-| `checks-requirements` | string | `""` | A pip requirements file inside the factory or package (for example `checks/requirements.txt`), installed into a fresh virtual environment in `produce` and `check` only. Hashes are required when the file has any. |
+| `checks-requirements` | string | `""` | A pip requirements file inside the factory or package (for example `checks/requirements.txt`), installed into a fresh virtual environment in `produce` and `check` only. Hashes are required when the file has any. Only the checks see it. |
 | `hermetic-actor` | boolean | `false` | APMX's own CI only: replace the agent CLI with a hermetic fixture (no model). |
-| `request` | string | `""` | Text written to `request-file` in the run root before the factory runs (in `produce` and `check`). Untrusted prompt input. |
+| `request` | string | `""` | Text written to `request-file` in the run root before the factory runs (in `produce` and `check`). Untrusted prompt input. A contract must list `request-file` in its `needs`, or the `check` job fails. |
 | `request-file` | string | `request.md` | The path inside the run root for `request`. |
+| `branch` | string | `""` | A branch of the caller repository that already holds the work. No agent runs: its commits are checked and signed. See [check a branch](#check-a-branch). Not with `target-repository`. |
 | `target-repository` | string | `""` | Platform mode: the `owner/name` the factory runs against and delivers to. `factory` must then be a pinned package. Empty: the caller repository, and no `deliver` job. |
 | `target-ref` | string | `""` | The branch, tag or commit of the target to build on. Empty: its default branch. |
 | `target-branch` | string | `""` | The branch `deliver` force-pushes; never the base or default branch. Empty: `apmx/run-<run id>`. |
@@ -71,13 +76,52 @@ The core is three isolated jobs: the agent works (`produce`), checks verify
 
 | Job | Needs | Permissions | Timeout (min) | Agent | Credentials it sees | What it does |
 | --- | --- | --- | --- | --- | --- | --- |
-| `target` | - | `contents: read` | 10 | no | a read-only App token for the target (or `target-token`, or `github.token`) | Validates `owner/name`. In platform mode, checks out the target at `target-ref` without persisting credentials and uploads its tree (no `.git`) as `apmx-target`. Outputs the repository and commit. |
-| `produce` | `target` | `contents: read` | 60 | **yes** | `agent-token` only | Checks out the caller (or unpacks the target tree), installs APMX and the Copilot CLI, version 1.0.129. Stages the factory outside Git, writes `request`, installs check requirements, runs `apmx` with `--on copilot --allow-host-access --allow-unproven-inputs`, and uploads its receipt as `apmx-producer-receipt`. Its checks are only a fast fail; its receipt is untrusted. |
-| `check` | `target`, `produce` | `contents: read` | 30 | no | none | On a fresh runner and the same commit, stages the factory again from the caller or target, downloads `apmx-producer-receipt` and runs [`apmx check`](/apmx/docs/reference/check/). Verifies the installed check requirements match the definition. Packages `apmx-receipt` and `apmx-delivery`. |
-| `attest` | `check`; only if `attest` | `contents: read`, `id-token: write`, `attestations: write` | 15 | no | OIDC | No caller checkout. Installs APMX, downloads `apmx-receipt` and runs the [attest action](#attest-action). This is the trusted signer. |
+| `target` | - | `contents: read` | 10 | no | a read-only App token for the target (or `target-token`, or `github.token`) | Validates `owner/name`. In platform mode, checks out the target at `target-ref` without persisting credentials and uploads its tree (no `.git`) as `apmx-target`. With `branch`, resolves it to one commit, which must contain the commit the workflow runs on. Outputs the repository and commit. |
+| `produce` | `target` | `contents: read` | 60 | **yes** | `agent-token` only | Skipped with `branch`. Checks out the caller (or unpacks the target tree), installs APMX and the Copilot CLI, version 1.0.129. Stages the factory outside Git, writes `request`, installs check requirements, runs `apmx` with `--on copilot --allow-host-access --allow-unproven-inputs`, and uploads its receipt as `apmx-producer-receipt`. Its checks are only a fast fail; its receipt is untrusted. |
+| `check` | `target`, `produce` | `contents: read` | 30 | no | none | On a fresh runner and the same commit, stages the factory again from the caller or target, downloads `apmx-producer-receipt` and runs [`apmx check`](/apmx/docs/reference/check/), or makes the patch from the branch's commits with `--change`. [Contains each check](#what-a-check-can-reach). Verifies the installed check requirements match the definition. Packages `apmx-receipt` and `apmx-delivery`. |
+| `attest` | `check`; only if `attest` | `contents: read`, `id-token: write`, `attestations: write` | 15 | no | OIDC | No caller checkout. Installs APMX, downloads `apmx-receipt` and runs the [attest action](#attest-action). With `branch`, it first reads the list of files from Git itself and signs only if both lists are the same and hold no control file. This is the trusted signer. |
 | `deliver` | `target`, `check`, `attest`; only with `target-repository`, after `check` succeeded and `attest` succeeded or was off | `contents: read` | 15 | no | an App token with contents and pull-requests write (or `target-token`) | Commits the delivery onto the base commit (Git with no hooks, filters or global config). Refuses `.git`, `.github/workflows/` and symlinks; never pushes the base or default branch. Force-pushes `target-branch`, opens or updates the PR per `deliver`, and uploads `apmx-delivered`. |
 
-`deliver` runs no candidate code.
+`deliver` runs no candidate code. A job uses another job's artifact only if its
+SHA-256 is the one that job put out; the producer's receipt is untrusted anyway.
+
+## Check a branch
+
+If the work is already on a branch, start the workflow from the branch it goes
+to, usually `main`:
+
+```yaml title=".github/workflows/check-branch.yml"
+on:
+  workflow_dispatch:
+    inputs:
+      branch: { type: string, required: true }
+permissions: {}
+jobs:
+  factory:
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
+    permissions: { contents: read, id-token: write, attestations: write }
+    with:
+      factory: path/to/factory
+      branch: ${{ inputs.branch }}
+```
+
+The factory needs one contract that produces one file, the patch. The branch
+must contain the newest commit of the branch you start from. Text files only,
+up to 4 MiB of patch and 1,024 files, the most that GitHub signs at once. The gate then accepts the branch's own pull request. To
+check again, start a new run. All rules:
+[Check a branch](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#check-a-branch).
+
+A change to a contract, its checks, `apm-policy.yml`, `.github/` or agent and
+editor settings gets no receipt of record, with or without `branch`.
+
+## What a check can reach
+
+In the `check` job, bubblewrap contains each check. It can write only to its own
+folder, `/tmp` and an empty `HOME`, and has no `sudo`, no Docker and no view of
+other processes. The network works, and files the runner can read stay
+readable. On every machine, checks start without variables whose names contain
+`TOKEN`, `SECRET`, `PASSWORD` or `KEY`. Details:
+[What a check can reach](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#what-a-check-can-reach).
 
 ## Artifacts
 
@@ -104,12 +148,12 @@ the bundle from a job of your own.
 
 ## setup action
 
-`danielmeppiel/apmx/.github/actions/setup@v0.8.0` installs the native APMX
+`danielmeppiel/apmx/.github/actions/setup@v0.9.0` installs the native APMX
 release on a runner.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `version` | `"0.8.0"` | The release to install. |
+| `version` | `"0.9.0"` | The release to install. |
 | `sha256` | `""` | Optional: the expected archive digest for this runner's target. |
 | `token` | `${{ github.token }}` | Used only to avoid rate limits. |
 
@@ -137,6 +181,7 @@ reference it directly.
 | --- | --- | --- |
 | `receipt` | required | Path to `receipt.intoto.jsonl`, with `evidence/` beside it. |
 | `prefix` | `""` | The repository directory of the delivered files. |
+| `repository`, `base`, `head` | `""` | A Git repository and two commits. Then only a receipt that lists exactly the files that differ between them is signed. |
 | `github-token` | `${{ github.token }}` | |
 
 Outputs: `definition-sha256`, `attestation-id`, `attestation-url` (of the
@@ -177,8 +222,9 @@ refuses a SLSA provenance with an unknown `buildType`.
   For another version, call a `run.yml` that names it. Run OpenCode on your own
   machine.
 - **The model token is visible to `produce`**, the agent's job.
-- **The `check` job runs your checks on agent-written bytes** with host
-  access. It has no write token and no signing identity.
+- **The `check` job runs your checks on agent-written bytes.** Each check is
+  [contained](#what-a-check-can-reach), and the job has no write token and no
+  signing identity. Code loaded into a check can still end it early with exit 0.
 
 `run.yml` installs APMX with `.github/actions/setup-from-source`, from its own
 commit. Callers do not reference it.
