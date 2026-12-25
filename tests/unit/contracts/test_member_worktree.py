@@ -50,6 +50,13 @@ def test_a_rejected_agent_goes_on_in_its_session_and_worktree(tmp_path) -> None:
     assert not (team.project / ".apm/runs").exists() and not (team.api / "tmp").exists()
     secrets = next(word for word in first["arguments"] if word.startswith("--secret-env-vars="))
     assert "MADE_UP_API_KEY" in secrets
+    # A member works without these tools, also when the session goes on.
+    refused = {"session_store_sql", "lexical_code_search", "store_memory", "run_dynamic_workflow"}
+    for start in (first, second):
+        _, _, names = next(
+            word for word in start["arguments"] if word.startswith("--excluded-tools=")
+        ).partition("=")
+        assert refused <= set(names.split(","))
 
 
 def test_two_attempts_with_the_same_content_end_the_run(tmp_path) -> None:

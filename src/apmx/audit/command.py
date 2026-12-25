@@ -246,6 +246,7 @@ def run_audit(
     offline: bool = False,
     display: str | None = None,
     change: changes.Change | None = None,
+    exactly: bool = False,
     prefix: str = "",
     selection: str | None = None,
     base_ref: str | None = None,
@@ -282,7 +283,8 @@ def run_audit(
             audit.fail("Outputs", _ascii(detail))
     elif structural and change is not None:
         try:
-            matched, detail, notes, facts = changes.bind(change, prefix, receipt)
+            bind = changes.bind_exactly if exactly else changes.bind
+            matched, detail, notes, facts = bind(change, prefix, receipt)
         except (changes.ChangeUnavailable, OSError, ValueError) as exc:
             audit.incomplete("Outputs", f"the PR change could not be read ({_ascii(exc)})")
         else:
@@ -788,11 +790,23 @@ AUDIT_HELP = (
 
 
 def _select(
-    receipt: Path | None, cwd: Path, pull: changes.PullRequest | None
+    receipt: Path | None,
+    cwd: Path,
+    pull: changes.PullRequest | None,
+    commits: tuple[str, str, str, str] | None = None,
 ) -> tuple[Path | None, str, str | None, changes.Change | None, str]:
     """Return (bundle or None for the PR gate, display, selection note, PR change, prefix)."""
     change = None
     root = policies.repository_root(cwd)
+    if commits is not None:
+        repository, base, head, prefix = commits
+        try:
+            change = changes.Change.load(
+                Path(repository), changes.PullRequest(base, head, name="The branch")
+            )
+        except changes.ChangeUnavailable as exc:
+            raise ReceiptMissing(f"The change is unavailable: {_ascii(exc)}") from exc
+        return receipt, str(receipt), None, change, prefix
     if pull is not None:
         try:
             change = changes.Change.load(root, pull)
@@ -848,6 +862,17 @@ def _read_only(bundle: Path, explain: str | None, export: str | None, output: Pa
     help="Re-hash the delivered files in DIR against the receipt (offline route).",
 )
 @click.option(
+    "--change",
+    "commits",
+    nargs=4,
+    metavar="REPOSITORY BASE HEAD PREFIX",
+    help=(
+        "RECEIPT must list exactly the files that differ between two commits of a Git "
+        "repository, bare or not, with their bytes there. PREFIX is the directory RECEIPT's "
+        "paths are in: '' or dir/."
+    ),
+)
+@click.option(
     "--policy",
     metavar="SOURCE",
     help="Override discovery: org, owner/repo, an https:// URL or an apm-policy.yml file.",
@@ -895,6 +920,7 @@ def audit_command(
     ctx: click.Context,
     receipt: Path | None,
     outputs: Path | None,
+    commits: tuple[str, str, str, str] | None,
     policy: str | None,
     offline: bool,
     output_format: str,
@@ -910,6 +936,8 @@ def audit_command(
                 "--offline can only read a local --policy file; org, owner/repo and URLs need "
                 "the network."
             )
+    if commits is not None and (receipt is None or outputs is not None):
+        raise click.UsageError("--change needs RECEIPT and excludes --outputs.")
     if output is not None and export is None:
         raise click.UsageError("-o/--output is only used with --export.")
     if explain is not None or export is not None:
@@ -923,15 +951,15 @@ def audit_command(
         if not bundle.is_file():
             raise ReceiptMissing(f"No receipt at {_ascii(bundle)}.")
         ctx.exit(_read_only(bundle, explain, export, output))
-    pull = changes.pull_request()
+    pull = changes.pull_request() if commits is None else None
     resolution = None
     try:
-        path, display, selection, change, prefix = _select(receipt, cwd, pull)
+        path, display, selection, change, prefix = _select(receipt, cwd, pull, commits)
         resolution = policies.resolve(
             cwd,
             override=policy,
             offline=offline,
-            base=change.pull.base if change is not None else None,
+            base=pull and pull.base,
         )
         if path is None:
             result = run_gate(change, policy=resolution, offline=offline)
@@ -945,6 +973,7 @@ def audit_command(
                 offline=offline,
                 display=display,
                 change=None if outputs is not None else change,
+                exactly=commits is not None,
                 prefix=prefix,
                 selection=selection,
                 base_ref=pull.base_ref if pull is not None else None,

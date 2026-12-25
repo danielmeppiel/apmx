@@ -95,10 +95,13 @@ class StandIn:
         call = str(self.calls)
         emit("tool.execution_start", agent=agent, toolName=name, toolCallId=call, arguments={})
         emit("tool.execution_complete", agent=agent, toolCallId=call, success=True)
-        self.after(name, agent)
+        self.after(name, agent, call)
 
-    def after(self, name: str, agent: str | None = None) -> None:
-        event = {"toolName": name, "toolArgs": {}, "toolResult": {"resultType": "success"}}
+    def after(
+        self, name: str, agent: str | None = None, call: str = "", arguments: dict | None = None
+    ) -> None:
+        event = {"toolName": name, "toolArgs": arguments or {}, "toolCallId": call}
+        event["toolResult"] = {"resultType": "success"}
         if agent:
             event["sessionId"] = agent  # Copilot's own record shows no agentId here.
         text = self.hook("postToolUse", **event).get("additionalContext")
@@ -152,7 +155,17 @@ class StandIn:
             self.step("subagent ends")
             emit("subagent.completed", agent="sub-1", agentName="explore", toolCallId="task-1")
             emit("tool.execution_complete", toolCallId="task-1", success=True)
-            self.after("task")
+            self.after("task", call="task-1", arguments={"prompt": "SUBAGENT-BRIEF"})
+        elif name == "unseen":  # with automatic model choice Copilot's own output leaves calls out
+            self.after(value[0], call="unseen-1", arguments=value[1])
+        elif name == "unseen one works":
+            emit("subagent.started", agent="sub-1", agentName="explore", toolCallId="unseen-1")
+            self.step("subagent")
+            self.step("subagent ends")
+            emit("subagent.completed", agent="sub-1", agentName="explore", toolCallId="unseen-1")
+        elif name == "failing":
+            failed = {"toolName": "view", "toolArgs": {"path": "no"}, "error": "not found"}
+            self.hook("postToolUseFailure", **failed)
         elif name == "post":
             self.post(value)
         elif name == "write":

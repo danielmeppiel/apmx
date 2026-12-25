@@ -28,6 +28,8 @@ name: apmx run
 #            over the delivered files: a SLSA VSA v1 binding every receipt
 #            statement by digest, and the receipt bundle. A PR then carries
 #            code only: `apmx audit` finds both by a changed file's SHA-256.
+#            With branch it also reads the files from Git itself, and signs
+#            only if the check job's list is exactly what the commits say.
 #   deliver  only with target-repository; no agent, no candidate code: pushes
 #            the delivered files onto the base commit as a branch of the
 #            target repository and opens or updates its pull request, using
@@ -548,7 +550,7 @@ jobs:
           if-no-files-found: error
 
   attest:
-    needs: check
+    needs: [target, check]
     if: ${{ inputs.attest && !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -570,6 +572,18 @@ jobs:
         run: |
           echo "$RECEIPT  $RUNNER_TEMP/receipt/receipt.intoto.jsonl" | sha256sum --check --strict
           if [[ -z "$PREFIX" ]]; then echo "::error::The check job named no folder."; exit 1; fi
+      - name: Fetch the branch's commits; no file of it is written or run
+        if: inputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ needs.target.outputs.head }}
+        run: |
+          login=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $login"
+          git init --quiet --bare "$RUNNER_TEMP/commits"
+          git -C "$RUNNER_TEMP/commits" fetch --quiet --no-tags \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" "$HEAD"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ job.workflow_repository }}
@@ -584,6 +598,9 @@ jobs:
         with:
           receipt: ${{ runner.temp }}/receipt/receipt.intoto.jsonl
           prefix: ${{ needs.check.outputs.prefix }}
+          repository: ${{ inputs.branch != '' && format('{0}/commits', runner.temp) || '' }}
+          base: ${{ github.sha }}
+          head: ${{ needs.target.outputs.head }}
 
   deliver:
     needs: [target, check, attest]

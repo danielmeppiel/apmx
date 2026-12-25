@@ -12,7 +12,7 @@ EVENTS = "events.jsonl"
 BRIEFS = "briefs"
 
 
-def _append(path: Path, raw: bytes) -> None:
+def append(path: Path, raw: bytes) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with path.open("ab") as stream:
         stream.write(raw)
@@ -36,7 +36,7 @@ class SubagentLog:
     def record(self, event: str, **facts: object) -> None:
         line = {"event": event, "at": datetime.now(UTC).isoformat(timespec="seconds"), **facts}
         raw = (json.dumps(line, ensure_ascii=True) + "\n").encode("ascii")
-        _append(self.root / EVENTS, raw)
+        append(self.root / EVENTS, raw)
         self._digest.update(raw)
         self.events[event] += 1
         if event == "started":
@@ -49,7 +49,7 @@ class SubagentLog:
         digest = hashlib.sha256(raw).hexdigest()
         path = self.root / BRIEFS / digest
         if not path.exists():
-            _append(path, raw)
+            append(path, raw)
         return digest
 
     def summary(self) -> dict | None:

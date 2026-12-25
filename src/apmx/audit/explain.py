@@ -109,12 +109,15 @@ def _member(member: dict, reported_by: str | None) -> list[str]:
         attempt = attempt if isinstance(attempt, dict) else {}
         mail, hooks = attempt.get("mail"), attempt.get("hooks")
         mail = mail if isinstance(mail, dict) else {}
+        calls = attempt.get("tool_calls")
+        calls = calls if isinstance(calls, dict) else {}
         ran = isinstance(hooks, dict) and hooks and all(hooks.values())
         lines.append(
             f"  {'':<16}   attempt {number}: {mail.get('received')} received, "
             f"{mail.get('sent')} sent, {mail.get('undelivered')} never handed over"
             + ("" if ran else "; not all mail hooks were seen to run")
         )
+        lines.append(f"  {'':<16}   tool calls: {calls.get('count')}, {calls.get('source')}")
     return lines
 
 

@@ -81,6 +81,9 @@ could not start.
 - **Go** needs one variable: `export GOROOT="$(go env GOROOT)"`. Without it the sandbox
   can't read Go's own files. To download modules into a moved `GOPATH`, also grant
   that folder under `readwritePaths` in `sandbox.userPolicy.filesystem`.
+- **Your account:** a member and its subagents can't use your login to query past Copilot
+  sessions, search code on GitHub or change Copilot memories. Nor can they generate images
+  or run dynamic workflows. APMX takes those tools away.
 - **Secrets:** Copilot hides variables whose names contain TOKEN, SECRET, PASSWORD or
   KEY from the shell. Checks never get them, with or without `--member`.
 
@@ -190,7 +193,10 @@ questions.
 For each contract: name, manager, the SHA-256 of `member.md`, of every `.md` file
 in the prompt and of the list of all brief files (`member/brief.sha256`). For each
 attempt: messages received, sent, and never handed over, the SHA-256 of APMX's
-copy of the mail, and whether the hooks were seen to run. `apmx audit --explain stages`
+copy of the mail, the number of tool calls and the SHA-256 of
+[their list](evidence.md#tool-calls), and whether the hooks were seen to run.
+Copilot reported the calls through hooks; that doesn't prove what a command did.
+`apmx audit --explain stages`
 shows it. It also says that the checks ran on the member's machine, which is no proof.
 After `apmx check` it is marked as reported by the producer.
 

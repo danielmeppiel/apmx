@@ -18,7 +18,10 @@
   own sandbox. APMX makes the patch from its commits. After a rejection or a crash the
   same session goes on with the same files. Contract and checks come from the base
   commit or the package, and changes to them are rejected by name. Without a `budget`
-  a member has no time limit. Run folders lie in the member's folder. See
+  a member has no time limit. Run folders lie in the member's folder. Copilot's tools
+  for past sessions, code search on GitHub and memories are taken away, because they
+  reach the account of the person whose login is used. So are image generation and
+  dynamic workflows. See
   [docs/member.md](docs/member.md).
 - **Copilot agents can use subagents and search.** `task`, `read_agent`,
   `write_agent`, `list_agents`, `grep` and `glob` are always available; there is
@@ -27,9 +30,14 @@
   left. A subagent's error or failed file call no longer counts as the main
   agent's. Each attempt records who was started, by whom, with which brief and
   model, and how it ended (`.apm/runs/<id>/subagents/`, and a `subagents`
-  byproduct in receipts). Definition digests and existing receipts don't change.
+  byproduct in receipts). This is what Copilot reported: with automatic model choice,
+  requests and their briefs can be missing, except with `--member`. Definition digests and existing receipts don't change.
   For now, all agents of an attempt share two limits of APMX's file tools: 64
   file operations and 256 messages to their server.
+- **Every tool call of a member that Copilot's hooks report is recorded.** Copilot's
+  live output leaves calls out when it chooses the model itself. APMX writes each
+  reported call with its arguments to `member/tool-calls.jsonl` in the run folder. The receipt has their number
+  and the file's SHA-256. See [docs/evidence.md](docs/evidence.md#tool-calls).
 - `record.json` keeps the numbers of Copilot's final usage message as
   `native_usage`.
 - **GitHub can check a branch.** `run.yml` has a new input `branch`: no agent
@@ -40,6 +48,9 @@
   receipt says that no producer was observed. For now, text files only and
   factories with one contract that produces the patch. See
   [Check a branch](docs/audit.md#check-a-branch).
+- **The signing job reads a checked branch from Git itself.** It signs only if the
+  check job's list of files and digests is exactly what the two commits say.
+  `apmx audit RECEIPT --change REPOSITORY BASE HEAD PREFIX` does the same.
 
 ### Changed
 

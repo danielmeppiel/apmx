@@ -614,7 +614,7 @@ keeps the agent away from both:
 | --- | --- | --- |
 | produce | `contents: read` | `apmx FACTORY`: the agent. Its own checks are only a fast fail; its bundle and evidence are uploaded as untrusted data. |
 | check | `contents: read` | A fresh runner and the same commit, no agent: `apmx check PRODUCER_RECEIPT FACTORY` (or `--from PACKAGE_REF`). Uploads `apmx-receipt` and a code-only `apmx-delivery`. |
-| attest | `id-token: write`, `attestations: write` | No checkout of the caller's code: `apmx audit --offline`, then the bundle and the verification summary. |
+| attest | `id-token: write`, `attestations: write` | No checkout of the caller's code: `apmx audit --offline`, then the bundle and the verification summary. For a [checked branch](#check-a-branch) it first compares the file list with Git itself. |
 
 ```yaml
 jobs:
@@ -723,6 +723,16 @@ jobs:
   (change)`.
 - **The pull request** is the branch's own; there is no deliver job. The gate
   accepts it as long as its files are exactly the checked ones.
+
+- **Two walls for the file list.** The check job writes the list of files and
+  digests, and it also runs the code it tests, contained. So the attest job
+  doesn't take its word: it fetches the two commits into a bare repository,
+  reads the list from Git's objects, and signs only if both lists are the same.
+  No file of the branch is written to disk or run there, so links, submodules,
+  filters and `.gitattributes` have no effect. It refuses control files too, also
+  in a true list. The rule is `apmx audit RECEIPT
+  --change REPOSITORY BASE HEAD PREFIX`. This doesn't cover what only the check
+  job can know: that the checks passed, and which factory ran them.
 
 `.github/workflows/run-selftest-branch.yml` runs this from the push of a branch
 to the gate's verdict.
