@@ -238,7 +238,7 @@ and words the detail `N statements; line digests computed`.
 
 | | |
 | --- | --- |
-| Verifies | The bundle is at most 16 MiB, ends with a newline, has no empty line and 1 to 4096 lines. Every line is a canonical unsigned DSSE envelope with payload type `application/vnd.in-toto+json` and a canonical JSON payload. Exactly one SLSA Provenance, exactly one CycloneDX, at most one VSA, and no other predicate types. A VSA's `inputAttestations` name exactly the other lines. Every blob present under `evidence/sha256/` hashes to its name. Then schema validity: in-toto Statement v1, SLSA Provenance v1, in-toto Test Result (`result` PASSED, FAILED or WARNED, with a non-empty `configuration`), CycloneDX 1.5 against a bundled, hash-pinned schema, and the SLSA VSA v1 shape. |
+| Verifies | The bundle ends with a newline and has no empty line. Every line is a canonical unsigned DSSE envelope with payload type `application/vnd.in-toto+json` and a canonical JSON payload. Exactly one SLSA Provenance, exactly one CycloneDX, at most one VSA, and no other predicate types. A VSA's `inputAttestations` name exactly the other lines. Every blob present under `evidence/sha256/` hashes to its name. Then schema validity: in-toto Statement v1, SLSA Provenance v1, in-toto Test Result (`result` PASSED, FAILED or WARNED, with a non-empty `configuration`), CycloneDX 1.5 against a bundled, hash-pinned schema, and the SLSA VSA v1 shape. |
 | `[+]` | `N statements intact and well-formed; line digests computed`, then `; the VSA binds every other line` when there is one, then `; evidence K/M blobs verified` or `; evidence not present (optional)`. |
 | `[x]` | The first failure, for example `Evidence blob 4bfe1f7daa11.. does not match its name.` |
 | `[!]` | None. |

@@ -128,6 +128,8 @@ for a dispatch workflow, a weekly schedule and an organization gate.
 | `apmx-target` | the target tree (platform mode) | 1 day |
 
 :::caution[Limits]
+- **Time:** APMX sets no limit. On GitHub's machines a job ends after 6 hours.
+  The input `timeout-minutes` ends the `produce` and the `check` job earlier.
 - The `check` job runs your checks on agent-written bytes. Each check is
   [contained](/apmx/docs/reference/run-yml/#what-a-check-can-reach); the job has
   no write token and no signing identity.
