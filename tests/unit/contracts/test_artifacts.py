@@ -239,4 +239,4 @@ def test_strict_complete_record_shape_and_check_subject(caller, monkeypatch, fau
         records.finalized_inputs(plan.nodes[0].plan, result)
     if fault not in {"subject", "missing-check"}:
         with pytest.raises(ContractError):
-            records._retained_artifacts(data, result.run_directory, plan.nodes[0].plan.limits)
+            records._retained_artifacts(data, result.run_directory)

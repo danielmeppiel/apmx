@@ -680,16 +680,16 @@ def test_view_failure_is_not_a_completed_aggregate(
     two_nodes(caller)
     calls = producer(monkeypatch)
     capture = workspace.capture_chain_view
-    write = workspace._write
+    copy = workspace._copy_captures
 
-    def fail_write(root, entry, raw):
+    def fail_copy(captures, root, **options):
         if (
             fault == "write"
             and root.name == "artifacts.pending"
             and root.parent.parent.name == "chains"
         ):
             raise OSError("view storage unavailable")
-        return write(root, entry, raw)
+        return copy(captures, root, **options)
 
     def mutate(directory, completed, bindings):
         assert len(completed) == len(bindings) == 2
@@ -707,7 +707,7 @@ def test_view_failure_is_not_a_completed_aggregate(
             view.root.symlink_to(moved, target_is_directory=True)
         return view
 
-    monkeypatch.setattr(workspace, "_write", fail_write)
+    monkeypatch.setattr(workspace, "_copy_captures", fail_copy)
     monkeypatch.setattr(workspace, "capture_chain_view", mutate)
     result = CliRunner().invoke(
         main,

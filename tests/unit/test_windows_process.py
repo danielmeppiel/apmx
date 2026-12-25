@@ -240,9 +240,8 @@ def test_stop_callback_failure_occurs_after_termination(managed):
     assert managed[0][0].closed
 
 
-@pytest.mark.parametrize("duration", [float("nan"), float("inf")])
-def test_nonfinite_timeout_does_not_spawn(managed, duration):
-    assert windows.supervise_process(request(duration), on_bytes=lambda *args: None).error
+def test_timeout_that_is_no_number_does_not_spawn(managed):
+    assert windows.supervise_process(request(float("nan")), on_bytes=lambda *args: None).error
     assert not managed[0]
 
 

@@ -364,7 +364,19 @@ def test_git_tree_matches_git_write_tree(tmp_path) -> None:
     tree = subprocess.run(
         ["git", "write-tree"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
-    assert evidence.git_tree(files) == tree
+    kept = {
+        name: evidence._Kept(
+            repo,
+            {
+                "relative_path": name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "size": len(raw),
+                "mode": int(mode, 8) & 0o777,
+            },
+        )
+        for name, (mode, raw) in files.items()
+    }
+    assert evidence.git_tree(kept) == tree
 
 
 def test_base_commit_from_ci_is_recorded(tmp_path, monkeypatch) -> None:

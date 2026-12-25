@@ -94,28 +94,25 @@ def test_every_retained_metadata_copy_is_required(
     source = result.run_directory / "source"
     names = provenance_files(leaf)
     before = {name: (source / name).read_bytes() for name in names}
-    original = workspace._read
+    original = workspace._entry
     for selected in names:
         observed = []
 
-        def affected(
-            root: Path, name: str, maximum: int, *, selected=selected, observed=observed
-        ) -> tuple[bytes, FileEntry]:
+        def affected(root: Path, name: str, *, selected=selected, observed=observed) -> FileEntry:
             if root == source and name == selected:
                 observed.append(name)
                 if fault == "missing":
                     raise FileNotFoundError(name)
-                raw, entry = original(root, name, maximum)
-                altered = raw + b"\nchanged"
-                return altered, replace(
-                    entry,
+                altered = before[name] + b"\nchanged"
+                return replace(
+                    original(root, name),
                     sha256=hashlib.sha256(altered).hexdigest(),
                     size=len(altered),
                 )
-            return original(root, name, maximum)
+            return original(root, name)
 
         with monkeypatch.context() as patch:
-            patch.setattr(workspace, "_read", affected)
+            patch.setattr(workspace, "_entry", affected)
             with pytest.raises(ContractError) as rejected:
                 if reuse:
                     records.validate_binding(receipt, leaf.project_root, leaf.limits)
@@ -200,14 +197,14 @@ def test_windows_readonly_mode_reporting_preserves_valid_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     leaf, result, receipt = retained_package
-    original = workspace._read
+    original = workspace._entry
 
-    def windows_mode(root: Path, name: str, maximum: int) -> tuple[bytes, FileEntry]:
-        raw, entry = original(root, name, maximum)
+    def windows_mode(root: Path, name: str) -> FileEntry:
+        entry = original(root, name)
         if root == result.run_directory / "source":
             entry = replace(entry, mode=0o444)
-        return raw, entry
+        return entry
 
-    monkeypatch.setattr(workspace, "_read", windows_mode)
+    monkeypatch.setattr(workspace, "_entry", windows_mode)
     assert records.admit_handoff(leaf, result, allow_unproven=True) == receipt
     records.validate_binding(receipt, leaf.project_root, leaf.limits)
