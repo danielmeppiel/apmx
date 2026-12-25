@@ -5,6 +5,7 @@ It is the definition digest that a finished run's receipt has. Both come from
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..deps.lockfile import LockFile
 from ..utils.github_host import is_full_commit_sha
@@ -33,7 +34,8 @@ def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Finge
         return Fingerprint(
             doubts=("The package is a local folder, which has no commit. Give a Git package.",)
         )
-    lock, digest = read_lock(first.imports_root, limits)
+    imports_root = first.imports_root or first.project_root
+    lock, digest = read_lock(imports_root, limits)
     if digest != first.lock_digest:
         raise ContractError("The APM lock changed. Plan again.", code="plan_changed")
     # A run lets APM install what this preview reads from where it is installed already.
@@ -57,17 +59,18 @@ def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Finge
     files, packages = _project(stages, package, kept, lock)
     return Fingerprint(
         evidence.digest(evidence.definition(entries, dependencies)),
-        _doubts(first, kept, lock),
+        _doubts(first, imports_root / "apm_modules", kept, lock),
         package,
         files,
         packages,
     )
 
 
-def _doubts(first: LeafPlan, kept: LockFile | None, lock: LockFile | None) -> tuple[str, ...]:
+def _doubts(
+    first: LeafPlan, modules: Path, kept: LockFile | None, lock: LockFile | None
+) -> tuple[str, ...]:
     """What isn't fixed by a commit: a later run can resolve it to something else."""
     found = []
-    modules = first.imports_root / "apm_modules"
     dependencies = lock.get_all_dependencies() if lock else []
     roots = {dep.to_dependency_ref().get_install_path(modules) for dep in dependencies}
     for dep in dependencies:

@@ -237,6 +237,12 @@ def digest(definition: dict) -> str:
     return _hash(_json(definition))
 
 
+def recorded(run: RunResult) -> tuple[LeafContract, dict]:
+    """The contract and the record that a finished run keeps."""
+    data, _ = records._record_bytes(run.run_directory / "record.json", ContractLimits())
+    return parse_contract(run.run_directory / "source/contract.contract.md"), data
+
+
 def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict]) -> dict:
     """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record."""
     stages = []
@@ -882,14 +888,7 @@ def export_package(record_path: Path, destination: Path, planned: str | None = N
             for run in history
         }
         bom_raw, dependencies, capability_bindings = _inventory(selected)
-        entries = [
-            (
-                parse_contract(run.run_directory / "source/contract.contract.md"),
-                documents[run.run_id],
-            )
-            for run in selected
-        ]
-        definition_raw = _json(definition(entries, dependencies))
+        definition_raw = _json(definition([recorded(run) for run in selected], dependencies))
         fingerprint = _hash(definition_raw)
         if planned is not None and fingerprint != planned:
             raise ContractError(
