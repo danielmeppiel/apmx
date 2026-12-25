@@ -4,6 +4,7 @@ It is the definition digest that a finished run's receipt has. Both come from
 ``evidence.definition``: here with the plan's facts, there with the record's.
 """
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,17 @@ class Fingerprint:
     package: bool = False
     files: tuple[str, ...] = ()  # the project's own files that decide it
     packages: tuple[str, ...] = ()
+
+
+def _plain(name: str) -> str:
+    """A name with its spaces and unusual characters escaped: no name can look like a line."""
+    return re.sub(
+        r"[^A-Za-z0-9._/@#+:=-]",
+        lambda found: "".join(
+            f"\\x{byte:02x}" for byte in found[0].encode("utf-8", "surrogateescape")
+        ),
+        name,
+    )
 
 
 def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Fingerprint:
@@ -74,14 +86,22 @@ def _doubts(
     dependencies = lock.get_all_dependencies() if lock else []
     roots = {dep.to_dependency_ref().get_install_path(modules) for dep in dependencies}
     for dep in dependencies:
-        name, ref = dep.get_unique_key(), dep.resolved_ref or ""
+        key, ref = dep.get_unique_key(), dep.resolved_ref or ""
+        name = _plain(key)
         if dep.source == "local":
-            found.append(f"{dep.name or name} is a local folder, which has no commit.")
-        elif not is_full_commit_sha(ref) and not (kept and kept.get_dependency(name)):
-            pinned = dep.resolved_commit or dep.version
+            found.append(f"{_plain(dep.name or key)} is a local folder, which has no commit.")
+        elif dep.source == "registry":
+            found.append(f"{name} is from a registry. Registry packages have no number yet.")
+        elif not is_full_commit_sha(ref) and not (kept and kept.get_dependency(key)):
+            commit = _plain(dep.resolved_commit or "")
+            advice = (
+                f"use {name}#{commit}"
+                if dep.depth == 1
+                else "ask the package's author to name it, or lock it in your project"
+            )
             found.append(
-                f"{name}{'#' if ref else ''}{ref} isn't a full commit, so it can move. "
-                f"It is {pinned} now: use {name}#{pinned}."
+                f"{name}{'#' if ref else ''}{_plain(ref)} isn't a full commit, so it can move. "
+                f"It is {commit} now: {advice}."
             )
     if not first.apm_backend:
         for skill in first.imported_skills:
@@ -89,7 +109,7 @@ def _doubts(
             root = max(owners, key=lambda path: len(path.parts))
             inside = any(path != root and path.is_relative_to(root) for path in roots)
             if inside and not skill.managed_metadata:
-                found.append(f"{skill.name} was installed by another version of APM.")
+                found.append(f"{_plain(skill.name)} was installed by another version of APM.")
     return tuple(found)
 
 
@@ -114,7 +134,7 @@ def _project(
         (section or {}).get("apm") for section in (manifest.dependencies, manifest.dev_dependencies)
     )
     if not kept and not (package and declared):
-        return tuple(sorted(names)), ()
+        return tuple(map(_plain, sorted(names))), ()
     names |= {name for name in ("apm.yml", "apm.lock.yaml", "apm.lock") if (root / name).exists()}
     packages = (dep.get_unique_key() for dep in lock.get_all_dependencies()) if lock else ()
-    return tuple(sorted(names)), tuple(sorted(packages))
+    return tuple(map(_plain, sorted(names))), tuple(map(_plain, sorted(packages)))

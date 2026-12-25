@@ -2303,21 +2303,25 @@ class ContractLogger:
             self._write(detail, severity="detail", detail=True, indent=0)
 
     def render_fingerprint(self, planned: Fingerprint) -> None:
-        """What a person approves before the first run, or why it isn't known yet."""
+        """What a person approves before the first run, or why it isn't known yet.
+
+        The number comes last, so nothing that is named before it can pass for it.
+        """
+        from apmx.version import get_version
 
         def say(text: str) -> None:
             self._show(_DisplayLine(safe_text(text), level=0, layout=_Layout.PROSE))
 
-        from apmx.version import get_version
-
         self._display.gap()
         if planned.sha256 is None or planned.doubts:
-            say("Fingerprint  not known before a run, or not the same for every run:")
             for doubt in planned.doubts:
                 say(f"- {doubt}")
+            say("Fingerprint  none: a later run could have another one, or no receipt")
             return
-        self._show(_DisplayLine(f"Fingerprint  sha256:{planned.sha256}", level=0))
-        say(f"Every run with apmx {get_version()} has it, with any agent and model.")
+        say(
+            "It holds for any agent and model, run with the same APMX as this preview "
+            f"({get_version()})."
+        )
         shown = planned.files if self.verbose else planned.files[:12]
         files = ", ".join(shown)
         if len(planned.files) > len(shown):
@@ -2336,6 +2340,7 @@ class ContractLogger:
             )
         if planned.packages:
             say(f"Packages in it: {', '.join(planned.packages)}.")
+        self._show(_DisplayLine(f"Fingerprint  sha256:{planned.sha256}", level=0))
 
     def chain_stopped(self, reason: str, *, outcome: Outcome, code: str) -> None:
         self._chain_stop = _StopContext(outcome, reason, code)

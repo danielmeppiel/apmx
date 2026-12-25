@@ -61,8 +61,9 @@ allows none.
 
 ## Approve a factory before its first run
 
-*After v0.9.0.* Read the factory first: its contracts, its checks and its `apm.yml`.
-Then let `--plan` print the fingerprint. No agent and no check runs. The Copilot CLI
+*After v0.9.0.* Read the factory first: its contracts, its checks, its `apm.yml`, and
+the skills and instructions that it imports, at the commits named there. They steer
+the agent, too. Then let `--plan` print the fingerprint. No agent and no check runs. The Copilot CLI
 must be installed, but it isn't started.
 
 1. Make an empty folder outside every Git clone: APMX refuses to work in a clone
@@ -77,16 +78,18 @@ must be installed, but it isn't started.
 
    APM fetches the package and what it depends on into a temporary folder, and
    deletes it afterwards.
-3. Read the lines below `Fingerprint`. They say whether the number holds everywhere
-   or only for this project.
+3. The fingerprint is the **last line**. The lines above it say whether the number
+   holds everywhere or only for this project. Unusual characters in names are escaped:
+   `\x20` is a space.
 4. Add the number to `factories.allow`, as above.
 
 If the factory is a folder in your repository, take it out of Git, so that no
-leftover file gets in. `run.yml` runs the same files:
+leftover file gets in. `run.yml` runs the same files. Start in the top folder of your
+clone, and put the copy **outside** every clone:
 
 ```sh
-mkdir review && git archive COMMIT path/to/factory | tar -x -C review
-apmx review/path/to/factory --plan
+mkdir ../review && git archive COMMIT path/to/factory | tar -x -C ../review
+apmx ../review/path/to/factory --plan
 ```
 
 ### One number for many projects?
@@ -102,15 +105,17 @@ content of the files in `needs` and all other files of the project don't count. 
 project with APM packages, run the preview in a copy of that project.
 
 The same factory has another number as a folder than as a package, because the
-package's commit is part of it. A newer APMX can count differently. The preview names
-its version: use the one that your `run.yml` has.
+package's commit is part of it. Another APMX can count differently. Preview with the
+version that your `run.yml` has.
 
 ### No number?
 
 The preview prints none if a later run could have another one:
 
-- The package or something it depends on is named by a tag, a branch or nothing.
-  Name the full commit, or lock it in the project.
+- The package is named by a tag, a branch or nothing. Name its full commit.
+- The package names something it depends on that way. Ask its author to name the full
+  commit, or lock it in your project.
+- A package comes from a registry. Registry packages have no number yet.
 - A package comes from a local folder, which has no commit.
 - The folder has an APM lock, but no contract imports anything. A run would write no
   receipt.

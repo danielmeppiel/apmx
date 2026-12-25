@@ -172,9 +172,9 @@ Runs are local and not sandboxed; APMX does not cap model charges.
   digest) and the project's files that decide it, or says why it isn't known yet:
 
 ```text title="End of apmx --from danielmeppiel/apmx-demo-factory#e8e9c5a7b1f11c668860a22d98022591d77cea97 --plan"
-Fingerprint  sha256:0bec0549b9af1e093c5204610163203ca6a58ea7602ad1021cdd381c042b039e
-Every run with apmx 0.9.0 has it, with any agent and model.
+It holds for any agent and model, run with the same APMX as this preview (0.9.0).
 No file of this project is in it: it holds for every project without APM packages.
+Fingerprint  sha256:0bec0549b9af1e093c5204610163203ca6a58ea7602ad1021cdd381c042b039e
 ```
 
 ## Where results go

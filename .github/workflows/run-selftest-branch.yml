@@ -122,9 +122,10 @@ jobs:
         env:
           DEFINITION: ${{ needs.branch.outputs.definition-sha256 }}
         run: |
-          cp -R "apmx/$FACTORY" "$RUNNER_TEMP/review" && cd "$RUNNER_TEMP"
-          apmx ./review --on replay --plan | tee preview.txt
-          grep -qx "Fingerprint  sha256:$DEFINITION" preview.txt
+          cd apmx   # the steps of the guide, in docs/manage-policy
+          mkdir ../review && git archive HEAD "$FACTORY" | tar -x -C ../review
+          apmx "../review/$FACTORY" --on replay --plan | tee ../preview.txt
+          test "$(tail -n 1 ../preview.txt)" = "Fingerprint  sha256:$DEFINITION"
       - name: The signing step refuses a file list that Git doesn't confirm
         run: |
           prefix="$FACTORY/"

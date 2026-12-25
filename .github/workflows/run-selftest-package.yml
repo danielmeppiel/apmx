@@ -86,4 +86,4 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/review" && cd "$RUNNER_TEMP/review" && touch notes.md request.md
           apmx --from "danielmeppiel/apmx/tests/fixtures/run-workflow-package#$SHA" --on replay --plan | tee preview.txt
-          grep -qx "Fingerprint  sha256:$DEFINITION" preview.txt
+          test "$(tail -n 1 preview.txt)" = "Fingerprint  sha256:$DEFINITION"

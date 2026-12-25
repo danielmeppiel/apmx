@@ -12,10 +12,12 @@ from click.testing import CliRunner
 from test_apmx import _package, _skill, caller
 from test_audit import _no_ambient_policy_or_pull_request
 from test_check import _definition, _receipts
+from test_logger_presentation import _terminal
 
 from apmx.cli import main
-from apmx.contracts import evidence
+from apmx.contracts import evidence, fingerprint, frontend, workspace
 from apmx.contracts.models import ContractLimits, ProcessRequest
+from apmx.core.contract_logger import ContractLogger
 from apmx.deps.lockfile import LockedDependency, LockFile
 from apmx.install import apm_backend
 from apmx.models.dependency.reference import DependencyReference
@@ -93,9 +95,8 @@ def _plan(*selection: str) -> str:
 
 
 def _planned(*selection: str) -> str:
-    return re.search(
-        r"^Fingerprint  sha256:([0-9a-f]{64})$", _plan(*selection), re.MULTILINE
-    ).group(1)
+    last = _plan(*selection).splitlines()[-1]
+    return re.fullmatch(r"Fingerprint  sha256:([0-9a-f]{64})", last).group(1)
 
 
 def _run(root: Path, *selection: str) -> str:
@@ -170,7 +171,8 @@ def test_a_projects_own_packages_change_a_packages_fingerprint(caller, apm) -> N
 
 
 def _refused(text: str, reason: str) -> None:
-    assert "sha256:" not in text and "Fingerprint  not known" in text, text
+    assert "sha256:" not in text, text
+    assert text.splitlines()[-1].startswith("Fingerprint  none:"), text
     assert reason in " ".join(text.split()), text
 
 
@@ -178,6 +180,45 @@ def test_no_fingerprint_that_a_later_run_may_not_have(caller, tmp_path, apm) -> 
     _refused(_plan("--from", "org/job#v1"), f"It is {COMMIT} now: use org/job#{COMMIT}.")
     local = _package(tmp_path / "local")
     _refused(_plan("--from", str(local)), "The package is a local folder")
+
+
+@pytest.mark.parametrize(
+    "ref,source,reason",
+    [
+        ("v2", "git", "ask the package's author to name it, or lock it in your project"),
+        (None, "registry", "Registry packages have no number yet."),
+    ],
+)
+def test_the_way_out_for_a_packages_own_dependency(
+    caller, apm, monkeypatch, ref, source, reason
+) -> None:
+    def moving(stage, **options):
+        backend = apm(stage, **options)
+        lock = LockFile.read(stage / "apm.lock.yaml")
+        style = lock.get_dependency("org/style")
+        style.resolved_ref, style.source = ref, source
+        lock.write(stage / "apm.lock.yaml")
+        return backend
+
+    monkeypatch.setattr(apm_backend, "resolve", moving)
+    _refused(_plan("--from", f"org/job#{COMMIT}"), reason)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no colon in a file name")
+@pytest.mark.parametrize("before", range(70, 90))
+def test_a_file_name_cannot_pass_for_the_fingerprint(tmp_path, monkeypatch, before) -> None:
+    root = _package(tmp_path / "folder")
+    fake = "Fingerprint  sha256:" + "0" * 64
+    (root / f"checks/{'x' * before} {fake}").write_text("")
+    monkeypatch.setattr("apmx.runtime.utils.find_runtime_binary", lambda _: sys.executable)
+    plan = frontend.plan_contract(root / "job.contract.md", root, harness="copilot")
+    planned = fingerprint.planned(((plan, workspace.inspect_workspace(plan)),))
+    with _terminal(monkeypatch, width=100, mode="no_color") as terminal:
+        ContractLogger().render_fingerprint(planned)
+        lines = terminal.text.splitlines()
+    assert [line for line in lines if line.startswith("Fingerprint")] == [lines[-1]]
+    assert lines[-1] == f"Fingerprint  sha256:{planned.sha256}"
+    assert "Fingerprint\\x20\\x20sha256:" in "".join(line.strip() for line in lines)
 
 
 def test_a_skill_from_a_local_folder_has_no_fixed_fingerprint(caller, tmp_path) -> None:
