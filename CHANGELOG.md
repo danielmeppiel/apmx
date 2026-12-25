@@ -17,6 +17,11 @@ already holds the work.
   from the pull request's base branch. For a signer in another repository, name the
   branch in the policy: `ref: refs/heads/main`. Deliveries that earlier versions
   signed follow the same rule.
+- **Breaking: the gate refuses a branch when it isn't clear what a merge would
+  change:** several common ancestors with the base, a file that both sides changed, or
+  a checkout too shallow to tell. Merge the newest base branch into yours and push. The
+  guide's ruleset now also requires branches to be up to date, and allows no rebase
+  merges.
 - **`run.yml` and the release workflows use a fixed `actions/download-artifact`.** The
   old version had a known path traversal
   ([GHSA-6jrj-vc65-c983](https://github.com/advisories/GHSA-6jrj-vc65-c983)). `run.yml`

@@ -78,7 +78,8 @@ by the allowed signer at its commit, called from the allowed branch, was built o
 changed the same files, or uses a factory definition you did not approve fails
 with exit 1. A policy or attestation store that cannot be read is exit 2,
 never a pass. See [docs/audit.md](../../docs/audit.md#a-pr-cannot-rewrite-its-own-gate)
-for the two ways to set up the gate. In an organization with GitHub Enterprise
+for the two ways to set up the gate. Both require branches to be up to date before
+merging, and allow *Merge* or *Squash*, not *Rebase*. In an organization with GitHub Enterprise
 Cloud, prefer a ruleset that requires the gate workflow from a central
 repository ([`../factory-platform`](../factory-platform)).
 
