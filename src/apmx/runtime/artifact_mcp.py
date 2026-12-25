@@ -106,21 +106,28 @@ class ArtifactServer:
             elif name == "delete_file":
                 result = delete_file(self.context, arguments["path"])
             else:
-                for item in self.state["exports"]:
+                exports = self.state["exports"]
+                number = len(exports) + 1
+                # Mail can change a member's work after its export, so only a member may repeat it.
+                member = (self.context.directory.parent / "member").is_dir()
+                for index, item in enumerate(exports, 1):
                     previous, _ = records._record_bytes(
                         self.context.directory / item["name"], self.context.limits
                     )
                     if previous["output"] == arguments["output"]:
-                        raise ContractError(
-                            "An artifact may be exported once per attempt.", code="export_repeated"
-                        )
+                        if not member:
+                            raise ContractError(
+                                "An artifact may be exported once per attempt.",
+                                code="export_repeated",
+                            )
+                        number = index
                 result = export_changes(self.context, arguments["output"])
-                filename = f"export-{len(self.state['exports']) + 1}.json"
+                filename = f"export-{number}.json"
                 save_json(self.context.directory / filename, result)
                 _, entry = workspace._read(
                     self.context.directory, filename, self.context.limits.file_bytes
                 )
-                self.state["exports"].append({"name": filename, "sha256": entry.sha256})
+                exports[number - 1 : number] = [{"name": filename, "sha256": entry.sha256}]
             self.state["active"] = None
             self.save()
             return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=True)}]}

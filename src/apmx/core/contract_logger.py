@@ -711,6 +711,7 @@ class ContractLogger:
         model: str | None = None,
         factory: bool = False,
         allow_host_access: bool = False,
+        member: Path | None = None,
     ) -> None:
         """Keep the user's own selection so Next lines can name a copyable rerun."""
         parts = ["apmx"]
@@ -729,7 +730,13 @@ class ContractLogger:
         if allow_host_access and not factory:
             # Factories ask again interactively; a single contract only accepts the flag.
             parts.append("--allow-host-access")
+        if member:
+            parts += ["--member", str(member)]
         self._invocation = safe_text(shlex.join(parts))
+
+    def warn(self, message: str) -> None:
+        """Show a problem that does not stop the run."""
+        self._write(message, severity="warning", indent=0)
 
     def start_activity(self, message: str, *, announce: bool = True) -> None:
         """Animate quiet work using the install spinner, never in retained logs."""

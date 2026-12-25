@@ -32,7 +32,7 @@ def factory_stages(receipt: verifier.Receipt) -> list[dict]:
     for stage in stages:
         item = {key: stage.get(key) for key in KEYS}
         item["observedModels"] = list(stage.get("observedModels") or [])
-        for key in ("reportedBy", "checkedBy"):
+        for key in ("reportedBy", "checkedBy", "member"):
             if key in stage:
                 item[key] = stage[key]
         result.append(item)

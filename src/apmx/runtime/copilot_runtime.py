@@ -9,9 +9,13 @@ import shutil
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..contracts.models import BaselineSnapshot, ContractLimits, LeafPlan, ProcessRequest
 from .contract_prompt import contract_prompt
+
+if TYPE_CHECKING:
+    from ..contracts.member import Seat
 
 
 def _user_agent_servers(env: Mapping[str, str]) -> set[str]:
@@ -66,6 +70,7 @@ class CopilotRuntime:
         run_directory: Path,
         *,
         timeout_seconds: float,
+        seat: "Seat | None" = None,
     ) -> "ProcessRequest":
         """Acquire merged startup names and build a narrow producer request."""
         from ..contracts.models import ContractError, Outcome, ProcessRequest
@@ -87,7 +92,9 @@ class CopilotRuntime:
         argv = [
             str(plan.executable),
             "-p",
-            contract_prompt(plan, snapshot),
+            seat.prompt(contract_prompt(plan, snapshot))
+            if seat
+            else contract_prompt(plan, snapshot),
             "--output-format",
             "json",
             "--stream",
@@ -109,6 +116,7 @@ class CopilotRuntime:
             "write_agent",
             "list_agents",
             *NATIVE_TOOL_NAMES,
+            *((seat.tool,) if seat else ()),
             *(("skill",) if any(item.kind == "skill" for item in plan.imported_skills) else ()),
             "--deny-tool",
             "shell",
@@ -144,7 +152,8 @@ class CopilotRuntime:
             limits=plan.limits,
         )
         disabled_servers = tuple(sorted({*disabled_servers, *_user_agent_servers(env)}))
-        if SERVER in {name.casefold() for name in disabled_servers}:
+        private = {SERVER, seat.server} if seat else {SERVER}
+        if private & {name.casefold() for name in disabled_servers}:
             raise ContractError(
                 "A configured MCP server collides with the private artifact tool server.",
                 code="native_tool_collision",
@@ -158,6 +167,9 @@ class CopilotRuntime:
             argv.extend(("--allow-tool", f"write({output})"))
         for name in TOOLS:
             argv.extend(("--allow-tool", f"{SERVER}({name})"))
+        if seat:
+            argv.extend(("--allow-tool", seat.permission))
+            argv.extend(("--session-id", seat.config["session"]))
         for name in disabled_servers:
             argv.append(f"--disable-mcp-server={name}")
         if plan.model is not None:
@@ -169,6 +181,8 @@ class CopilotRuntime:
             )
         # `-p` otherwise abandons running subagents 600 s after the main agent's last answer.
         env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(remaining))
+        if seat:
+            seat.extend(plugin, remaining)
         return ProcessRequest(
             argv=tuple(argv),
             cwd=snapshot.producer,
