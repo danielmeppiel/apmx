@@ -95,6 +95,12 @@ on:
           Hashes are required when the file has any.
         type: string
         default: ""
+      timeout-minutes:
+        description: >
+          Time limit of the produce job and of the check job, each. Tested code
+          that hangs holds a job until then.
+        type: number
+        default: 360
       hermetic-actor:
         description: apmx CI only. Replace the agent CLI with the hermetic protocol fixture.
         type: boolean
@@ -194,10 +200,11 @@ on:
 
 permissions: {}
 
-# No job has a time limit here: GitHub ends one after 6 hours, a contract's budget earlier.
+# The jobs without agent or tested code have a fixed limit, far above what 300,000 files need.
 jobs:
   target:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:
@@ -295,6 +302,7 @@ jobs:
     needs: target
     if: inputs.branch == ''
     runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     defaults:
@@ -420,6 +428,7 @@ jobs:
       ${{ !cancelled() && needs.target.result == 'success'
       && needs.produce.result == (inputs.branch != '' && 'skipped' || 'success') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     outputs:
@@ -549,6 +558,7 @@ jobs:
     needs: [target, check]
     if: ${{ inputs.attest && !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -603,6 +613,7 @@ jobs:
       ${{ inputs.target-repository != '' && !cancelled() && needs.check.result == 'success'
       && (needs.attest.result == 'success' || !inputs.attest) }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:

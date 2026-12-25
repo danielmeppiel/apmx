@@ -57,8 +57,9 @@ real agent in a project of this size.
 
 **APMX sets no time of its own.** An agent or a check that never ends runs until
 something stops it: Ctrl+C, or on GitHub's machines the end of the job after 6 hours. If
-you want less, set a `budget` in the contract, or `timeout-minutes` on your own job. A job
-that calls `run.yml` can't have `timeout-minutes`; there, use a `budget`.
+you want less, set `timeout-minutes`: on your own job, or as an input of `run.yml`, where it
+limits the agent's job and the check job. A `budget` in the contract also limits the time, but
+it's part of the factory, so it changes its fingerprint.
 
 **Ignore rules are not a secret scanner.** An ordinary unignored file, including
 an unignored secret, can be captured and made available to the producer. Inspect

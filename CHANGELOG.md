@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **No fixed limits on size or time.** The limits on files, bytes, patches, inputs,
+  outputs, checks, contracts and file-tool calls are gone. APMX now hashes an unchanged
+  file once, so large projects are also much faster. It sets no time of its own: on
+  GitHub's machines a job ends after 6 hours. If you want less, set `timeout-minutes` on
+  your own job or as an input of `run.yml`. Tested with
+  generated files, not yet with a real agent in a project of this size. See
+  [docs/workspace.md](docs/workspace.md).
+- **Breaking: each factory in `factories.allow` needs one new approval, once,** because
+  its definition digest no longer contains APMX's limits. A later change of a limit won't
+  need that.
+
 ## 0.9.0 - 2026-12-25
 
 **0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent

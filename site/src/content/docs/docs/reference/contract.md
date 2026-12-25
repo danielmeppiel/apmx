@@ -30,7 +30,7 @@ out (Checks, Deliverables).
 | **Assignment** | `needs` | no (default none) | One path or a list of up to 16 fixed relative paths. No globs; nothing under `.git`, `.apm` or `apm_modules`; no case collisions. | Your intent, each time: the files the agent starts from. Your intent (`request.md` in the examples, by convention) and checked files from earlier contracts. A need another contract produces becomes a handoff. |
 | **Role** | Markdown body | yes | Non-empty text. | How it works, every time: behavior and standards, constant on every run. Sent to the agent. |
 | **Dependencies** | `imports` | no | A list of up to 256 names of installed APM packages. Not paths, not versions; no duplicates, compared without case. | What it can use. APMX activates only skills and instructions from these packages (see [below](#dependencies-imports)). |
-| **Budget** | `budget` | no | Exactly `max_attempts` (integer, 1 to 16) and `max_seconds` (more than 0, at most 86400). | What the job may spend; today attempts and time are enforced, cost is not capped. |
+| **Budget** | `budget` | no | Exactly `max_attempts` (integer, 1 to 16) and `max_seconds` (more than 0). | What the job may spend; today attempts and time are enforced, cost is not capped. |
 | **Checks** | `verify` | yes | A mapping of 1 to 8 checks: name to a non-empty command string. | How the work is judged. Run by APMX, outside the agent. |
 | **Deliverables** | `produces` | yes | One path or a list of 1 to 16 non-overlapping fixed relative paths. | What it hands back: the files the agent must write. |
 
