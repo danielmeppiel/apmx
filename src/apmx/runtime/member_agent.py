@@ -22,6 +22,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from sqlite3 import Error as DatabaseError
 
 from . import mailbox
@@ -126,10 +127,16 @@ class _Server(ThreadingHTTPServer):
         super().__init__(*given)
         self.free = threading.Semaphore(CONNECTIONS)
 
+    def server_bind(self) -> None:
+        """HTTPServer also looks up this machine's name. On some Macs that takes many seconds."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
     # Any program on this machine can connect. It must not use up APMX's files and threads.
 
     def process_request(self, request: socket.socket, client_address: object) -> None:
-        if self.free.acquire(timeout=1):
+        # In a burst Copilot waits: a silent connection gives its place back before this ends.
+        if self.free.acquire(timeout=_Request.timeout + 1):
             super().process_request(request, client_address)
         else:
             self.shutdown_request(request)

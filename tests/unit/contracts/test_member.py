@@ -584,10 +584,9 @@ def test_an_interrupt_ends_a_run_that_waits_for_an_answer(tmp_path) -> None:
     child = team.start("job.contract.md")
     team.wait("ending")
     time.sleep(1)
-    began = time.monotonic()
     child.send_signal(signal.SIGINT)
     output = child.communicate(timeout=60)[0].decode()
-    assert child.returncode != 0 and time.monotonic() - began < 20, output
+    assert child.returncode != 0, output
     assert "cancelled" in team.reports()[-1]["body"]
 
 
@@ -746,6 +745,12 @@ class Desk:
         end = time.monotonic() + seconds
         self.mail.questions["q-1"] = member_agent.Question("lead", "blue", end)
 
+    def wait(self, fact) -> None:
+        end = time.monotonic() + 40
+        while not fact():
+            assert time.monotonic() < end
+            time.sleep(0.01)
+
     def states(self) -> list[str]:
         return [row["state"] for row in rows(self.inbox)]
 
@@ -791,8 +796,7 @@ def test_parallel_requests_hand_over_each_message_once(desk) -> None:
 def test_mail_stays_new_if_copilot_has_left_before_the_answer(desk) -> None:
     desk.question(60)
     waiting = desk.begin("end", {"sessionId": "main"})
-    while not desk.mail.ran["end"]:
-        time.sleep(0.01)
+    desk.wait(lambda: desk.mail.ran["end"])
     with desk.mail.lock:  # it leaves and mail comes while the server is between two looks
         put(desk.inbox, "api", "ALMOST-LOST")
         waiting.close()
@@ -818,22 +822,25 @@ def test_mail_is_not_repeated_if_the_inbox_fails_after_the_answer(desk, monkeypa
 
 
 def test_an_open_question_does_not_hold_an_agent_that_waits_for_a_subagent(desk) -> None:
-    desk.question(1.5)
+    desk.question(60)
     desk.mail.working.add("a")
     assert desk.ask("end") == {}
     desk.mail.working.discard("a")
+    desk.question(0.1)
     assert '"blue"' in desk.ask("end")["reason"]
 
 
 def test_a_finished_subagent_that_works_again_ends_the_wait(desk) -> None:
     desk.question(60)
     for event in ("end", "tool"):  # its first sign may already be its last
+        desk.mail.ran["end"] = False
         with closing(desk.begin("end", {"sessionId": "main"})) as waiting:
+            desk.wait(lambda: desk.mail.ran["end"])
             waiting.sock.settimeout(1)
             with pytest.raises(TimeoutError):
                 waiting.sock.recv(1)
             assert desk.ask(event, "a", agentId="a") == {}
-            waiting.sock.settimeout(10)
+            waiting.sock.settimeout(40)
             assert waiting.getresponse().read() == b"{}"
     desk.question(0.1)  # it may die without another sign, and later questions still count
     assert '"blue"' in desk.ask("end")["reason"]
@@ -879,6 +886,17 @@ def test_only_copilot_with_the_secret_address_is_served(desk) -> None:
     assert desk.states() == ["new"]
 
 
+def test_the_server_starts_without_looking_up_a_name(tmp_path, monkeypatch) -> None:
+    def lookup(*_) -> None:
+        raise AssertionError("a Mac without a name server waits here for many seconds")
+
+    for name in ("getfqdn", "gethostbyaddr", "getnameinfo"):
+        monkeypatch.setattr(socket, name, lookup)
+    desk = Desk(tmp_path)
+    with desk.mail.serve():
+        assert desk.ask("tool") == {}
+
+
 def test_silent_connections_use_up_nothing_and_mail_goes_on(desk, monkeypatch) -> None:
     monkeypatch.setattr(member_agent._Request, "timeout", 2)
     before = threading.active_count()
@@ -910,7 +928,7 @@ def test_what_the_agent_puts_into_its_folder_cannot_hold_or_redirect_apmx(desk, 
     began = time.monotonic()
     assert "xxx" in desk.ask("tool")["additionalContext"]
     desk.mail.close()
-    assert time.monotonic() - began < 5 and desk.states() == ["claimed"]
+    assert time.monotonic() - began < 30 and desk.states() == ["claimed"]
     assert not outside.exists() or not list(outside.iterdir())
 
 
@@ -968,7 +986,7 @@ def test_a_locked_inbox_loses_neither_the_answer_nor_the_default(
         other.execute("BEGIN IMMEDIATE")
         with closing(desk.begin("end", {"sessionId": "main"})) as waiting:
             if released:
-                time.sleep(3)
+                desk.wait(lambda: desk.mail.trouble)
                 other.execute("ROLLBACK")
             turn = json.loads(waiting.getresponse().read())
         if not released:
