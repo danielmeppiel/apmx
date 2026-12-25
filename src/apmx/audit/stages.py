@@ -6,7 +6,8 @@ the harness, its reported version, the requested model and every model the
 harness reported across all attempts of that contract (rejected ones
 included). In a receipt of record written by ``apmx check`` these values were
 reported by the producer job (``reportedBy: "producer"``); the checks were
-rerun by ``apmx check``. They are facts, not policy: v0.7 enforces no model
+rerun by ``apmx check``. After ``apmx check --change`` there was no producer to
+report anything: ``harness`` is None. They are facts, not policy: v0.7 enforces no model
 or harness rule.
 """
 

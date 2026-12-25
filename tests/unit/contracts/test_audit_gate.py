@@ -340,6 +340,27 @@ def test_an_unrecorded_deletion_is_unbound(pull, receipt) -> None:
     assert "deletes docs/guide.md, which the delivery does not delete" in result.output
 
 
+@pytest.mark.parametrize("name", ["src/app.py", "src/new.py", "src/old.py"])
+def test_a_delivered_change_the_pr_leaves_out_is_refused(pull, receipt, name) -> None:
+    def leave_out(root: Path) -> None:
+        (root / name).unlink(missing_ok=True)
+        if name in BASELINE:
+            (root / name).write_text(BASELINE[name])
+
+    pull(head=leave_out)
+    result = _audit(receipt, "--offline")
+    assert result.exit_code == 1, result.output
+    assert f"PR #7 leaves out {name}, which the delivery changes" in result.output
+
+
+def test_a_delivered_file_the_base_already_had_is_not_left_out(pull, receipt, monkeypatch) -> None:
+    monkeypatch.setitem(BASELINE, "docs/guide.md", DOCUMENTED["docs/guide.md"])
+    pull()
+    result = _audit(receipt, "--offline")
+    assert "leaves out" not in result.output, result.output
+    assert "3 changed files = delivered files at head" in result.output
+
+
 def test_stale_base_is_refused(pull, receipt) -> None:
     pull(base={"src/app.py": APP + "moved on main\n"})
     result = _audit(receipt, "--offline")

@@ -10,6 +10,10 @@ them, and a new receipt of record is written. The producer's checks, record
 and claims are never reused. Only the harness, its version and the models the
 producer reported are carried into the receipt of record, labelled
 ``reportedBy: producer``, with the producer bundle's digest as an input.
+
+With ``--change`` there is no producer receipt at all: the patch is made here
+from two commits and is the factory's one output. The receipt then says that
+no producer was observed.
 """
 
 from __future__ import annotations
@@ -24,8 +28,10 @@ from pathlib import Path, PurePosixPath
 import click
 
 from apmx.audit import verifier
+from apmx.contracts import git_change
 from apmx.contracts.evidence import ENV_PRODUCER
-from apmx.runtime.replay import ENV_BUNDLE
+from apmx.contracts.models import ContractError
+from apmx.runtime.replay import CHANGE, ENV_BUNDLE
 
 CHECK_HELP = (
     "Re-check a producer's outputs on this machine and write the receipt of record.\n\n"
@@ -41,6 +47,12 @@ CHECK_HELP = (
     "`apmx --from PACKAGE_REF`; the receipt is written under ./.apm/. The definition digest "
     "covers the package's resolved commit and content, so a different package, ref or "
     "commit withdraws the receipt.\n\n"
+    "With --change DIRECTORY BASE HEAD, there is no PRODUCER_RECEIPT: apmx makes the patch from "
+    "BASE to HEAD itself, from the commits in the Git checkout that DIRECTORY is in. DIRECTORY "
+    "is the factory's (or, with --from, the workspace's) own directory there. FACTORY must hold "
+    "BASE's files and have one contract that produces one file, the patch. A change to the "
+    "contract, its checks, apm-policy.yml, workflows, actions or agent settings is refused. The "
+    "receipt says that no producer was observed.\n\n"
     "Checks run with host access, as in `apmx FACTORY --allow-host-access`. "
     "Exit codes are those of a factory run; 1 also means the producer receipt is invalid "
     "or its definition differs."
@@ -101,6 +113,29 @@ def extract_outputs(receipt: Path, destination: Path) -> tuple[str, int, dict]:
     return parsed.definition_sha256, count, producer
 
 
+def extract_change(directory: Path, base: str, head: str, target: Path) -> set[str]:
+    """Write the change between two commits as a patch; the files it touches, below ``directory``."""
+    try:
+        prefix = git_change.directory_prefix(directory)
+        paths = git_change.changed_paths(directory, base, head)
+        control = git_change.control_files(paths, [f"{prefix}checks"])
+        if control:
+            raise CheckError(
+                f"The change isn't accepted: it changes control files ({', '.join(control)}). "
+                "They decide what is checked and allowed, so a person changes them separately."
+            )
+        git_change.make_patch(directory, base, head, target)
+    except ContractError as exc:
+        raise CheckError(str(exc)) from exc
+    return {path.removeprefix(prefix) for path in paths}
+
+
+def _withdraw(receipt: Path) -> None:
+    receipt.unlink()
+    for name in (verifier.OUTPUTS, verifier.EVIDENCE):
+        shutil.rmtree(receipt.parent / name, ignore_errors=True)
+
+
 def _receipts(root: Path) -> set[Path]:
     return {
         path
@@ -117,8 +152,13 @@ def _newest_receipt(root: Path, before: set[Path]) -> Path | None:
 @click.command(
     name="check", help=CHECK_HELP, context_settings={"help_option_names": ["-h", "--help"]}
 )
-@click.argument("producer", type=click.Path(path_type=Path), metavar="PRODUCER_RECEIPT")
-@click.argument("factory", required=False, default=".", metavar="[FACTORY]")
+@click.argument("arguments", nargs=-1, metavar="PRODUCER_RECEIPT [FACTORY]")
+@click.option(
+    "--change",
+    nargs=3,
+    metavar="DIRECTORY BASE HEAD",
+    help="Check the change between two commits instead of a PRODUCER_RECEIPT.",
+)
 @click.option(
     "--from",
     "package_ref",
@@ -126,12 +166,24 @@ def _newest_receipt(root: Path, before: set[Path]) -> Path | None:
     help="Check an APM source package's outputs against the current directory.",
 )
 @click.option("--verbose", "-v", is_flag=True, help="Stream native debug logs.")
-def check_command(producer: Path, factory: str, package_ref: str | None, verbose: bool) -> None:
+def check_command(
+    arguments: tuple[str, ...],
+    change: tuple[str, str, str] | None,
+    package_ref: str | None,
+    verbose: bool,
+) -> None:
     from apmx.cli import main as run
 
-    bundle = producer / verifier.BUNDLE if producer.is_dir() else producer
-    if not bundle.is_file():
-        raise click.UsageError(f"No receipt at {producer}: expected {verifier.BUNDLE}.")
+    if not (0 if change else 1) <= len(arguments) <= (1 if change else 2):
+        raise click.UsageError(
+            "Give either PRODUCER_RECEIPT or --change, then at most one FACTORY."
+        )
+    factory = arguments[-1] if len(arguments) == (1 if change else 2) else "."
+    if change is None:
+        producer = Path(arguments[0])
+        bundle = producer / verifier.BUNDLE if producer.is_dir() else producer
+        if not bundle.is_file():
+            raise click.UsageError(f"No receipt at {producer}: expected {verifier.BUNDLE}.")
     if package_ref is not None:
         root = Path.cwd().absolute()
         selection = ([] if factory == "." else [factory]) + ["--from", package_ref]
@@ -146,22 +198,33 @@ def check_command(producer: Path, factory: str, package_ref: str | None, verbose
     with tempfile.TemporaryDirectory(prefix="apmx-check-") as temporary:
         replayed = Path(temporary) / "outputs"
         replayed.mkdir()
-        definition, count, reported = extract_outputs(producer, replayed)
-        record = Path(temporary) / "producer.json"
-        record.write_text(json.dumps(reported, sort_keys=True), encoding="ascii")
-        click.echo(
-            f"[i] Replaying {count} recorded output file{'s' if count != 1 else ''} from "
-            f"{producer} (definition sha256:{definition[:12]}..); no agent runs here."
-        )
-        previous = {name: os.environ.get(name) for name in (ENV_BUNDLE, ENV_PRODUCER)}
+        record = None
+        if change is not None:
+            directory, base, head = change
+            changed = extract_change(Path(directory), base, head, replayed / CHANGE)
+            count = len(changed)
+            click.echo(
+                f"[i] Checking {count} changed file{'s' if count != 1 else ''}, {base[:12]} to "
+                f"{head[:12]}; no agent runs here."
+            )
+        else:
+            definition, count, reported = extract_outputs(producer, replayed)
+            record = Path(temporary) / "producer.json"
+            record.write_text(json.dumps(reported, sort_keys=True), encoding="ascii")
+            click.echo(
+                f"[i] Replaying {count} recorded output file{'s' if count != 1 else ''} from "
+                f"{producer} (definition sha256:{definition[:12]}..); no agent runs here."
+            )
+        previous = {name: os.environ.pop(name, None) for name in (ENV_BUNDLE, ENV_PRODUCER)}
         os.environ[ENV_BUNDLE] = str(replayed)
-        os.environ[ENV_PRODUCER] = str(record)
+        if record is not None:
+            os.environ[ENV_PRODUCER] = str(record)
         try:
-            arguments = [*selection, "--on", "replay"]
+            options = [*selection, "--on", "replay"]
             # Handoffs between contracts are checked by this run before they are used.
-            arguments += ["--allow-host-access", "--allow-unproven-inputs"]
-            arguments += ["--verbose"] if verbose else []
-            code = run.main(arguments, prog_name="apmx", standalone_mode=False)
+            options += ["--allow-host-access", "--allow-unproven-inputs"]
+            options += ["--verbose"] if verbose else []
+            code = run.main(options, prog_name="apmx", standalone_mode=False)
         finally:
             for name, value in previous.items():
                 if value is None:
@@ -175,11 +238,18 @@ def check_command(producer: Path, factory: str, package_ref: str | None, verbose
     if receipt is None:
         raise CheckError("The check run completed but delivered no receipt.")
     parsed, failure = verifier.inspect(receipt)
+    if change is not None:
+        if failure is not None or parsed.subjects.keys() | parsed.deleted.keys() != changed:
+            _withdraw(receipt)
+            raise CheckError(
+                "The receipt doesn't list exactly the changed files, so it was withdrawn. FACTORY "
+                f"must hold the files of {base[:12]}; files that .gitignore names can't be checked."
+            )
+        click.echo(f"[+] Checked here: receipt of record {receipt}")
+        return
     actual = parsed.definition_sha256 if failure is None else "unverifiable"
     if actual != definition:
-        receipt.unlink()
-        for name in (verifier.OUTPUTS, verifier.EVIDENCE):
-            shutil.rmtree(receipt.parent / name, ignore_errors=True)
+        _withdraw(receipt)
         raise CheckError(
             f"This checkout's factory definition sha256:{actual[:12]}.. differs from the "
             f"producer's sha256:{definition[:12]}..; the receipt was withdrawn. Check out the "

@@ -11,7 +11,7 @@ from dataclasses import replace
 from ..core.contract_logger import ContractLogger
 from ..runtime.factory import RuntimeFactory
 from . import frontend, process, records, workspace
-from .check_command import check_argv
+from .containment import check_request
 from .events import EventEmitter
 from .models import (
     Artifact,
@@ -22,7 +22,6 @@ from .models import (
     LeafPlan,
     Outcome,
     ProcessObservation,
-    ProcessRequest,
     RepairContext,
     RunResult,
 )
@@ -77,10 +76,10 @@ def _run_checks(
             )
         else:
             store.update("checks", active_check=check.name)
-            request = ProcessRequest(
-                argv=check_argv(check.command),
-                cwd=check_root,
-                timeout_seconds=min(plan.limits.check_seconds, _remaining(deadline)),
+            request = check_request(
+                check.command,
+                check_root,
+                min(plan.limits.check_seconds, _remaining(deadline)),
             )
             observation = process.supervise_process(
                 request,
