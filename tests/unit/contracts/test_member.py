@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -276,7 +277,7 @@ def test_the_agent_starts_with_its_page_brief_rules_and_all_earlier_mail(steered
     assert (files / "member.md").read_bytes() == steered.team.page.read_bytes()
     assert (files / "brief/unit.md").exists()
     assert (files / "brief/atlas/map.md").read_text() == "ATLAS-TEXT\n"
-    assert "They count." in (files / "mail.jsonl").read_text()
+    assert "OLD-MAIL" in (files / "mail.jsonl").read_text()
 
 
 def test_an_open_question_is_answered_before_the_agent_ends(steered) -> None:
@@ -834,7 +835,8 @@ def test_a_finished_subagent_that_works_again_ends_the_wait(desk) -> None:
             assert desk.ask(event, "a", agentId="a") == {}
             waiting.sock.settimeout(10)
             assert waiting.getresponse().read() == b"{}"
-        assert desk.mail.working == ({"a"} if event == "tool" else set())
+    desk.question(0.1)  # it may die without another sign, and later questions still count
+    assert '"blue"' in desk.ask("end")["reason"]
 
 
 def test_long_and_forged_text_stays_one_message(desk, tmp_path) -> None:
@@ -862,18 +864,54 @@ def test_mail_that_a_ninth_turn_would_lose_stays_new(desk) -> None:
 
 def test_only_copilot_with_the_secret_address_is_served(desk) -> None:
     put(desk.inbox, "api", "PRIVATE")
-    path, body = f"/{desk.mail.secret}/tool", b'{"sessionId": "main"}'
-    for wrong, host in (
-        ("/guess/tool", desk.mail.address),
-        ("tool", desk.mail.address),
-        (path, "evil.example"),
-        (path, "localhost"),
+    path, address = f"/{desk.mail.secret}/tool", desk.mail.address
+    for wrong, host, size, status in (
+        ("/guess/tool", address, 0, 404),
+        ("tool", address, 0, 404),
+        (path, "evil.example", 0, 404),
+        (path, address, -1, 400),
+        (path, address, 10**12, 400),
     ):
-        with closing(http.client.HTTPConnection(desk.mail.address, timeout=10)) as connection:
-            connection.request("POST", wrong, body, {"Host": host})
+        with closing(http.client.HTTPConnection(address, timeout=10)) as connection:
+            connection.request("POST", wrong, None, {"Host": host, "Content-Length": str(size)})
             answer = connection.getresponse()
-            assert (answer.status, answer.read()) == (404, b"")
+            assert (answer.status, answer.read()) == (status, b"")
     assert desk.states() == ["new"]
+
+
+def test_silent_connections_use_up_nothing_and_mail_goes_on(desk, monkeypatch) -> None:
+    monkeypatch.setattr(member_agent._Request, "timeout", 2)
+    before = threading.active_count()
+    host, port = desk.mail.address.split(":")
+    silent = [socket.create_connection((host, port)) for _ in range(100)]
+    try:
+        time.sleep(1)
+        assert threading.active_count() - before <= member_agent.CONNECTIONS
+        put(desk.inbox, "api", "STILL-HERE")
+        assert "STILL-HERE" in desk.ask("tool")["additionalContext"]
+    finally:
+        for connection in silent:
+            connection.close()
+
+
+@pytest.mark.parametrize("trap", ["pipe", "link"])
+def test_what_the_agent_puts_into_its_folder_cannot_hold_or_redirect_apmx(desk, trap) -> None:
+    folder, outside = desk.work / ".apm/member", desk.work.parent / "outside"
+    long = "x" * 5000
+    if trap == "pipe":
+        name = f"mail-{hashlib.sha256(long.encode()).hexdigest()[:16]}.txt"
+        for path in (folder / name, folder / "mail.jsonl"):
+            os.mkfifo(path)
+    else:
+        outside.mkdir()
+        folder.rename(desk.work / "moved")
+        folder.symlink_to(outside)
+    put(desk.inbox, "api", long)
+    began = time.monotonic()
+    assert "xxx" in desk.ask("tool")["additionalContext"]
+    desk.mail.close()
+    assert time.monotonic() - began < 5 and desk.states() == ["claimed"]
+    assert not outside.exists() or not list(outside.iterdir())
 
 
 def test_a_program_with_its_own_index_and_trigger_shares_the_table(tmp_path) -> None:
@@ -919,15 +957,25 @@ def test_strange_rows_are_handed_over_as_text(desk) -> None:
     assert json.loads(told.split("\n")[1])["text"] == "HI\n"
 
 
-def test_a_locked_inbox_does_not_lose_the_default(desk) -> None:
-    desk.question(1)
-    put(desk.inbox, "api", "LATER")
+@pytest.mark.parametrize("released", [True, False])
+def test_a_locked_inbox_loses_neither_the_answer_nor_the_default(
+    desk, monkeypatch, released
+) -> None:
+    monkeypatch.setattr(member_agent, "LOCKED_SECONDS", 20 if released else 1)
+    desk.question(0.1)
+    put(desk.inbox, "api", "GREEN", ref="q-1")
     with closing(sqlite3.connect(desk.inbox, isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
-        turn = desk.ask("end")
-        other.execute("ROLLBACK")
-    assert turn["decision"] == "block" and '"blue"' in turn["reason"]
-    assert desk.mail.trouble and "LATER" in desk.ask("tool")["additionalContext"]
+        with closing(desk.begin("end", {"sessionId": "main"})) as waiting:
+            if released:
+                time.sleep(3)
+                other.execute("ROLLBACK")
+            turn = json.loads(waiting.getresponse().read())
+        if not released:
+            other.execute("ROLLBACK")
+    assert turn["decision"] == "block" and desk.mail.trouble
+    assert ("GREEN" in turn["reason"]) is released and ('"blue"' in turn["reason"]) is not released
+    assert released or "GREEN" in desk.ask("tool")["additionalContext"]
 
 
 def test_explain_survives_a_receipt_with_strange_attempts() -> None:

@@ -491,7 +491,7 @@ class Seat:
                 inbox.close()
         _copy(kept, self.files / "mail.jsonl")
         self.count = sum(self.at_start.values())
-        self.newest = [member_agent.one_line(self.snapshot.producer, item) for _, item in newest]
+        self.newest = [self.mail.one_line(item) for _, item in newest]
 
     def prompt(self, contract: str) -> str:
         """The contract, then the page, the brief, APMX's rules and the mail so far."""
@@ -514,8 +514,8 @@ class Seat:
             yield f"\nMore files of your brief are under {FOLDER}/brief/. View them when needed."
         yield (
             f"\n{RULES}\nYou can write to: {json.dumps(sorted(self.page.inboxes))}. "
-            f"Your page, your brief and all mail are also files under {FOLDER}/. Read them again "
-            "if you no longer have them in mind. If mail makes you change files after "
+            f"Your page, your brief and the mail so far are also files under {FOLDER}/. Read them "
+            "again if you no longer have them in mind. If mail makes you change files after "
             "export_changes, export again; for you, a second export replaces the first."
         )
         if self.count:
@@ -596,7 +596,7 @@ class Seat:
             self._remember(None)
         ran, count, digest, undelivered = self.mail.ran, self.mail.count, None, None
         # Copilot may have died before it read its prompt. Then the mail in it stays new.
-        heard = completed or any(ran.values())
+        heard = completed or any(ran.values()) or count["out"]
         try:
             with (self.state / "mail.jsonl").open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()

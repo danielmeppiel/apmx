@@ -31,6 +31,9 @@ FOLDER = ".apm/member"
 # Copilot keeps at most 10 KB of what all hooks together add after a tool call.
 ROOM = 8000
 LONG, EXCERPT = 1500, 500
+# A tool's whole result is part of a request.
+BODY_BYTES = 64 * 1024 * 1024
+CONNECTIONS = 64
 # After eight forced turns in a row Copilot ends the turn whatever a hook says.
 TURNS = 8
 LOCKED_SECONDS = 20
@@ -63,27 +66,13 @@ SCHEMA = {
 }
 
 
-def one_line(workspace: Path, message: dict) -> str:
-    """One message as one line of JSON. A long text goes into a file that the line names."""
-    text = message["text"]
-    if len(json.dumps(text, ensure_ascii=False).encode()) > LONG:
-        raw = text.encode()
-        name = f"{FOLDER}/mail/{hashlib.sha256(raw).hexdigest()[:16]}.txt"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
-        with os.fdopen(os.open(workspace / name, flags, 0o600), "wb") as target:
-            target.write(raw)
-        message = {**message, "text": text[:EXCERPT], "cut": f"The whole text is in {name}"}
-    return json.dumps(message, ensure_ascii=False)
-
-
 class Unanswered(Exception):
     """Copilot no longer waits for this answer, so nothing in it counts as handed over."""
 
 
 class _Request(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
+    timeout = 10  # for each read and write; a hook that waits for an answer does neither
 
     def log_message(self, *_: object) -> None:
         """Say nothing: the path is a secret."""
@@ -112,29 +101,44 @@ class _Request(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self.reply(None, 405)
 
-    do_DELETE = do_GET
-
     def do_POST(self) -> None:
         mail: Mail = self.server.mail
         answer = mail.places.get(self.path)
         try:
             if answer is None or self.headers.get("Host") != mail.address:
-                self.close_connection = True
                 return self.reply(None, 404)
             try:
-                given = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                size = int(self.headers.get("Content-Length") or 0)
+                given = json.loads(self.rfile.read(size)) if 0 <= size <= BODY_BYTES else None
             except (ValueError, RecursionError):
                 given = None
             if not isinstance(given, dict):
-                self.close_connection = True
                 return self.reply(None, 400)
             answer(given, self)
         except Unanswered:
-            self.close_connection = True
+            pass
 
 
 class _Server(ThreadingHTTPServer):
     request_queue_size = 128  # many subagents may end a tool call together
+
+    def __init__(self, *given: object) -> None:
+        super().__init__(*given)
+        self.free = threading.Semaphore(CONNECTIONS)
+
+    # Any program on this machine can connect. It must not use up APMX's files and threads.
+
+    def process_request(self, request: socket.socket, client_address: object) -> None:
+        if self.free.acquire(timeout=1):
+            super().process_request(request, client_address)
+        else:
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request: socket.socket, client_address: object) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.free.release()
 
     def handle_error(self, request: object, client_address: object) -> None:
         if not isinstance(sys.exception(), (OSError, Unanswered)):
@@ -162,7 +166,9 @@ class Mail:
     ) -> None:
         self.name, self.inbox, self.inboxes = name, inbox, inboxes
         self.session = session  # the main agent's; a subagent has its own
-        self.workspace, self.copy = workspace, copy
+        self.copy = copy
+        # Opened before the agent starts: later it may put a link in this folder's place.
+        self.folder = os.open(workspace / FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.working: set[str] = set()
         self.stirred = False
         self.owed = 0  # up to this row the agent has it, but the inbox doesn't say so yet
@@ -193,9 +199,12 @@ class Mail:
 
     def close(self) -> None:
         """After this nothing is handed over or sent, even if a request still waits."""
+        if self.over.is_set():
+            return
         self.over.set()
         with self.lock:
             self.server.server_close()
+            os.close(self.folder)
 
     @contextmanager
     def _step(self) -> Iterator[None]:
@@ -205,21 +214,37 @@ class Mail:
             yield
 
     def _note(self, way: str, via: str, message: dict) -> None:
-        """Add one line to APMX's copy of the mail and to the agent's own."""
+        """Add one line to APMX's copy of the mail."""
         entry = {"at": mailbox.clock(time.time()), "way": way, "via": via, **message}
         line = (json.dumps(entry, ensure_ascii=True) + "\n").encode("ascii")
         if way in self.count:
             self.count[way] += 1
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
-        for path in (self.workspace / FOLDER / "mail.jsonl", self.copy):
-            try:
-                with os.fdopen(os.open(path, flags, 0o600), "wb") as target:
-                    target.write(line)
-            except OSError:
-                # The agent may have removed its own copy. APMX's copy must be complete.
-                self.trouble |= path == self.copy
+        try:
+            with self.copy.open("ab") as target:
+                target.write(line)
+        except OSError:
+            self.trouble = True
 
     # Handing over
+
+    def one_line(self, message: dict) -> str:
+        """One message as one line of JSON. A long text goes into a file that the line names."""
+        text = message["text"]
+        if len(json.dumps(text, ensure_ascii=False).encode()) > LONG:
+            raw = text.encode()
+            name = f"mail-{hashlib.sha256(raw).hexdigest()[:16]}.txt"
+            cut = f"The whole text is in {FOLDER}/{name}"
+            # The agent can put anything there. Only a new file is safe to write.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            try:
+                with os.fdopen(os.open(name, flags, 0o600, dir_fd=self.folder), "wb") as target:
+                    target.write(raw)
+            except FileExistsError:
+                pass  # the same text came before
+            except OSError:
+                self.trouble, cut = True, "The rest could not be kept in a file. Ask for it."
+            message = {**message, "text": text[:EXCERPT], "cut": cut}
+        return json.dumps(message, ensure_ascii=False)
 
     def _hand_over(self, via: str, send: Callable[[str], None]) -> bool:
         """Send new mail as one text. It is claimed only if Copilot took the answer."""
@@ -232,7 +257,7 @@ class Mail:
                     mailbox.claim(db, self.name, self.owed)
                     taken, lines, used, rest = [], [NOTICE], 0, []
                     for message in mailbox.waiting(db, self.name):
-                        line = one_line(self.workspace, message)
+                        line = self.one_line(message)
                         used += len(line.encode()) + 1
                         if taken and used > ROOM:
                             rest = ["More mail is waiting; it comes after your next tool call."]
@@ -260,8 +285,9 @@ class Mail:
         if late:
             send(
                 "\n".join(
-                    f"No answer with ref {ref} came from {question.to} in time. Unless mail you "
-                    f"already have answers it, your default applies: {json.dumps(question.default)}"
+                    f"APMX got no answer with ref {ref} from {question.to} in time. Unless mail "
+                    "you already have answers it, your default applies: "
+                    f"{json.dumps(question.default)}"
                     for ref, question in late.items()
                 )
             )
@@ -272,17 +298,16 @@ class Mail:
 
     # The two hooks. Mail is for the main agent only.
 
-    def _subagent(self, given: dict) -> str | None:
-        """The one that sent this. Copilot calls it by the same name in its events."""
-        who = given.get("agentId") or given.get("sessionId")
-        return None if who == self.session else str(who)
+    def _from_subagent(self, given: dict) -> bool:
+        """A finished subagent can get more work. No event says so, but its hooks do."""
+        if given.get("sessionId") == self.session and not given.get("agentId"):
+            return False
+        self.stirred = True
+        return True
 
     def after_tool(self, given: dict, request: _Request) -> None:
         self.ran["tool"] = True
-        if who := self._subagent(given):
-            # A finished subagent can get more work, and no event says so.
-            self.working.add(who)
-            self.stirred = True
+        if self._from_subagent(given):
             return request.reply({})
         with self._step():
             if not self._hand_over("tool", lambda text: request.reply({"additionalContext": text})):
@@ -293,12 +318,10 @@ class Mail:
 
         The agent also ends its turn to wait for its subagents. Then it must not wait for mail.
         """
-        if who := self._subagent(given):
-            self.working.discard(who)
-            self.stirred = True
+        if self._from_subagent(given):
             return request.reply({})
         self.ran["end"], self.stirred = True, False
-        began = time.monotonic()
+        locked_since = None
         if given.get("stop_hook_active") is not True:
             self.turns = 0
 
@@ -311,11 +334,15 @@ class Mail:
                     return
                 now = time.monotonic()
                 free, spent = self.turns < TURNS, now >= self.leave_at
-                if free and (self._hand_over("end", again) or (not spent and self._late(again))):
+                told = free and self._hand_over("end", again)
+                locked_since = (locked_since or now) if self.locked else None
+                # The answer may lie in a locked inbox, so look again before a default applies.
+                locked = self.locked and now < locked_since + LOCKED_SECONDS
+                if told or (free and not spent and not locked and self._late(again)):
                     self.turns += 1
                     return
-                wait = self.questions or (self.locked and now < began + LOCKED_SECONDS)
-                if spent or not (free and wait) or self.working or self.stirred:
+                wait = free and not spent and (self.questions or locked)
+                if not wait or self.working or self.stirred:
                     return request.reply({})
                 due = min((question.end for question in self.questions.values()), default=math.inf)
             self.over.wait(max(0.05, min(1, due - now)))
