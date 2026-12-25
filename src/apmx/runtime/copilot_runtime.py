@@ -169,6 +169,7 @@ class CopilotRuntime:
             argv.extend(("--allow-tool", f"{SERVER}({name})"))
         if seat:
             argv.extend(("--allow-tool", seat.permission))
+            argv.extend(("--session-id", seat.config["session"]))
         for name in disabled_servers:
             argv.append(f"--disable-mcp-server={name}")
         if plan.model is not None:

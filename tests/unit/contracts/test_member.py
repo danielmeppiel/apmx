@@ -299,7 +299,7 @@ def test_without_member_nothing_is_added_and_the_fingerprint_is_the_same(steered
         if word != plain["prompt"]:
             added.remove(word)
     added = [word for word in added if "CONTRACT-TEXT" not in word]
-    assert added == ["apmx_member-post", "--allow-tool", "apmx_member(post)"]
+    assert added[:-1] == ["apmx_member-post", "--allow-tool", "apmx_member(post)", "--session-id"]
     assert fingerprint(first / "receipt.intoto.jsonl") == fingerprint(
         second / "receipt.intoto.jsonl"
     )
@@ -705,6 +705,8 @@ def seat(root: Path, name: str, *others: str) -> dict:
         "workspace": str(state / "work"),
         "state": str(state),
         "copy": str(state / "mail.jsonl"),
+        "session": "main",
+        "subagents": str(state / "events.jsonl"),
         "leave_at": time.monotonic() + 600,
         "again": False,
     }
@@ -743,7 +745,7 @@ def test_parallel_hooks_hand_over_each_message_once(tmp_path) -> None:
         for _ in range(8)
     ]
     for hook in hooks:
-        hook.stdin.write(b'{"toolName": "view"}')
+        hook.stdin.write(b'{"sessionId": "main"}')
         hook.stdin.close()
     texts = [hook.stdout.read().decode() for hook in hooks]
     assert [hook.wait(30) for hook in hooks] == [0] * 8
@@ -754,6 +756,23 @@ def test_parallel_hooks_hand_over_each_message_once(tmp_path) -> None:
     claimed = rows(Path(config["inbox"]), "state='claimed'")
     assert sorted(told) == list(range(len(claimed))) and len(claimed) > 20
     assert len(Path(config["copy"]).read_text().splitlines()) == len(claimed)
+
+
+def test_an_open_question_does_not_hold_an_agent_that_waits_for_a_subagent(
+    tmp_path, capsys
+) -> None:
+    config = seat(tmp_path, "api")
+    mailbox.connect(config["inbox"]).close()
+    end = time.monotonic() + 1.5
+    member_agent._keep_question(config, "q-0123456789ab", "lead", "blue", end)
+    events = Path(config["subagents"])
+    events.write_text('{"event": "started", "agent": "a"}\n')
+    member_agent.at_end(config)
+    assert time.monotonic() < end and capsys.readouterr().out == ""
+    with events.open("a") as target:
+        target.write('{"event": "completed", "agent": "a"}\n')
+    member_agent.at_end(config)
+    assert '"blue"' in json.loads(capsys.readouterr().out)["reason"]
 
 
 def test_long_and_forged_text_stays_one_message(tmp_path, capsys) -> None:
@@ -864,7 +883,11 @@ def test_mail_of_a_hook_that_died_after_claiming_is_shown_by_the_next(tmp_path) 
     assert rows(Path(config["inbox"]))[0]["state"] == "claimed"
     texts = [
         subprocess.run(
-            member._command("tool", path), input=b"{}", capture_output=True, timeout=30, check=True
+            member._command("tool", path),
+            input=b'{"sessionId": "main"}',
+            capture_output=True,
+            timeout=30,
+            check=True,
         ).stdout.decode()
         for _ in range(2)
     ]
@@ -891,7 +914,7 @@ def test_the_packaged_program_starts_the_hook_before_anything_else(tmp_path) -> 
             "tool",
             str(path),
         ],
-        input=b"{}",
+        input=b'{"sessionId": "main"}',
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         capture_output=True,
         timeout=30,

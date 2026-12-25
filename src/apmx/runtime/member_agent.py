@@ -172,6 +172,22 @@ def _questions(config: dict) -> list[tuple[float, str, dict]]:
     )
 
 
+def _subagents_work(config: dict) -> bool:
+    """The agent also ends its turn to wait for its subagents. Then it must not wait for mail."""
+    working = set()
+    try:
+        with open(config["subagents"], encoding="ascii") as source:
+            for line in source:
+                entry = json.loads(line)
+                if entry["event"] == "started":
+                    working.add(entry["agent"])
+                elif entry["event"] in ("completed", "failed", "cancelled"):
+                    working.discard(entry["agent"])
+    except (FileNotFoundError, ValueError):
+        pass  # no subagents so far, or a line that is just being written
+    return bool(working)
+
+
 def _late(config: dict) -> str:
     """Tell the agent which of its questions nobody answered in time."""
     lines = []
@@ -223,7 +239,7 @@ def at_end(config: dict) -> None:
         questions = _questions(config)
         now = time.monotonic()
         wait = bool(questions) or (locked and now < began + LOCKED_SECONDS)
-        if over or not wait or os.getppid() != parent:
+        if over or not wait or os.getppid() != parent or _subagents_work(config):
             return
         time.sleep(max(0.05, min(1, questions[0][0] - now)) if questions else 1)
 

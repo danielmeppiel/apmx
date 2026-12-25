@@ -44,7 +44,7 @@ def main(arguments: list[str]) -> int:
             if _nothing_new(config):
                 return 0
         event = json.loads(raw)
-        if event.get("agentId"):
+        if event.get("sessionId") != config["session"] or event.get("agentId"):
             return 0  # a subagent: mail is for the main agent only
         config["again"] = event.get("stop_hook_active") is True
     from apmx.runtime.member_agent import run

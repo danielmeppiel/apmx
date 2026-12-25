@@ -29,6 +29,8 @@ class StandIn:
         self.number = len(list(RECORDS.glob("seen-*.json"))) + 1
         plan = json.loads((RECORDS / "plan.json").read_text("utf-8"))
         self.steps = plan["starts"][self.number - 1]
+        seat = "--session-id" in arguments
+        self.session = arguments[arguments.index("--session-id") + 1] if seat else "s"
         self.plugin = Path(arguments[arguments.index("--plugin-dir") + 1])
         hooks = self.plugin / "hooks.json"
         use = plan.get("hooks", True) and hooks.exists()
@@ -56,7 +58,7 @@ class StandIn:
         part.replace(RECORDS / f"seen-{self.number}.json")
 
     def hook(self, name: str, **event) -> dict:
-        event = {"sessionId": "s", "timestamp": 1, "cwd": os.getcwd(), **event}
+        event = {"sessionId": self.session, "timestamp": 1, "cwd": os.getcwd(), **event}
         answer = {}
         for hook in self.hooks.get(name, []):
             done = subprocess.run(
@@ -82,7 +84,7 @@ class StandIn:
     def after(self, name: str, agent: str | None = None) -> None:
         event = {"toolName": name, "toolArgs": {}, "toolResult": {"resultType": "success"}}
         if agent:
-            event["agentId"] = agent
+            event["sessionId"] = agent  # Some versions of Copilot send no agentId here.
         text = self.hook("postToolUse", **event).get("additionalContext")
         if text:
             assert len(text.encode()) <= 10 * 1024, "Copilot would cut this"

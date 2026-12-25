@@ -72,7 +72,8 @@ sqlite3 ~/team/lead.db "UPDATE messages SET state='claimed' WHERE state='new'"
 - **Questions.** A `ruling_req` says what the agent will do if nobody answers, and
   by when. It keeps working. If it finishes first, it waits for the answer or the
   deadline, but leaves time for the checks: at most half of what is left of the
-  attempt. A later attempt sees old questions but doesn't wait for them. **To
+  attempt. While a subagent still works, nothing waits for an answer. A later
+  attempt sees old questions but doesn't wait for them. **To
   answer, use the question's `ref`.** Copilot allows eight extra turns in a row at the end. Mail after that
   stays `new`.
 - **From APMX.** `apmx:ana` reports to the manager: each start (run folder, working

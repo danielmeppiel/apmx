@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
@@ -33,6 +34,7 @@ from .models import (
     ProcessObservation,
     RunResult,
 )
+from .subagents import DIRECTORY, EVENTS
 
 FOLDER = member_agent.FOLDER
 LAST_RUN = "last-run.json"
@@ -424,6 +426,8 @@ class Seat:
             "workspace": str(snapshot.producer),
             "state": str(self.state),
             "copy": str(self.state / "mail.jsonl"),
+            "session": str(uuid.uuid4()),
+            "subagents": str(directory / DIRECTORY / EVENTS),
         }
         try:
             for folder in (self.state, self.files):
