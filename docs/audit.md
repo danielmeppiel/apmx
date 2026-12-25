@@ -95,7 +95,10 @@ head commits, diffs `merge-base..head`, and:
    repository path with the same SHA-256;
 4. fetches the receipt bundle the same signer attested over the same files
    and keeps exactly the statements the VSA's `inputAttestations` name by
-   digest, then runs every structural and policy row on them;
+   digest, then runs every structural and policy row on them. If the same
+   content was signed more than once, for example on two bases, apmx tries each
+   summary with its own receipt and takes the first that fits this PR (steps 5
+   and 6). If none fits, it reports why the newest doesn't;
 5. **freshness:** every file the PR touches must have, at the PR base, the
    before-image the factory started from (or be absent, for a file it
    created). A recorded base `gitCommit` must be in the PR base's history.

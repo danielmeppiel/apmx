@@ -48,6 +48,9 @@
 
 ### Fixed
 
+- **The gate could refuse a valid delivery** when the same files had been signed
+  twice on different bases: it looked at one signed summary only. It now tries
+  each one, always with its own receipt.
 - **A repository could switch off its organization's factory rules.** With
   `extends: org`, a top-level `enforcement: off` in the repository's
   `apm-policy.yml` disabled the organization's `factories` rules unless the

@@ -312,11 +312,23 @@ def verify(
     default_repository: str | None,
     run: Runner | None = None,
 ) -> Identity:
-    """Find a PASSED verification summary about ``artifact`` from an allowed signer.
+    """The first PASSED verification summary about ``artifact`` from an allowed signer."""
+    return verify_all(artifact, accept, signers, default_repository=default_repository, run=run)[0]
 
-    ``accept`` re-checks the summary's binding (the files it covers, the
+
+def verify_all(
+    artifact: Path,
+    accept: Accept,
+    signers,
+    *,
+    default_repository: str | None,
+    run: Runner | None = None,
+) -> list[Identity]:
+    """Every PASSED verification summary about ``artifact`` from the allowed signers.
+
+    ``accept`` re-checks a summary's binding (the files it covers, the
     statements it names); it returns why a summary does not match, or None.
-    The first independently re-checked summary wins.
+    Without a match, the one entry says why nothing is ``signed``.
     """
     run = run or _gh
     digest = verifier.sha256(artifact.read_bytes())
@@ -326,6 +338,7 @@ def verify(
     wrong: list[tuple[str, dict[str, object], str]] = []
     unresolved: list[str] = []
     tags: dict[tuple[str, str], str | None | _Unresolved] = {}
+    signed: list[Identity] = []
     for signer in signers:
         repo = signer.repo or default_repository
         if repo is None:
@@ -334,11 +347,13 @@ def verify(
         try:
             status, results = _attestations(artifact, repo, signer.workflow, PREDICATE_TYPE, run)
         except FileNotFoundError:
-            return Identity(
-                "unavailable",
-                "signature not checked: the GitHub CLI (gh) is not installed",
-                facts=facts,
-            )
+            return [
+                Identity(
+                    "unavailable",
+                    "signature not checked: the GitHub CLI (gh) is not installed",
+                    facts=facts,
+                )
+            ]
         except (OSError, subprocess.SubprocessError) as exc:
             unavailable.append(f"{signer.workflow}: gh failed ({type(exc).__name__})")
             continue
@@ -396,7 +411,6 @@ def verify(
                     )
                     wrong.append((detail, found, ref))
                     continue
-            facts.update(found)
             notes = [f"run {_ascii(certificate.get('runInvocationURI') or 'unknown')}"]
             if signer.workflow_sha is None and signer.ref is not None:
                 notes.append(
@@ -405,16 +419,28 @@ def verify(
             elif signer.workflow_sha is None:
                 notes.append("[!] signer not pinned (any ref); pin workflow_sha")
             detail = f"signed by {_ascii(signer.workflow)}@{_ascii(ref, 80)}"
-            return Identity(
-                "signed",
-                f"{detail} at {at}" if at else detail,
-                signer=signer.workflow,
-                notes=notes,
-                facts=facts,
-                summary=statement_of(result),
-                repository=repo,
-                signer_digest=raw,
+            signed.append(
+                Identity(
+                    "signed",
+                    f"{detail} at {at}" if at else detail,
+                    signer=signer.workflow,
+                    notes=notes,
+                    facts={**facts, **found},
+                    summary=statement_of(result),
+                    repository=repo,
+                    signer_digest=raw,
+                )
             )
+    return signed or [_unsigned(facts, unresolved, unavailable, mismatches, wrong)]
+
+
+def _unsigned(
+    facts: dict[str, object],
+    unresolved: list[str],
+    unavailable: list[str],
+    mismatches: list[str],
+    wrong: list[tuple[str, dict[str, object], str]],
+) -> Identity:
     if unresolved:
         return Identity(
             "unresolved",

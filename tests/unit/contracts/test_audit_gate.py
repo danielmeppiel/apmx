@@ -587,6 +587,41 @@ def test_gate_refuses_a_stale_base(pull, receipt) -> None:
     assert audit.rows["Outputs"].detail.startswith("built on a stale base: docs/guide.md")
 
 
+def _signed_twice(receipt: Path, older: str, newer: str) -> Store:
+    """The same content signed on two bases, by the same workflow at the same commit."""
+    documents = []
+    for commit, time in ((older, "2026-10-21T18:00:00Z"), (newer, "2026-10-21T19:00:00Z")):
+        _with_base_commit(receipt, commit)
+        summary = _summary(receipt)
+        summary["predicate"]["timeVerified"] = time
+        documents += [_carrier(receipt), summary]
+    return Store(documents[::-1])
+
+
+def test_gate_finds_the_older_summary_whose_base_fits(pull, receipt) -> None:
+    change = pull()
+    audit = _gate(change, _signed_twice(receipt, change.merge_base, "e" * 40))
+    assert audit.result == "valid", command.to_text(audit)
+    assert audit.facts["change"]["builtOn"] == change.merge_base
+
+
+def test_gate_reports_the_newest_summary_when_none_fits(pull, receipt) -> None:
+    audit = _gate(pull(), _signed_twice(receipt, "d" * 40, "e" * 40))
+    assert (audit.result, audit.exit_code) == ("incomplete", 2), command.to_text(audit)
+    assert "recorded base commit eeeeeeeeeeee is not in this checkout" in (
+        audit.rows["Outputs"].detail
+    )
+
+
+def test_gate_never_combines_a_summary_with_another_receipt(pull, receipt) -> None:
+    """The fitting summary's own receipt is damaged; the other receipt can't stand in."""
+    change = pull()
+    store = _signed_twice(receipt, change.merge_base, "e" * 40)
+    store.documents[-1]["predicate"]["lines"].pop()
+    audit = _gate(change, store)
+    assert audit.result != "valid", command.to_text(audit)
+
+
 def test_gate_without_signers_is_incomplete(pull, receipt) -> None:
     resolution = policy.Resolution("none", "none found")
     audit = command.run_gate(pull(), policy=resolution, run=_store(receipt))
