@@ -74,6 +74,40 @@ agent's conversation:
 A passing check is evidence only of what that check tests. Code that passes
 weak checks still passes.
 
+## What checks don't tell you
+
+All eight checks passed when an agent moved a
+[made-up billing program](https://github.com/danielmeppiel/contoso-payments/pull/17)
+from floating point to whole pence. A later look still found a change that
+nobody had listed. Take three items at 333.33333333, with a discount from
+1,000:
+
+| | Invoice, before tax |
+| --- | --- |
+| Before: up to a millionth of a pound could be missing, so the discount applied | 975.00 |
+| After: 999.99999999 is less than 1,000 | 1,000.00 |
+
+The contract said that quantities and prices "count exactly as they are
+written". It also said that, apart from rounding, customers "get exactly what
+they get today, byte for byte". For this invoice, both can't be true. No check
+tried such an input. The agent followed the first sentence and didn't say so,
+and nobody noticed.
+
+A decision made on the way had a similar gap: tiny rests of stock, up to half a
+gram, now count. Only the agent's own test covers it. None of the contract's own
+checks tries such a quantity, so if that test went too, nothing would fail.
+
+Three rules for your next contract:
+
+- **List what changes.** Whatever changes for the people who use the program
+  belongs in the pull request, with before and after, whether the contract
+  demands it, allows it or doesn't mention it.
+- **Turn each decision into a check.** Make it one of the contract's own checks,
+  not only the agent's test. Try it: undo the decision and see whether it fails.
+- **Look for sentences that collide at a limit.** If two can't both be true
+  there, decide which one wins, write that down, and give the checks an input
+  that sits exactly there.
+
 ## Budget: what the job may spend
 
 A budget is what the job may spend; today attempts and time are enforced,
