@@ -215,7 +215,11 @@ def main(argv: list[str] | None = None) -> int:
         if apmx is None:
             raise ValueError("apmx is not on PATH; run the setup action first")
         prefix = prefix_of(args.prefix)
-        report = _audit(bundle, apmx, [*args.change, prefix] if args.change else None)
+        change = None
+        if args.change:
+            repository, *commits = args.change
+            change = [str(Path(repository).resolve()), *commits, prefix]
+        report = _audit(bundle, apmx, change)
         document = summary(
             bundle,
             prefix=prefix,
