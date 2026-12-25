@@ -84,7 +84,8 @@ head commits, diffs `merge-base..head`, and:
   newest base branch into yours and push. A checkout too shallow to tell is exit 2
   too: use `fetch-depth: 0`;
 - refuses a file that both sides changed since their common ancestor, because a
-  merge would mix the two versions: exit 1. The way out is the same.
+  merge would mix the two versions: exit 1. The way out is the same, then start the
+  check again: after the merge the old signature may no longer fit.
 
 Then it:
 
