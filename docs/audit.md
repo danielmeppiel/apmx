@@ -869,14 +869,14 @@ repository. Setting APMX up took less than 10 seconds.
 
 | Changed files, of all files | The gate, if it accepts | The gate, if it names files | The check again, without an agent | The signature |
 | --- | --- | --- | --- | --- |
-| 1,000 of 9,000 | 8-9 s | 18-21 s | 22 s | 4 s |
-| 1,000 of 100,000 | 8-11 s | 9-10 s | 186 s | 5 s |
-| 20,000 of 100,000 | 12-14 s | 27-28 s | 278 s | 9 s |
+| 1,000 of 9,000 | 11-13 s | 11-13 s | 21 s | 5 s |
+| 1,000 of 100,000 | 13-17 s | 13-14 s | 259 s | 6 s |
+| 20,000 of 100,000 | 13-16 s | 14-16 s | 213 s | 10 s |
 
 The cases in the first table were tried at these sizes, with real signatures
-([run](https://github.com/danielmeppiel/contoso-payments/actions/runs/51828809289)). The check
-needed 800 MB of memory at most, the gate 150 MB. In other runs on GitHub's machines the
-same check of 20,000 files took between 215 and 440 seconds.
+([run](https://github.com/danielmeppiel/contoso-payments/actions/runs/51843995647)). The check
+needed 800 MB of memory at most, the gate 125 MB. In other runs on GitHub's machines the
+same check of 20,000 files took up to 440 seconds.
 
 **What the team does:**
 
