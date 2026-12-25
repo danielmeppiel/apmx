@@ -54,7 +54,7 @@ def test_only_the_check_sees_programs_of_its_requirements(monkeypatch, tmp_path)
     monkeypatch.setenv(ENV_PATH, str(tmp_path))
     request = check_request("true", tmp_path, 1)
     assert request.env["PATH"].startswith(str(tmp_path))
-    assert Path(request.argv[0]).is_absolute() and str(tmp_path) not in request.argv[0]
+    assert request.argv[0] == "/usr/bin/bwrap"
     assert Path(request.argv[request.argv.index("--") + 1]).is_absolute()
 
 

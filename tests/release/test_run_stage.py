@@ -215,14 +215,14 @@ def test_the_request_is_written_inside_the_run_root(tmp_path) -> None:
 def test_a_request_the_receipt_does_not_name_is_refused(tmp_path) -> None:
     root = tmp_path / "root"
     bundle = _receipt(root / ".apm/runs", "0" * 64)
-    run_stage.request(root, "request.md", "Add free shipping")
+    written = run_stage.request(root, "request.md", "Add free shipping")
     with pytest.raises(run_stage.StageError, match="no contract lists request.md"):
         run_stage.package(root, ".", tmp_path / "out", "request.md")
     statement = run_stage._statements(bundle)[0]
     statement["predicate"]["buildDefinition"]["resolvedDependencies"].append(
         {
             "name": "request.md",
-            "digest": {"sha256": hashlib.sha256(b"Add free shipping\n").hexdigest()},
+            "digest": {"sha256": hashlib.sha256(written.read_bytes()).hexdigest()},
             "annotations": {"apmx.role": "input"},
         }
     )
