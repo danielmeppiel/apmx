@@ -51,9 +51,10 @@ Options:
   --on TEXT                Agent CLI to use (copilot, opencode).  [default:
                            copilot]
   --model MODEL            Model to use through the selected agent CLI.
-  --plan                   Show steps and checks without running agents or
-                           installing dependencies. A package not installed here
-                           is fetched read-only into a temporary workspace.
+  --plan                   Show steps, checks and the factory's fingerprint
+                           without running agents or installing dependencies. A
+                           package not installed here is fetched read-only into a
+                           temporary workspace.
   --member FILE            Run the main agent as a member of a team outside
                            APMX: FILE says who it is and whom it can write to.
                            It works in the current Git worktree with a sandboxed
@@ -97,7 +98,7 @@ Error: No factory selected. Pass a local directory, .contract.md file, Git packa
 | `--from PACKAGE_REF` | | Run an APM source package against the current directory. |
 | `--on TEXT` | `copilot` | The harness: `copilot` or `opencode` (exactly 1.2.24). `codex` is refused (`Runtime codex does not support native contracts.`); any other name gives `Unknown runtime: <name>`. Both are UNPROVEN, exit 21. |
 | `--model MODEL` | the harness default | Passed to the harness. APMX never falls back to another model. |
-| `--plan` | | Show the contracts, handoffs and checks without running agents or installing dependencies. A package not installed locally is fetched read-only into a temporary workspace. Exit 0, or 2 if the package cannot be fetched. |
+| `--plan` | | Show the contracts, handoffs, checks and the [fingerprint](/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run) without running agents or installing dependencies. A package not installed locally is fetched read-only into a temporary workspace. Exit 0, or 2 if the package cannot be fetched. |
 | `--member FILE` | | Run the agent as a member of a team outside APMX, in your Git worktree with a sandboxed shell and with mail while it works. Copilot on macOS and Linux only; not with `--plan`. Since v0.9.0. See [Work as a member of a team](https://github.com/danielmeppiel/apmx/blob/main/docs/member.md). |
 | `--allow-unproven-inputs` | | Factories only: permit fully checked handoffs between contracts ("not certification"). A single contract ignores it. Required, with `--allow-host-access`, for unattended factory runs. |
 | `--allow-host-access` | | Consent: the harness, APM and your checks may use host files, network and logins. |
@@ -167,6 +168,14 @@ Runs are local and not sandboxed; APMX does not cap model charges.
 - `*` marks a file an earlier contract produces.
 - The footer prints the command to run it, the unattended form, and the
   limits.
+- After v0.9.0, the preview ends with the factory's fingerprint (its definition
+  digest) and the project's files that decide it, or says why it isn't known yet:
+
+```text title="End of apmx --from danielmeppiel/apmx-demo-factory#e8e9c5a7b1f11c668860a22d98022591d77cea97 --plan"
+Fingerprint  sha256:0bec0549b9af1e093c5204610163203ca6a58ea7602ad1021cdd381c042b039e
+Every run with apmx 0.9.0 has it, with any agent and model.
+No file of this project is in it: it holds for every project without APM packages.
+```
 
 ## Where results go
 

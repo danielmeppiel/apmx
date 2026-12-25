@@ -79,3 +79,11 @@ jobs:
           print("[+] package receipt of record VALID; definition pins", package["repository"], package["commit"][:12])
           PY
           test -z "$(find delivery -path '*/.apm/*' -print -quit)"
+      - name: The preview, without an agent, prints the fingerprint that the finished work has
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEFINITION: ${{ needs.package.outputs.definition-sha256 }}
+        run: |
+          mkdir "$RUNNER_TEMP/review" && cd "$RUNNER_TEMP/review" && touch notes.md request.md
+          apmx --from "danielmeppiel/apmx/tests/fixtures/run-workflow-package#$SHA" --on replay --plan | tee preview.txt
+          grep -qx "Fingerprint  sha256:$DEFINITION" preview.txt

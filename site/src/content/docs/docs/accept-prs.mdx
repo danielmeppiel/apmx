@@ -51,8 +51,8 @@ only `factories`.
 ```yaml title="apm-policy.yml"
 factories:
   allow:
-    # Replace with your factory's definition digest: the Factory row of
-    # `apmx audit`, or facts.definitionSha256 in its JSON output.
+    # Replace with your factory's definition digest: the last lines of
+    # `apmx FACTORY --plan`, the Factory row of `apmx audit`, or facts.definitionSha256 in its JSON output.
     # This all-zero placeholder allows nothing.
     - "acme/checkout-factory@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   require_signed: true

@@ -31,7 +31,7 @@ def invoke_contract(
     member: "Member | None" = None,
 ) -> ChainResult | RunResult | None:
     """Plan or execute a local factory or one explicit leaf through shared admission."""
-    from ..contracts import frontend, workspace
+    from ..contracts import fingerprint, frontend, workspace
     from ..contracts.models import ContractError, ContractLimits, Outcome
     from ..install.contract_source import prepare_imports
 
@@ -139,10 +139,15 @@ def invoke_contract(
                     apm_backend=backend,
                     allow_unproven_inputs=allow_unproven_inputs,
                 )
+                planned = fingerprint.planned(
+                    tuple((node.plan, node.inventory) for node in closure.nodes)
+                )
                 logger.stop_activity()
                 if planning:
                     logger.render_chain_plan(closure)
+                    logger.render_fingerprint(planned)
                     return None
+                completion.fingerprint = planned.sha256
                 chain_result = run_chain(
                     closure,
                     logger=logger,
@@ -164,10 +169,13 @@ def invoke_contract(
             if member:
                 member.admit((plan.contract,))
             inventory = workspace.inspect_workspace(plan)
+            planned = fingerprint.planned(((plan, inventory),))
             logger.stop_activity()
             if planning:
                 logger.render_plan(plan, inventory)
+                logger.render_fingerprint(planned)
                 return
+            completion.fingerprint = planned.sha256
             logger.on_preparation(ImportsSelectedEvent(plan.imported_skills))
             from ..contracts.engine import run_contract
 

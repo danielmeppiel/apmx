@@ -118,6 +118,13 @@ jobs:
           assert stage["requestedModel"] is None and stage["observedModels"] == [], stage
           assert "reportedBy" not in stage and stage["checkedBy"] == "apmx check (change)", stage
           PY
+      - name: The preview, without an agent, prints the fingerprint that the finished work has
+        env:
+          DEFINITION: ${{ needs.branch.outputs.definition-sha256 }}
+        run: |
+          cp -R "apmx/$FACTORY" "$RUNNER_TEMP/review" && cd "$RUNNER_TEMP"
+          apmx ./review --on replay --plan | tee preview.txt
+          grep -qx "Fingerprint  sha256:$DEFINITION" preview.txt
       - name: The signing step refuses a file list that Git doesn't confirm
         run: |
           prefix="$FACTORY/"

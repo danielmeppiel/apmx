@@ -31,7 +31,7 @@ def test_both_cli_completion_paths_keep_delivery_separate(
 
     monkeypatch.setattr("apmx.cli.prepare_contract_source", source)
 
-    def export(result):
+    def export(result, planned):
         path = result.run_directory / "record.json"
         captured.append((path, hashlib.sha256(path.read_bytes()).hexdigest()))
         assert load_completed_result(path) == result

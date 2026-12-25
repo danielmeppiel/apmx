@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`--plan` prints the factory's fingerprint,** so a person can approve a factory
+  before its first run. It is the definition digest that the receipt will have. The
+  preview also names the project's files that decide it. If a later run could have
+  another one, for example because a package is named by a tag, it says so instead. A
+  run whose finished work has another fingerprint than at its start gets no receipt.
+  See [Approve a factory before its first
+  run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
+
 ## 0.9.0
 
 **0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent

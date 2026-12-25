@@ -12,7 +12,9 @@ in the [policy reference](/apmx/docs/reference/policy/).
 
 A factory is approved by its **definition digest**: one SHA-256 over its
 contracts, checks, checker files, skill pins, budgets, limits and
-dependencies. Get the full value from any of:
+dependencies. APMX also calls it the **fingerprint**. Before a run, `--plan` prints it:
+see [Approve a factory before its first run](#approve-a-factory-before-its-first-run).
+After a run, get the full value from any of:
 
 - `apmx audit --explain factory` (the `definition` line);
 - `apmx audit --format json`, key `facts.definitionSha256`;
@@ -57,6 +59,65 @@ nothing, and the row says so:
 Without an `allow` key, any definition passes the Factory row. `allow: []`
 allows none.
 
+## Approve a factory before its first run
+
+*After v0.9.0.* Read the factory first: its contracts, its checks and its `apm.yml`.
+Then let `--plan` print the fingerprint. No agent and no check runs. The Copilot CLI
+must be installed, but it isn't started.
+
+1. Make an empty folder outside every Git clone: APMX refuses to work in a clone
+   that has a remote. Create the files that the contracts list in `needs`. They can
+   be empty, because only their names count.
+2. Name the package with its **full commit**:
+
+   ```sh
+   mkdir review && cd review && touch request.md
+   apmx --from danielmeppiel/apmx-demo-factory#e8e9c5a7b1f11c668860a22d98022591d77cea97 --plan
+   ```
+
+   APM fetches the package and what it depends on into a temporary folder, and
+   deletes it afterwards.
+3. Read the lines below `Fingerprint`. They say whether the number holds everywhere
+   or only for this project.
+4. Add the number to `factories.allow`, as above.
+
+If the factory is a folder in your repository, take it out of Git, so that no
+leftover file gets in. `run.yml` runs the same files:
+
+```sh
+mkdir review && git archive COMMIT path/to/factory | tar -x -C review
+apmx review/path/to/factory --plan
+```
+
+### One number for many projects?
+
+| Factory | What the project adds | Holds for |
+| --- | --- | --- |
+| A package, in a project without APM packages of its own | nothing | every such project |
+| A package, in a project whose `apm.yml` names APM packages | all packages in the project's lock | this project, until its packages change |
+| A folder | its contracts, **every** file under `checks/`, and its APM lock if a contract has `imports` | exactly these files |
+
+A project's own `checks/` can't mix with a package's: APMX refuses to run then. The
+content of the files in `needs` and all other files of the project don't count. For a
+project with APM packages, run the preview in a copy of that project.
+
+The same factory has another number as a folder than as a package, because the
+package's commit is part of it. A newer APMX can count differently. The preview names
+its version: use the one that your `run.yml` has.
+
+### No number?
+
+The preview prints none if a later run could have another one:
+
+- The package or something it depends on is named by a tag, a branch or nothing.
+  Name the full commit, or lock it in the project.
+- A package comes from a local folder, which has no commit.
+- The folder has an APM lock, but no contract imports anything. A run would write no
+  receipt.
+
+A run compares, too: if the finished work has another fingerprint than the run had at
+its start, it gets no receipt (exit 23).
+
 ## Roll out without blocking
 
 Start with `factories.enforcement: warn`. Factory, Revocation and Identity
@@ -85,7 +146,8 @@ default).
 
 Any change to contracts, checks, checker files, skill pins, budgets, limits
 or dependencies gives a new definition digest. Harness, model and the package
-name do not.
+name do not. So does another set of APM packages in the project
+([why](#one-number-for-many-projects)).
 
 1. Review the new factory version.
 2. Add its digest to `factories.allow`, next to the old one.
