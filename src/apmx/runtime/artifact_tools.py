@@ -105,7 +105,7 @@ def configure(plan: LeafPlan, snapshot: BaselineSnapshot, run_directory: Path) -
 
 
 def load_context(config: Path) -> ExportContext:
-    data, _ = records._record_bytes(config, ContractLimits())
+    data, _ = records._record_bytes(config)
     try:
         if data["schema"] != "apmx-artifact-tools/0.1":
             raise ValueError("Unknown tool configuration.")
@@ -140,7 +140,6 @@ def capture_exports(
     directory: Path,
     artifact: Artifact | ArtifactSet | None,
     snapshot: BaselineSnapshot,
-    limits: ContractLimits,
     *,
     subagent_failures: int = 0,
 ) -> tuple[FileEntry, ...]:
@@ -151,7 +150,7 @@ def capture_exports(
     main agent's or unexplained, and ends the attempt.
     """
     root = directory / "native-tools"
-    state, _ = records._record_bytes(root / "state.json", limits)
+    state, _ = records._record_bytes(root / "state.json")
     if (
         set(state) != {"active", "failed", "error", "errors", "exports", "operations"}
         or state["active"] is not None
@@ -185,7 +184,7 @@ def capture_exports(
                 "Invalid export observation inventory.", code="export_evidence_changed"
             )
         raw, entry = workspace._read(root, expected)
-        receipt, digest = records._record_bytes(root / expected, limits)
+        receipt, digest = records._record_bytes(root / expected)
         output = receipt.get("output")
         if (
             entry.sha256 != item["sha256"]

@@ -140,10 +140,7 @@ def _empty_inventory() -> bytes:
 
 def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dict]]:
     """Bind official inventory to frozen locks and exact selected capability identities."""
-    documents = [
-        records._record_bytes(run.run_directory / "record.json", ContractLimits())[0]
-        for run in runs
-    ]
+    documents = [records._record_bytes(run.run_directory / "record.json")[0] for run in runs]
     if all(row.get("lock_sha256") is None for row in documents):
         if any(row.get("imports") for row in documents):
             raise ContractError(
@@ -170,8 +167,8 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             "The invocation has inconsistent inventory snapshots.", code="inventory_changed"
         )
     source = runs[0].run_directory / "source"
-    manifest, _ = _read(source, "apm.yml", ContractLimits().file_bytes)
-    lock_raw, _ = _read(source, "apm.lock.yaml", ContractLimits().file_bytes)
+    manifest, _ = _read(source, "apm.yml")
+    lock_raw, _ = _read(source, "apm.lock.yaml")
     if _hash(manifest) != first["manifest_sha256"] or _hash(lock_raw) != first["lock_sha256"]:
         raise ContractError("Retained inventory bytes changed.", code="inventory_changed")
     lock = LockFile.from_yaml(lock_raw.decode("utf-8"))
@@ -228,7 +225,7 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
 def _definition(runs: tuple[RunResult, ...], dependencies: list[dict]) -> dict:
     stages = []
     for run in runs:
-        data, _ = records._record_bytes(run.run_directory / "record.json", ContractLimits())
+        data, _ = records._record_bytes(run.run_directory / "record.json")
         contract = parse_contract(run.run_directory / "source/contract.contract.md")
         resources = [
             {key: row[key] for key in ("relative_path", "sha256", "size")}
@@ -357,12 +354,12 @@ def git_tree(files: dict[str, _Kept]) -> str:
 def _base_files(result: RunResult | ChainResult, first: RunResult) -> dict[str, _Kept]:
     """The project files the invocation started from."""
     if isinstance(result, ChainResult):
-        data, _ = records._record_bytes(result.record_path, ContractLimits())
+        data, _ = records._record_bytes(result.record_path)
         capture = data.get("project_capture")
         if isinstance(capture, dict) and isinstance(capture.get("files"), list):
             root = result.record_path.parent / "project"
             return {entry["relative_path"]: _Kept(root, entry) for entry in capture["files"]}
-    data, _ = records._record_bytes(first.run_directory / "record.json", ContractLimits())
+    data, _ = records._record_bytes(first.run_directory / "record.json")
     return _baseline(first, data)
 
 
@@ -515,9 +512,7 @@ def _stages(
         same = [
             other
             for other in history
-            if records._record_bytes(other.run_directory / "record.json", ContractLimits())[0][
-                "source"
-            ]["sha256"]
+            if records._record_bytes(other.run_directory / "record.json")[0]["source"]["sha256"]
             == contract.source_digest
         ]
         observed: list[str] = []
@@ -869,9 +864,7 @@ def export_package(record_path: Path, destination: Path) -> Path:
     boundary.capture(result)
     try:
         documents = {
-            run.run_id: records._record_bytes(run.run_directory / "record.json", ContractLimits())[
-                0
-            ]
+            run.run_id: records._record_bytes(run.run_directory / "record.json")[0]
             for run in history
         }
         bom_raw, dependencies, capability_bindings = _inventory(selected)

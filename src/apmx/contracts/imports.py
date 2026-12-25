@@ -96,7 +96,7 @@ def read_project_manifest(
     return package, data, hashlib.sha256(raw).hexdigest()
 
 
-def read_lock(root: Path, limits: ContractLimits) -> tuple[LockFile | None, str | None]:
+def read_lock(root: Path) -> tuple[LockFile | None, str | None]:
     path = resolve_lockfile_path_for_read(root, read_only=True)
     if not path.exists() and not path.is_symlink():
         return None, None
@@ -210,7 +210,7 @@ def resolve_installed_skills(
     from .native_integrity import verify_inventory_package
 
     limits = limits or ContractLimits()
-    lock, lock_digest = read_lock(project_root, limits)
+    lock, lock_digest = read_lock(project_root)
     if not contract.imports:
         return (), lock_digest
     if lock is None:
@@ -314,7 +314,7 @@ def resolve_installed_skills(
                 raise ContractError(
                     "Git import needs a locked commit and package hash.", code="import_drift"
                 )
-            managed_metadata = verify_inventory_package(project_root, locked, lock, limits)
+            managed_metadata = verify_inventory_package(project_root, locked, lock)
         for path, kind, context_name in contexts:
             if path in seen_paths:
                 continue

@@ -139,7 +139,7 @@ def test_record_cannot_redefine_captured_provenance(
     original = records._record_bytes
 
     def altered(path: Path, limits: ContractLimits) -> tuple[dict, str]:
-        data, digest = original(path, limits)
+        data, digest = original(path)
         source = data["source"]
         identities = source["retained_identities"]
         entry = next(item for item in identities if item["relative_path"] == "original-apm.yml")

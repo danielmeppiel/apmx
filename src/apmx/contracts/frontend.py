@@ -357,7 +357,7 @@ def plan_contract(
         source_root, limits, allow_missing=source is None or source.package_ref is None
     )
     consumer, _, consumer_manifest_digest = read_project_manifest(root, limits, allow_missing=True)
-    consumer_lock, consumer_lock_digest = read_lock(root, limits)
+    consumer_lock, consumer_lock_digest = read_lock(root)
     if imports_root is None:
         has_consumer = bool(
             (consumer.dependencies or {}).get("apm")
@@ -371,7 +371,7 @@ def plan_contract(
     if source:
         from ..install.contract_source_validation import validate_source
 
-        validate_source(source, contract, limits=limits)
+        validate_source(source, contract)
     try:
         descriptor = get_runtime_descriptor(harness)
     except ValueError as exc:

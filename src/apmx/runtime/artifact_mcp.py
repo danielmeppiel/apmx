@@ -42,7 +42,7 @@ def _schema(name: str) -> dict:
 class ArtifactServer:
     def __init__(self, context: ExportContext) -> None:
         self.context = context
-        self.state, _ = records._record_bytes(context.directory / "state.json", context.limits)
+        self.state, _ = records._record_bytes(context.directory / "state.json")
         self.initialized = False
 
     def save(self) -> None:
@@ -61,9 +61,7 @@ class ArtifactServer:
                 import fcntl
 
                 fcntl.flock(lock, fcntl.LOCK_EX)
-            self.state, _ = records._record_bytes(
-                self.context.directory / "state.json", self.context.limits
-            )
+            self.state, _ = records._record_bytes(self.context.directory / "state.json")
             yield
 
     def fail(self, code: str, *, fatal: bool = True) -> None:
@@ -105,9 +103,7 @@ class ArtifactServer:
                 result = delete_file(self.context, arguments["path"])
             else:
                 for item in self.state["exports"]:
-                    previous, _ = records._record_bytes(
-                        self.context.directory / item["name"], self.context.limits
-                    )
+                    previous, _ = records._record_bytes(self.context.directory / item["name"])
                     if previous["output"] == arguments["output"]:
                         raise ContractError(
                             "An artifact may be exported once per attempt.", code="export_repeated"
@@ -115,9 +111,7 @@ class ArtifactServer:
                 result = export_changes(self.context, arguments["output"])
                 filename = f"export-{len(self.state['exports']) + 1}.json"
                 save_json(self.context.directory / filename, result)
-                _, entry = workspace._read(
-                    self.context.directory, filename, self.context.limits.file_bytes
-                )
+                _, entry = workspace._read(self.context.directory, filename)
                 self.state["exports"].append({"name": filename, "sha256": entry.sha256})
             self.state["active"] = None
             self.save()

@@ -4,7 +4,7 @@ import os
 import stat
 from pathlib import Path
 
-from apmx.contracts.models import ContractError, ContractLimits, ContractSource, LeafContract
+from apmx.contracts.models import ContractError, ContractSource, LeafContract
 from apmx.models.dependency.reference import DependencyReference
 from apmx.utils.content_hash import compute_package_hash, verify_package_hash
 from apmx.utils.path_security import (
@@ -86,9 +86,7 @@ def validate_reference(dependency: DependencyReference) -> None:
         )
 
 
-def validate_source(
-    source: ContractSource, contract: LeafContract, *, limits: ContractLimits
-) -> None:
+def validate_source(source: ContractSource, contract: LeafContract) -> None:
     """A prepared source is not trusted: recheck package bytes and supported shape."""
     ensure_path_within(contract.path, source.root)
     ensure_path_within(contract.path, resource_root(source))

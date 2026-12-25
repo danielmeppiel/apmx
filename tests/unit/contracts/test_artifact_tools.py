@@ -348,7 +348,7 @@ def test_stdio_protocol_calls_real_tools_and_captures_receipts(prepared):
     assert all(not item["result"].get("isError") for item in replies[-2:])
     invoke(server, "write_file", {"path": "implementation.md", "content": "Report.\n"})
     artifact = workspace.capture_output(snapshot, plan.contract.produces, store.directory)
-    captured = artifact_tools.capture_exports(store.directory, artifact, snapshot, plan.limits)
+    captured = artifact_tools.capture_exports(store.directory, artifact, snapshot)
     assert len(captured) == 1
     receipt = json.loads((store.directory / captured[0].relative_path).read_bytes())
     assert receipt["patch_sha256"] == artifact.files[0].sha256
@@ -367,7 +367,7 @@ def test_protocol_errors_fail_closed(prepared, frame):
 
 @pytest.mark.parametrize("fault", ["arguments", "unknown-tool", "cancelled", "publish"])
 def test_tool_errors_or_inflight_cancellation_prevent_later_admission(prepared, monkeypatch, fault):
-    plan, snapshot, store, context = prepared
+    _plan, snapshot, store, context = prepared
     server = ArtifactServer(context)
     if fault == "cancelled":
         monkeypatch.setattr(
@@ -389,7 +389,7 @@ def test_tool_errors_or_inflight_cancellation_prevent_later_admission(prepared, 
         )
         assert response["isError"] is True
     with pytest.raises(ContractError, match="did not finish"):
-        artifact_tools.capture_exports(store.directory, None, snapshot, plan.limits)
+        artifact_tools.capture_exports(store.directory, None, snapshot)
 
 
 def test_frozen_dispatch_uses_bundled_executable_without_a_public_flag(prepared, monkeypatch):

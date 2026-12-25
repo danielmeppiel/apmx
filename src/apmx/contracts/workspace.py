@@ -263,7 +263,7 @@ def _project_names(plan: LeafPlan) -> tuple[str, ...]:
     from .imports import read_lock
 
     excluded_roots = []
-    lock, _ = read_lock(plan.imports_root or root, plan.limits)
+    lock, _ = read_lock(plan.imports_root or root)
     if lock:
         for dependency in lock.dependencies.values():
             if dependency.source == "local":
@@ -428,7 +428,7 @@ def _capture_mapping(plan: LeafPlan) -> tuple[CapturedInput, ...]:
     if plan.source is not None:
         from ..install.contract_source_validation import resource_root, validate_source
 
-        validate_source(plan.source, plan.contract, limits=plan.limits)
+        validate_source(plan.source, plan.contract)
         for child in plan.project_root.iterdir():
             if child.name.casefold() == "_apmx_source" or (
                 child.name.casefold() == "checks"
@@ -489,7 +489,7 @@ def _capture_mapping(plan: LeafPlan) -> tuple[CapturedInput, ...]:
         if digest is not None and digest != entry.sha256:
             raise ContractError("Planned source identity changed. Plan again.", code="plan_changed")
     if plan.source is not None:
-        validate_source(plan.source, plan.contract, limits=plan.limits)
+        validate_source(plan.source, plan.contract)
     return tuple(captures)
 
 

@@ -412,7 +412,6 @@ def run_attempt(
                 store.directory,
                 artifact,
                 snapshot,
-                plan.limits,
                 subagent_failures=decoder.subagent_tool_failures,
             )
         if not stop_reason:

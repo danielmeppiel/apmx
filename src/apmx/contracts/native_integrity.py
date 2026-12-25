@@ -15,14 +15,13 @@ from apmx.utils.github_host import is_full_commit_sha
 from apmx.utils.path_security import has_symlink_component
 
 from .imports import _read_bytes
-from .models import ContractError, ContractLimits
+from .models import ContractError
 
 
 def verify_inventory_package(
     project_root: Path,
     selected: LockedDependency,
     inventory: LockFile,
-    limits: ContractLimits,
     *,
     error_code: str = "import_drift",
 ) -> tuple[str, ...]:

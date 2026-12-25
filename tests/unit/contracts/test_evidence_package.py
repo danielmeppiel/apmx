@@ -213,8 +213,8 @@ def test_selected_capabilities_without_a_retained_lock_refuse_a_receipt(
     _, result = _execute(tmp_path, monkeypatch)
     original = records._record_bytes
 
-    def with_imports(path, limits):
-        data, digest = original(path, limits)
+    def with_imports(path):
+        data, digest = original(path)
         return {**data, "imports": [{"name": "unlocked"}]}, digest
 
     monkeypatch.setattr(records, "_record_bytes", with_imports)
