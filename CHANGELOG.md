@@ -65,6 +65,9 @@
   requires an organization policy. `--offline` never passes a pull request, and
   `APM_POLICY_DISABLE` has no effect. In JSON, `facts.policy` and `facts.apmAudit`
   list the policies. See [docs/audit.md](docs/audit.md#policy-one-apm-policyyml-one-apmx-section).
+- **Breaking: `run.yml` has no input `harness` any more.** `opencode` never worked there:
+  OpenCode wasn't installed. The agent is always Copilot. The Copilot CLI's version is now
+  fixed, 1.0.129, instead of the newest one.
 - **`COPILOT_GITHUB_TOKEN` goes to Copilot only,** with or without `--member`: not to
   APM, Git, the checks or any other program APMX starts.
 - **Breaking: `run.yml` contains each check with bubblewrap.** A check can write

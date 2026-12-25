@@ -676,9 +676,13 @@ jobs:
 ```
 
 Every job runs apmx from the commit of `run.yml` itself, with the packages of
-its lock file. Pin `run.yml` by tag or commit and you have pinned everything;
-there is no version input. GitHub Enterprise Server doesn't name that commit,
-so `run.yml` stops there.
+its lock file. Pin `run.yml` by tag or commit and you have pinned apmx, its
+packages and the Copilot CLI's version (now 1.0.129), but not everything: npm
+still picks Copilot's small dependency `detect-libc`. There is no version input.
+For another Copilot, call a `run.yml` that names it: the version is one line in
+the produce job. Newer models may need a newer `run.yml`. The agent is always
+Copilot; run OpenCode on your own machine.
+GitHub Enterprise Server doesn't name that commit, so `run.yml` stops there.
 
 A job uses another job's artifact only if its SHA-256 is the one that job put
 out. The exception is the producer's receipt,

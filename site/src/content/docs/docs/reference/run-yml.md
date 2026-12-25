@@ -30,10 +30,7 @@ A walk-through is in [run a factory in CI](/apmx/docs/run-in-ci/).
 | --- | --- | --- | --- |
 | `factory` | string | `"."` | A factory directory in the caller repository, or an APM package pinned to a tag or commit, `owner/repo[/path]#ref`, run against `workspace` like `apmx --from`. |
 | `workspace` | string | `"."` | The caller directory a package factory runs against (its inputs and evidence root). Ignored for a local factory directory. |
-| `harness` | string | `copilot` | The agent CLI: `copilot` or `opencode`. It must be installable on ubuntu-24.04; `run.yml` installs only the Copilot CLI. |
-| `model` | string | `""` | Passed to the agent CLI; empty means its default. |
-| `apmx-version` | string | `"0.8.0"` | The APMX release to install. `source` is for APMX's own CI. |
-| `apmx-ref` | string | `v0.8.0` | The ref of `danielmeppiel/apmx` that provides the setup and attest actions. Keep it equal to the `run.yml` ref you call. |
+| `model` | string | `""` | Passed to Copilot; empty means its default. Newer models may need a newer `run.yml`, because it names the Copilot CLI's version. |
 | `attest` | boolean | `true` | Sign the receipt of record. Needs `id-token: write` and `attestations: write`. |
 | `checks-requirements` | string | `""` | A pip requirements file inside the factory or package (for example `checks/requirements.txt`), installed into a fresh virtual environment in `produce` and `check` only. Hashes are required when the file has any. |
 | `hermetic-actor` | boolean | `false` | APMX's own CI only: replace the agent CLI with a hermetic fixture (no model). |
@@ -75,7 +72,7 @@ The core is three isolated jobs: the agent works (`produce`), checks verify
 | Job | Needs | Permissions | Timeout (min) | Agent | Credentials it sees | What it does |
 | --- | --- | --- | --- | --- | --- | --- |
 | `target` | - | `contents: read` | 10 | no | a read-only App token for the target (or `target-token`, or `github.token`) | Validates `owner/name`. In platform mode, checks out the target at `target-ref` without persisting credentials and uploads its tree (no `.git`) as `apmx-target`. Outputs the repository and commit. |
-| `produce` | `target` | `contents: read` | 60 | **yes** | `agent-token` only | Checks out the caller (or unpacks the target tree), installs APMX and, only for `harness: copilot`, the Copilot CLI. Stages the factory outside Git, writes `request`, installs check requirements, runs `apmx` with `--on <harness> --allow-host-access --allow-unproven-inputs`, and uploads its receipt as `apmx-producer-receipt`. Its checks are only a fast fail; its receipt is untrusted. |
+| `produce` | `target` | `contents: read` | 60 | **yes** | `agent-token` only | Checks out the caller (or unpacks the target tree), installs APMX and the Copilot CLI, version 1.0.129. Stages the factory outside Git, writes `request`, installs check requirements, runs `apmx` with `--on copilot --allow-host-access --allow-unproven-inputs`, and uploads its receipt as `apmx-producer-receipt`. Its checks are only a fast fail; its receipt is untrusted. |
 | `check` | `target`, `produce` | `contents: read` | 30 | no | none | On a fresh runner and the same commit, stages the factory again from the caller or target, downloads `apmx-producer-receipt` and runs [`apmx check`](/apmx/docs/reference/check/). Verifies the installed check requirements match the definition. Packages `apmx-receipt` and `apmx-delivery`. |
 | `attest` | `check`; only if `attest` | `contents: read`, `id-token: write`, `attestations: write` | 15 | no | OIDC | No caller checkout. Installs APMX, downloads `apmx-receipt` and runs the [attest action](#attest-action). This is the trusted signer. |
 | `deliver` | `target`, `check`, `attest`; only with `target-repository`, after `check` succeeded and `attest` succeeded or was off | `contents: read` | 15 | no | an App token with contents and pull-requests write (or `target-token`) | Commits the delivery onto the base commit (Git with no hooks, filters or global config). Refuses `.git`, `.github/workflows/` and symlinks; never pushes the base or default branch. Force-pushes `target-branch`, opens or updates the PR per `deliver`, and uploads `apmx-delivered`. |
@@ -176,10 +173,12 @@ refuses a SLSA provenance with an unknown `buildType`.
   dependencies are not re-audited (`not audited (offline)` is VALID) and no
   `factories` rule applies. The trusted signer audits offline; your gate
   re-audits dependencies online and applies your policy.
-- **`run.yml` does not install OpenCode.** It installs only the Copilot CLI.
+- **The agent is always Copilot,** in the version that `run.yml` names (1.0.129).
+  For another version, call a `run.yml` that names it. Run OpenCode on your own
+  machine.
 - **The model token is visible to `produce`**, the agent's job.
 - **The `check` job runs your checks on agent-written bytes** with host
   access. It has no write token and no signing identity.
 
-`.github/actions/setup-from-source` exists for APMX's own CI
-(`apmx-version: source`).
+`run.yml` installs APMX with `.github/actions/setup-from-source`, from its own
+commit. Callers do not reference it.
