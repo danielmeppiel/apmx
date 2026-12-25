@@ -54,6 +54,17 @@
 
 ### Changed
 
+- **Breaking: an organization's policy always applies in `apmx audit`.** It is
+  looked up every time. The repository's `apm-policy.yml` and `--policy` can only
+  make it stricter, with or without `extends: org`, and the Policy row names all
+  policies in force. APM checks dependencies against each of them. In a pull
+  request, the organization is the one that owns the base repository. Only a "not
+  found" from GitHub means that there is no policy; any other failure is INCOMPLETE.
+  The row warns when a private policy would look the same, and the last line says
+  `organization policy not seen` if none was found. `--policy org`
+  requires an organization policy. `--offline` never passes a pull request, and
+  `APM_POLICY_DISABLE` has no effect. In JSON, `facts.policy` and `facts.apmAudit`
+  list the policies. See [docs/audit.md](docs/audit.md#policy-one-apm-policyyml-one-apmx-section).
 - **`COPILOT_GITHUB_TOKEN` goes to Copilot only,** with or without `--member`: not to
   APM, Git, the checks or any other program APMX starts.
 - **Breaking: `run.yml` contains each check with bubblewrap.** A check can write

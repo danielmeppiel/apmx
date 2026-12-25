@@ -50,7 +50,10 @@ _NOT_FOUND = ("no attestations found", "no matching attestations", "http 404")
 # (observed with gh 2.102.0). Treating it as "no matching attestation" can only
 # reject a receipt, never accept one.
 _MISMATCH = ("verifying with issuer", "verification failed", "failed to verify")
-_GITHUB = re.compile(r"(?:https://|git@|ssh://git@)github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
+GITHUB_REMOTE = re.compile(
+    r"(?:https://|git@|ssh://git@)github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
 _GIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 Runner = Callable[[list[str]], tuple[int, bytes, bytes]]
@@ -94,7 +97,7 @@ def repository(root: Path, env: dict[str, str] | None = None) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    match = _GITHUB.match(completed.stdout.decode("utf-8", errors="replace").strip())
+    match = GITHUB_REMOTE.match(completed.stdout.decode("utf-8", errors="replace").strip())
     return match.group(1) if completed.returncode == 0 and match else None
 
 

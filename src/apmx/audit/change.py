@@ -43,7 +43,7 @@ class PullRequest:
     base: str
     head: str
     number: int | None = None
-    repository: str | None = None
+    remote: str | None = None  # the base repository's clone URL
     base_ref: str | None = None
     name: str = "PR"
 
@@ -62,7 +62,8 @@ def pull_request(env: dict[str, str] | None = None) -> PullRequest | None:
         pr = event["pull_request"]
         base, head = pr["base"]["sha"], pr["head"]["sha"]
         branch = pr["base"].get("ref")
-    except (KeyError, OSError, ValueError, TypeError):
+        remote = (pr["base"].get("repo") or {}).get("clone_url")
+    except (AttributeError, KeyError, OSError, ValueError, TypeError):
         return None
     if not (
         isinstance(base, str)
@@ -73,7 +74,9 @@ def pull_request(env: dict[str, str] | None = None) -> PullRequest | None:
         return None
     number = pr.get("number") if isinstance(pr.get("number"), int) else None
     ref = f"refs/heads/{branch}" if isinstance(branch, str) and branch else None
-    return PullRequest(base, head, number, env.get("GITHUB_REPOSITORY"), ref)
+    return PullRequest(
+        base, head, number, remote if isinstance(remote, str) and remote else None, ref
+    )
 
 
 def latest_local(cwd: Path) -> tuple[Path, int] | None:

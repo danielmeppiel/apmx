@@ -3,8 +3,9 @@ title: Approve, upgrade and revoke factories
 description: "Day-two policy tasks: approve a factory by its definition digest, roll out in warn mode, re-pin the trusted signer, and revoke a skill."
 ---
 
-Your repository's `apm-policy.yml` decides which factories and which signer
-count. Each section below is one task on its `factories` section. Every key is
+Your `apm-policy.yml` decides which factories and which signer count: the
+organization's always applies, and a repository's own can only make it stricter.
+Each section below is one task on its `factories` section. Every key is
 in the [policy reference](/apmx/docs/reference/policy/).
 
 ## Find the definition digest
@@ -158,23 +159,37 @@ factories:
 Then fix the pin in the factory's `apm.yml`, run it again, and approve the
 new definition digest.
 
-## Share one policy across repositories
+## Set one policy for an organization
 
-Without a repository `apm-policy.yml`, `apmx audit` uses the organization
-policy APM discovers from the `origin` remote (in a `.github-private`,
-`.github`, `.apm` or `_apm` repository). A policy can also `extends:` another,
-up to 5 levels, and the merge only tightens:
+Put `apm-policy.yml` in your organization's `.github` repository (or
+`.github-private`, `.apm` or `_apm`; the first that has one counts). It applies
+to every repository of the organization. Repositories need no file and no
+`extends`. A repository's own `apm-policy.yml` can only make it stricter:
 
-| Key | Merged across levels |
+| Key | With several policies |
 | --- | --- |
-| `allow` | intersection of the levels that set it |
-| `signers` | intersection; a child may pin a signer its parent lists unpinned, never unpin one |
-| `require_signed` | true if any level says true |
-| `revoked` | union |
-| `enforcement` | `warn` only if every level that sets it says `warn` |
+| `allow` | only what every policy that sets it allows |
+| `signers` | only what every policy that sets it allows; a repository may pin a signer the organization lists unpinned, never unpin one |
+| `require_signed` | true if any policy says true |
+| `revoked` | all entries of all policies |
+| `enforcement` | `warn` only if every policy with a `factories` section says `warn` |
 
-`extends` is not followed with `--offline`; the Policy row then warns that the
-policy is partial.
+The Policy row names every policy in force. `--policy` adds one more; it never
+replaces another.
+
+**Is your policy private?** A workflow's own token can't see it, and GitHub then
+answers "not found", as if there were none. The policy in your public `.github`
+repository must extend the private one, so that a gate that can't read it doesn't
+pass. One line is enough:
+
+```yaml title="acme/.github/apm-policy.yml (public)"
+extends: acme/.github-private
+```
+
+Then give each gate a token with *Contents: read* on `.github-private`. If you
+own the gate's workflow, you can instead name the repository there:
+`apmx audit --policy acme/.github-private`. See
+[when the policy can't be seen](/apmx/docs/reference/policy/#when-the-organizations-policy-cant-be-seen).
 
 ## Test a policy before you commit it
 
@@ -183,6 +198,9 @@ Audit a receipt against the file you are editing:
 ```sh
 apmx audit path/to/receipt.intoto.jsonl --policy ./apm-policy.yml
 ```
+
+The organization's policy applies here too, so a rule you loosen in your file has
+no effect while the organization sets it.
 
 A mistake fails closed. A misspelled key makes the whole policy unloadable,
 and the audit is INCOMPLETE (exit 2), never a pass:

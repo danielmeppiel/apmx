@@ -20,7 +20,7 @@ jobs:
           client-id: ${{ vars.APMX_AUDIT_APP_CLIENT_ID }}
           private-key: ${{ secrets.APMX_AUDIT_APP_PRIVATE_KEY }}
           owner: acme
-          repositories: factory-platform,.github
+          repositories: factory-platform,.github-private
           permission-attestations: read
           permission-contents: read
       - uses: actions/checkout@v4
@@ -29,5 +29,5 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: danielmeppiel/apmx/.github/actions/setup@v0.8.0
-      - run: apmx audit
+      - run: apmx audit --policy acme/.github-private   # no pass unless this policy was read
         env: { GH_TOKEN: "${{ steps.token.outputs.token }}" }

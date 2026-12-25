@@ -170,8 +170,8 @@ jobs:
           EOF
           cd target
           gate() {
-            printf '{"pull_request": {"base": {"sha": "%s"}, "head": {"sha": "%s"}}}\n' \
-              "$BASE" "$1" > "$RUNNER_TEMP/event.json"
+            printf '{"pull_request": {"base": {"sha": "%s", "repo": {"clone_url": "%s"}}, "head": {"sha": "%s"}}}\n' \
+              "$BASE" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$1" > "$RUNNER_TEMP/event.json"
             GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json" \
               apmx audit --policy "$RUNNER_TEMP/apm-policy.yml" | tee "$RUNNER_TEMP/gate.txt"
           }

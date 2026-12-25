@@ -27,7 +27,7 @@ thing: the platform's runs of a reviewed `run.yml`.
 | [`factory.yml`](factory.yml) | `acme/factory-platform/.github/workflows/`: `workflow_dispatch` with `target-repository` and `request` |
 | [`factory-weekly.yml`](factory-weekly.yml) | same place: a schedule that dispatches `factory.yml` per target |
 | [`audit.yml`](audit.yml) | `acme/factory-platform/.github/workflows/apmx-audit.yml`: the required gate (runs nothing from the PR) |
-| [`apm-policy.yml`](apm-policy.yml) | the organization policy repository, `acme/.github/apm-policy.yml` |
+| [`apm-policy.yml`](apm-policy.yml) | the organization policy repository, `acme/.github-private/apm-policy.yml` |
 
 ## Setup
 
@@ -44,14 +44,20 @@ thing: the platform's runs of a reviewed `run.yml`.
    anyone who can dispatch `factory.yml` or edit it controls what is signed,
    and its run artifacts hold copies of target code. Add `COPILOT_TOKEN`.
 3. **Organization policy.** Put [`apm-policy.yml`](apm-policy.yml) in
-   `acme/.github`. Pin each approved factory definition digest and the signer:
+   `acme/.github-private`. Pin each approved factory definition digest and the signer:
    `run.yml` at `workflow_sha`, `repo: acme/factory-platform`,
-   `ref: refs/heads/main`.
+   `ref: refs/heads/main`. It always applies; a repository's own
+   `apm-policy.yml` can only make it stricter. Also put a public
+   `apm-policy.yml` with the line `extends: acme/.github-private` in
+   `acme/.github`: any other gate, whose token can't read the policy, then doesn't
+   pass either.
 4. **Audit App** (`acme-factory-audit`), read-only: *Attestations* read,
-   *Contents* read, installed only on `factory-platform` and `.github`. Share
+   *Contents* read, installed only on `factory-platform` and `.github-private`. Share
    `APMX_AUDIT_APP_CLIENT_ID` and `APMX_AUDIT_APP_PRIVATE_KEY` with all
    repositories as organization variable and secret. With a public platform
-   repository and policy, `github.token` is enough.
+   repository and policy, `github.token` is enough; then name `acme/.github` in the
+   gate instead. The gate names the policy (`--policy acme/.github-private`), so it
+   doesn't pass if it can't read it.
 5. **Organization rulesets** (Settings, Rulesets, New branch ruleset). *Require
    workflows* needs GitHub Enterprise Cloud; without it, see [the other
    way](../../docs/audit.md#a-pr-cannot-rewrite-its-own-gate).

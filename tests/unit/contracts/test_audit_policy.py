@@ -28,7 +28,10 @@ def _git(root: Path, *args: str) -> str:
 
 
 class Reader(policies.PolicyReader):
-    """APM status and policy bytes from dictionaries; records every call."""
+    """APM status and policy bytes from dictionaries; records every call.
+
+    A policy without a report is one GitHub answers 404 for.
+    """
 
     def __init__(self, reports: dict, files: dict | None = None) -> None:
         self.reports, self.files, self.calls = reports, files or {}, []
@@ -36,13 +39,13 @@ class Reader(policies.PolicyReader):
 
     def _status(self, root, source):
         self.calls.append(("status", source))
-        return self.reports[source]
+        return self.reports.get(source, {"outcome": "absent"})
 
     def _read(self, ref, root):
         self.calls.append(("read", ref))
         if ref in self.files:
-            return self.files[ref]
-        return Path(ref).read_text()
+            return self.files[ref], SHA
+        return Path(ref).read_text(), None
 
 
 def _found(source: str, outcome: str = "found") -> dict:
@@ -143,6 +146,9 @@ def test_merge_keeps_a_signer_only_if_every_level_allows_it() -> None:
     assert merged((tagged,), (unpinned,)) == (tagged,)
     both = policies.Signer(WORKFLOW, "refs/tags/v1", None, SHA)
     assert merged((tagged,), (pinned,), (both,)) == (both,)
+    # GitHub names ignore case.
+    shouted = policies.Signer(WORKFLOW.replace("acme", "ACME"), None, None, SHA)
+    assert merged((unpinned,), (shouted,)) == (shouted,)
     # A different repository is a different signer.
     assert merged((pinned,), (policies.Signer(WORKFLOW, None, "acme/app"),)) == ()
 
@@ -242,12 +248,45 @@ def test_off_never_disables_another_levels_factories_rules(silent, off, expected
 
 # ------------------------------------------------------------------ discovery
 
+ORG = "acme/.github"
+PRIVATE = "acme/.github-private"
+ORGANIZATION = f"{ORG}@{SHA[:12]} (organization)"
+APP = "https://github.com/acme/app.git"
+
+
+def _organization(text: str, *, outcome: str = "found", **reports) -> Reader:
+    """acme publishes this policy in acme/.github; APM loads every file it is asked about."""
+
+    class Published(Reader):
+        def _status(self, root, source):
+            if Path(source).is_file():
+                self.calls.append(("status", source))
+                return self.reports.get(source, _found(f"file:{source}"))
+            return super()._status(root, source)
+
+    return Published({ORG: _found(f"org:{ORG}", outcome), **reports}, {ORG: text})
+
+
+def _checkout(root: Path, policy: str | None = None, origin: str = APP) -> Path:
+    _git(root, "init", "-q")
+    _git(root, "remote", "add", "origin", origin)
+    if policy is not None:
+        (root / "apm-policy.yml").write_text(policy)
+    return root
+
+
+def _commit(root: Path) -> str:
+    (root / "README.md").write_text("base\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    return _git(root, "rev-parse", "HEAD")
+
 
 def test_no_file_and_no_remote_is_none_found_without_launching_apm(tmp_path) -> None:
     reader = Reader({})
     resolution = policies.resolve(tmp_path, reader=reader)
     assert (resolution.status, resolution.detail) == ("none", "none found")
-    assert resolution.policy is None and not resolution.applies and reader.calls == []
+    assert resolution.policy is None and resolution.gap is None and reader.calls == []
 
 
 def test_repository_file_is_loaded_through_apm(tmp_path) -> None:
@@ -259,7 +298,7 @@ def test_repository_file_is_loaded_through_apm(tmp_path) -> None:
     assert resolution.status == "found" and resolution.applies
     assert resolution.detail == "apm-policy.yml (repository)   factories enforcement block"
     assert resolution.policy.allow == ((None, DIGEST),)
-    assert resolution.apm_source == source
+    assert resolution.apm_policies == {"apm-policy.yml (repository)": source}
     assert reader.calls[0] == ("status", source)
 
 
@@ -268,39 +307,128 @@ def test_apm_0_33_empty_outcome_still_carries_apmx_rules(tmp_path) -> None:
     path = tmp_path / "apm-policy.yml"
     path.write_text("factories:\n  require_signed: true\n")
     source = str(path.resolve())
-    reader = Reader(
-        {source: {"outcome": "empty", "source": f"file:{source}", "enforcement": "warn"}}
-    )
+    reader = Reader({source: _found(f"file:{source}", "empty")})
     resolution = policies.resolve(tmp_path, reader=reader)
     assert resolution.status == "found" and resolution.policy.require_signed
-    assert resolution.apm_source is None  # no APM rules: `apm audit` runs with --no-policy
+    assert resolution.apm_policies == {}  # no APM rules: `apm audit` runs with --no-policy
 
 
-@pytest.mark.parametrize("outcome", ["empty", "disabled"])
-def test_empty_or_disabled_policy_is_none_found(tmp_path, outcome) -> None:
-    path = tmp_path / "apm-policy.yml"
-    path.write_text("name: empty\n")
-    reader = Reader({str(path.resolve()): {"outcome": outcome, "source": f"file:{path}"}})
+@pytest.mark.parametrize("extends", ["", "extends: org\n"], ids=["silent", "extends-org"])
+def test_the_organization_policy_always_applies(tmp_path, extends) -> None:
+    """A repository's file only makes it stricter, whether or not it extends it."""
+    _checkout(
+        tmp_path,
+        f"{extends}enforcement: off\nfactories:\n  enforcement: warn\n"
+        f"  allow: ['sha256:{DIGEST}', 'sha256:{OTHER}']\n",
+    )
+    reader = _organization(f"factories:\n  allow: ['sha256:{DIGEST}']\n  require_signed: true\n")
     resolution = policies.resolve(tmp_path, reader=reader)
-    assert (resolution.status, resolution.detail) == ("none", "none found")
+    assert resolution.policy.allow == ((None, DIGEST),) and resolution.policy.require_signed
+    assert resolution.policy.enforcement == "block"
+    assert resolution.detail == (
+        f"{ORGANIZATION} + apm-policy.yml (repository)   factories enforcement block"
+    )
+    # APM's own rules: each policy is audited, so the repository's cannot hide the organization's.
+    assert resolution.apm_policies == {
+        ORGANIZATION: ORG,
+        "apm-policy.yml (repository)": str((tmp_path / "apm-policy.yml").resolve()),
+    }
+    assert any("enforcement: off is ignored" in note for note in resolution.notes)
+    assert resolution.facts["policy"]["organization"] == "found"
+
+
+def test_policy_option_adds_to_the_organization_and_the_repository(tmp_path) -> None:
+    root = tmp_path / "app"
+    root.mkdir()
+    _checkout(root, f"factories:\n  allow: ['sha256:{DIGEST}']\n")
+    gate = tmp_path / "gate.yml"
+    gate.write_text(f"factories:\n  revoked: [{{purl: '{PURL}', bodySha256: {OTHER}}}]\n")
+    reader = _organization("factories:\n  require_signed: true\n")
+    policy = policies.resolve(root, override=str(gate), reader=reader).policy
+    assert policy.require_signed and policy.revoked and policy.allow == ((None, DIGEST),)
+
+
+def test_the_same_policy_counts_once(tmp_path) -> None:
+    _checkout(tmp_path, "factories:\n  require_signed: true\n")
+    reader = _organization("factories:\n  require_signed: true\n")
+    for override in ("org", "Acme/.GitHub", "github.com/acme/.github"):
+        resolution = policies.resolve(tmp_path, override=override, reader=reader)
+        assert list(resolution.apm_policies) == [ORGANIZATION, "apm-policy.yml (repository)"]
+    resolution = policies.resolve(tmp_path, override="./apm-policy.yml", reader=reader)
+    assert list(resolution.apm_policies) == [ORGANIZATION, "./apm-policy.yml (--policy)"]
+
+
+def test_no_organization_policy_warns_that_a_private_one_would_look_the_same(tmp_path) -> None:
+    _checkout(tmp_path, "factories:\n  require_signed: true\n")
+    source = str((tmp_path / "apm-policy.yml").resolve())
+    reader = Reader({source: _found(source)})
+    resolution = policies.resolve(tmp_path, reader=reader)
+    assert resolution.status == "found" and resolution.gap == "warn"
+    assert "acme/.github-private, acme/.github, acme/.apm, acme/_apm" in resolution.notes[0]
+    assert "private repository" in resolution.notes[1] and "--policy" in resolution.notes[1]
+    named = policies.resolve(tmp_path, override="org", reader=reader)
+    assert named.status == "unloadable" and "org (--policy)" in named.detail
+    # A public policy was found, but a private one, maybe stricter, may hide behind the 404.
+    public = policies.resolve(tmp_path, reader=_organization("name: acme\n"))
+    assert public.gap == "warn" and f"{PRIVATE}: not found" in public.notes[0]
+    private = Reader({PRIVATE: _found(PRIVATE), source: _found(source)}, {PRIVATE: "name: acme\n"})
+    assert policies.resolve(tmp_path, reader=private).gap is None
+    unseen = policies.resolve(tmp_path, override=PRIVATE, reader=_organization("name: acme\n"))
+    assert unseen.status == "unloadable" and f"{PRIVATE} (--policy)" in unseen.detail
+
+
+def test_a_public_policy_that_extends_a_private_one_never_passes_without_it(tmp_path) -> None:
+    """How an organization makes every gate fail that can't read its private policy."""
+    _checkout(tmp_path)
+    reader = Reader(
+        {
+            ORG: {
+                "outcome": "incomplete_chain",
+                "error": f"Policy chain incomplete: {PRIVATE} unreachable",
+            }
+        }
+    )
+    resolution = policies.resolve(tmp_path, reader=reader)
+    assert resolution.status == "unloadable"
+    assert resolution.detail.startswith(f"{ORG} (organization) could not be loaded")
 
 
 @pytest.mark.parametrize(
     "report",
     [
-        {"outcome": "malformed", "error": "Invalid policy file"},
-        {"outcome": "incomplete_chain", "error": "Policy chain incomplete"},
-        {"outcome": "cache_miss_fetch_fail", "error": "timeout"},
+        {"outcome": "cache_miss_fetch_fail", "error": "HTTP 401 fetching policy"},
+        {"outcome": "cache_miss_fetch_fail", "error": "403: Access denied"},
+        {"outcome": "cache_miss_fetch_fail", "error": "HTTP 429 fetching policy"},
+        {"outcome": "cache_miss_fetch_fail", "error": "HTTP 503 fetching policy"},
+        {"outcome": "cache_miss_fetch_fail", "error": "Connection error"},
+        {"outcome": "cached_stale", "fetch_error": "Timeout"},
+        {"outcome": "malformed", "error": "Invalid policy"},
+        {"outcome": "garbage_response", "error": "not valid YAML"},
         {"outcome": "hash_mismatch", "error": "pin"},
+        {"outcome": "disabled"},
     ],
+    ids=lambda report: report.get("error") or report["outcome"],
 )
-def test_policy_apm_cannot_load_is_unloadable(tmp_path, report) -> None:
-    path = tmp_path / "apm-policy.yml"
-    path.write_text("enforcement: block\n")
-    reader = Reader({str(path.resolve()): report})
+@pytest.mark.parametrize("where", ["organization", "repository"])
+def test_only_not_found_means_that_there_is_no_policy(tmp_path, report, where) -> None:
+    """The first repository that answers anything else stops the search; nothing passes."""
+    _checkout(tmp_path, "factories:\n  require_signed: true\n")
+    failing = PRIVATE if where == "organization" else str((tmp_path / "apm-policy.yml").resolve())
+    reader = _organization("factories:\n  require_signed: true\n", **{failing: report})
     resolution = policies.resolve(tmp_path, reader=reader)
     assert resolution.status == "unloadable" and not resolution.applies
-    assert "could not be loaded" in resolution.detail and report["error"] in resolution.detail
+    assert resolution.detail.startswith(
+        f"{PRIVATE} (organization)" if where == "organization" else "apm-policy.yml (repository)"
+    )
+    assert str(report.get("error") or report.get("fetch_error") or "disabled") in resolution.detail
+
+
+def test_no_environment_variable_switches_the_policies_off(monkeypatch) -> None:
+    from apmx.audit.dependencies import apm_env
+
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+    monkeypatch.setenv("GITHUB_APM_PAT", "kept")
+    assert "APM_POLICY_DISABLE" not in apm_env() and apm_env()["GITHUB_APM_PAT"] == "kept"
 
 
 def test_apmx_keys_apm_accepts_but_apmx_cannot_parse_are_unloadable(tmp_path) -> None:
@@ -323,153 +451,112 @@ def test_missing_bundled_apm_is_unloadable_not_none(tmp_path) -> None:
 
 
 def test_explicit_policy_that_is_absent_is_unloadable(tmp_path) -> None:
-    reader = Reader({"acme/policy": {"outcome": "absent", "source": "org:acme/policy"}})
-    resolution = policies.resolve(tmp_path, override="acme/policy", reader=reader)
+    resolution = policies.resolve(tmp_path, override="acme/policy", reader=Reader({}))
     assert resolution.status == "unloadable"
     assert "acme/policy (--policy)" in resolution.detail and "not found" in resolution.detail
-
-
-def test_org_policy_is_discovered_from_the_remote(tmp_path) -> None:
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
-    absent = Reader({None: {"outcome": "absent"}})
-    resolution = policies.resolve(tmp_path, reader=absent)
-    assert resolution.status == "none" and "APM reports absent" in resolution.notes[0]
-    found = Reader(
-        {None: _found("org:acme/.github")},
-        {"org:acme/.github": "factories:\n  require_signed: true\n"},
-    )
-    resolution = policies.resolve(tmp_path, reader=found)
-    assert resolution.status == "found"
-    assert resolution.detail == "org:acme/.github (org)   factories enforcement block"
-    assert resolution.policy.require_signed and resolution.apm_source == "org"
-    assert resolution.origin == "https://github.com/acme/app.git"
-
-
-def test_repository_policy_extends_org_merges_tighten_only(tmp_path) -> None:
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
-    path = tmp_path / "apm-policy.yml"
-    path.write_text(f"extends: org\nfactories:\n  allow: ['sha256:{DIGEST}', 'sha256:{OTHER}']\n")
-    source = str(path.resolve())
-    reader = Reader(
-        {source: _found(f"file:{source}"), None: _found("org:acme/.github")},
-        {"org:acme/.github": f"factories:\n  allow: ['sha256:{DIGEST}']\n  require_signed: true\n"},
-    )
-    resolution = policies.resolve(tmp_path, reader=reader)
-    assert resolution.status == "found"
-    assert resolution.policy.allow == ((None, DIGEST),) and resolution.policy.require_signed
-    assert resolution.facts["policy"]["chain"] == ["apm-policy.yml", "org:acme/.github"]
-
-
-def test_repository_policy_cannot_switch_off_the_org_factories_rules(tmp_path) -> None:
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
-    path = tmp_path / "apm-policy.yml"
-    path.write_text("extends: org\nenforcement: off\n")
-    source = str(path.resolve())
-    reader = Reader(
-        {source: _found(f"file:{source}"), None: _found("org:acme/.github")},
-        {"org:acme/.github": "factories:\n  require_signed: true\n"},
-    )
-    resolution = policies.resolve(tmp_path, reader=reader)
-    assert resolution.applies and resolution.policy.require_signed
-    assert resolution.detail == "apm-policy.yml (repository)   factories enforcement block"
-    assert any("enforcement: off is ignored" in note for note in resolution.notes)
 
 
 def test_cyclic_extends_is_unloadable(tmp_path) -> None:
     reader = Reader(
         {"acme/a": _found("org:acme/a")},
-        {"org:acme/a": "extends: acme/b\n", "acme/b": "extends: org:acme/a\n"},
+        {"acme/a": "extends: acme/b\n", "acme/b": "extends: Acme/A\n"},
     )
     resolution = policies.resolve(tmp_path, override="acme/a", reader=reader)
     assert resolution.status == "unloadable" and "cyclic" in resolution.detail
 
 
-def _repository(tmp_path: Path) -> str:
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "remote", "add", "origin", "https://github.com/acme/shop.git")
-    (tmp_path / "README.md").write_text("base\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    return _git(tmp_path, "rev-parse", "HEAD")
-
-
-def test_a_pull_request_never_reads_the_working_tree_policy(tmp_path) -> None:
-    """With no policy at the base, a policy the PR adds is ignored: org discovery applies."""
-    base = _repository(tmp_path)
+def test_a_pull_request_belongs_to_its_base_repository_not_to_the_checkout(tmp_path) -> None:
+    """The checkout is a fork; nothing in its working tree or its remote decides."""
+    _checkout(tmp_path, origin="https://github.com/mallory/app.git")
+    base = _commit(tmp_path)
     (tmp_path / "apm-policy.yml").write_text("factories:\n  signers: []\n")
     roots = []
 
     class Status(Reader):
         def _status(self, root, source):
             roots.append(root)
-            return {"outcome": "absent"}
+            return super()._status(root, source)
 
-    resolution = policies.resolve(tmp_path, base=base, reader=Status({}))
-    assert resolution.status == "none", resolution.detail
-    # APM ran in an empty project that shares only the origin, not in the PR checkout.
-    (root,) = roots
-    assert root != tmp_path and not (root / "apm-policy.yml").exists()
-    assert _git(root, "remote", "get-url", "origin") == "https://github.com/acme/shop.git"
-
-
-def test_a_pull_request_refuses_a_policy_override_inside_the_checkout(tmp_path) -> None:
-    base = _repository(tmp_path)
-    (tmp_path / "gate.yml").write_text("factories:\n  signers: []\n")
-    resolution = policies.resolve(tmp_path, override="gate.yml", base=base, reader=Reader({}))
-    assert resolution.status == "unloadable"
-    assert "must not name a file in the checkout" in resolution.detail
-    outside = tmp_path.parent / f"{tmp_path.name}-gate.yml"
-    outside.write_text("factories:\n  signers: []\n")
-    reader = Reader({str(outside): _found(str(outside), "empty")})
-    resolution = policies.resolve(tmp_path, override=str(outside), base=base, reader=reader)
-    assert resolution.status == "found", resolution.detail
+    reader = Status({ORG: _found(ORG)}, {ORG: "factories:\n  require_signed: true\n"})
+    resolution = policies.resolve(tmp_path, base=base, remote=APP, reader=reader)
+    assert resolution.detail == f"{ORGANIZATION}   factories enforcement block"
+    assert resolution.policy.signers is None and resolution.origin == APP
+    assert not any("mallory" in str(call) for call in reader.calls)
+    # APM ran in an empty project that shares only the base repository's address.
+    assert not roots[0].is_relative_to(tmp_path) and not (roots[0] / "apm-policy.yml").exists()
+    assert _git(roots[0], "remote", "get-url", "origin") == APP
     resolution.cleanup()
+    unnamed = policies.resolve(tmp_path, base=base, reader=reader)
+    assert unnamed.status == "unloadable" and "no base repository" in unnamed.detail
 
 
-def test_pull_request_reads_the_repository_policy_from_the_base(tmp_path) -> None:
-    _git(tmp_path, "init", "-q")
-    path = tmp_path / "apm-policy.yml"
-    path.write_text("enforcement: block\nfactories:\n  require_signed: true\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    base = _git(tmp_path, "rev-parse", "HEAD")
-    path.write_text("enforcement: off\n")
+def test_a_pull_request_needs_an_address_that_names_the_organization(tmp_path) -> None:
+    base = _commit(_checkout(tmp_path))
+    unclear = Reader({None: {"outcome": "no_git_remote"}})
+    remote = "https://git.example/app.git"
+    resolution = policies.resolve(tmp_path, base=base, remote=remote, reader=unclear)
+    assert resolution.status == "unloadable"
+    assert "can't tell the organization" in resolution.detail
+    shouted = APP.replace("github.com", "GitHub.com")
+    reader = _organization("name: acme\n")
+    assert policies.resolve(tmp_path, base=base, remote=shouted, reader=reader).status == "found"
 
-    class Status(Reader):
-        def _status(self, root, source):
-            self.calls.append(("status", source))
-            return _found(f"file:{source}")
 
-    reader = Status({})
-    resolution = policies.resolve(tmp_path, base=base, reader=reader)
+def test_a_pull_request_refuses_a_policy_option_inside_the_checkout(tmp_path) -> None:
+    root = tmp_path / "app"
+    root.mkdir()
+    outside = tmp_path / "gate.yml"
+    outside.write_text("name: outside\n")
+    _checkout(root)
+    (root / "gate.yml").write_text("factories:\n  signers: []\n")
+    (root / "acme").mkdir()
+    (root / PRIVATE).symlink_to(outside)  # stands in for the repository the gate names
+    base = _commit(root)
+    for override in ("gate.yml", "file:gate.yml", PRIVATE):
+        resolution = policies.resolve(
+            root, override=override, base=base, remote=APP, reader=Reader({})
+        )
+        assert resolution.status == "unloadable"
+        assert "must not name a file in the checkout" in resolution.detail
+    reader = Reader({str(outside.resolve()): _found(str(outside), "empty")})
+    resolution = policies.resolve(root, override=str(outside), base=base, remote=APP, reader=reader)
+    assert resolution.status == "found", resolution.detail
+
+
+def test_pull_request_reads_the_repository_policy_from_the_base(tmp_path, monkeypatch) -> None:
+    _checkout(tmp_path, "enforcement: block\nfactories:\n  require_signed: true\n")
+    base = _commit(tmp_path)
+    (tmp_path / "apm-policy.yml").write_text("enforcement: off\n")
+    reader = _organization("name: acme\n")
+    resolution = policies.resolve(tmp_path, base=base, remote=APP, reader=reader)
     assert resolution.policy.require_signed and resolution.policy.enforcement == "block"
-    assert resolution.detail.startswith(f"apm-policy.yml (repository, PR base {base[:12]})")
-    copy = Path(resolution.apm_source)
-    assert copy.read_text().startswith("enforcement: block") and copy != path
+    label = f"apm-policy.yml (repository, PR base {base[:12]})"
+    assert resolution.detail.startswith(f"{ORGANIZATION} + {label}")
+    copy = Path(resolution.apm_policies[label])
+    assert copy.read_text().startswith("enforcement: block")
     resolution.cleanup()
     assert not copy.exists()
+    git = policies._git
+    monkeypatch.setattr(policies, "_git", lambda r, *a: None if a[0] == "show" else git(r, *a))
+    broken = policies.resolve(tmp_path, base=base, remote=APP, reader=reader)
+    assert broken.status == "unloadable" and label in broken.detail
 
 
-def test_offline_reads_a_local_file_without_apm_and_flags_unresolved_extends(tmp_path) -> None:
-    path = tmp_path / "apm-policy.yml"
-    path.write_text("factories:\n  require_signed: true\n")
+def test_offline_says_that_the_organization_was_not_checked(tmp_path) -> None:
+    """A local audit warns; a pull request's gate must not pass."""
+    _checkout(tmp_path, "extends: org\nfactories:\n  require_signed: true\n")
+    base = _commit(tmp_path)
     reader = Reader({})
-    resolution = policies.resolve(tmp_path, offline=True, reader=reader)
-    assert resolution.status == "found" and resolution.policy.enforcement == "block"
+    local = policies.resolve(tmp_path, offline=True, reader=reader)
+    assert local.gap == "warn" and local.policy.require_signed
+    assert local.detail == (
+        "organization policy not checked (offline) + apm-policy.yml (repository)   "
+        "factories enforcement block"
+    )
+    assert "extends org not resolved (offline)" in local.notes[1]
+    gate = policies.resolve(tmp_path, offline=True, base=base, remote=APP, reader=reader)
+    assert gate.gap == "incomplete"
     assert all(call[0] == "read" for call in reader.calls)
-    path.write_text("extends: org\nenforcement: block\n")
-    resolution = policies.resolve(tmp_path, offline=True, reader=reader)
-    assert resolution.status == "partial" and "not resolved (offline)" in resolution.notes[0]
-
-
-def test_offline_org_policy_is_reported_unchecked(tmp_path) -> None:
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
-    resolution = policies.resolve(tmp_path, offline=True, reader=Reader({}))
-    assert resolution.status == "partial" and "offline" in resolution.detail
 
 
 def test_unsupported_remote_policy_hosts_fail_closed(tmp_path) -> None:
@@ -512,6 +599,12 @@ def test_revocation_needs_both_purl_and_body_to_match() -> None:
         )
     empty = policies.evaluate_revocation(_policy(), [])
     assert empty.detail == "0 of 0 capabilities revoked; factories.revoked is empty"
+
+
+def test_policies_that_share_no_signer_trust_nobody() -> None:
+    """Adding a signers list must not turn a refusal into "names no signers"."""
+    assert policies.evaluate_no_signer(_policy()) is None
+    assert policies.evaluate_no_signer(_policy(signers=())).status == "fail"
 
 
 def test_unsigned_receipts_against_require_signed() -> None:

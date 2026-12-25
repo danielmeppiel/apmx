@@ -56,7 +56,8 @@ def test_the_gate_checks_out_pr_bytes_and_executes_only_apmx(name) -> None:
         expected["allow-unsafe-pr-checkout"] = True  # else pull_request_target refuses forks
     assert checkout["with"] == expected
     runs = [step["run"] for step in steps if "run" in step]
-    assert runs == ["apmx audit"], "nothing else may run in the PR's checkout"
+    allowed = (["apmx audit"], ["apmx audit --policy acme/.github-private"])
+    assert runs in allowed, "nothing else may run in the PR's checkout"
     assert all("working-directory" not in step for step in steps)
     actions = [str(step["uses"]).split("@")[0] for step in steps if "uses" in step]
     assert set(actions) <= {
