@@ -9,6 +9,7 @@ are subjects of, looked up by digest. The policy is discovered like
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import stat
@@ -443,20 +444,21 @@ def run_gate(
 
     with tempfile.TemporaryDirectory(prefix="apmx-gate-") as temporary:
         artifact = Path(temporary) / "artifact"
-        result = identities.Identity("unavailable", "signature not checked")
+        found = [identities.Identity("unavailable", "signature not checked")]
         # A summary is looked up by a changed file's digest, starting with the file that
         # carries a factory attestation; files the delivery does not name have none.
         for first in present[:10]:
             artifact.write_bytes(head[first][1])
-            result = identities.verify(
+            found = identities.verify_all(
                 artifact,
                 covers,
                 rules.signers,
                 default_repository=identities.repository(change.root),
                 run=run,
             )
-            if result.status != "unsigned" or result.notes:
+            if found[0].status != "unsigned" or found[0].notes:
                 break
+        result = found[0]
         if result.status != "signed":
             if result.status == "unsigned":
                 uncovered = [note for note in result.notes if "does not cover" in note]
@@ -479,56 +481,85 @@ def run_gate(
                     )
             _not_evaluated(audit, "not evaluated (no signed delivery covers this PR)")
             return audit
-        try:
-            carriers = identities.statements(artifact, result, (verifier.BUNDLE_TYPE,), run=run)
-        except (OSError, ValueError) as exc:
-            _identity_row(audit, rules, result)
-            audit.incomplete("Integrity", f"statements could not be fetched ({_ascii(exc)})")
-            _not_evaluated(audit, "not evaluated (statements unavailable)")
-            return audit
-    _identity_row(audit, rules, result)
-    by_digest = {}
-    for carrier in carriers:
-        lines = (carrier.get("predicate") or {}).get("lines")
-        for item in lines if isinstance(lines, list) else []:
+        # The same content can be signed more than once, on different bases. Each summary
+        # is judged alone, with its own receipt; the newest one's failure is reported.
+        found.sort(key=_signed_at, reverse=True)
+        store: dict[tuple, list[dict]] = {}
+        newest = None
+        for signed in found:
+            attempt = copy.deepcopy(audit)
+            _identity_row(attempt, rules, signed)
+            key = (signed.repository, signed.signer, signed.signer_digest)
+            receipt, structural = None, False
             try:
-                normalized = verifier.normalized(item)
-            except (KeyError, TypeError, ValueError):
-                continue
-            by_digest[verifier.line_digest(normalized)] = normalized
-    summary = verifier.normalized(result.summary)
-    statements = []
-    for entry in summary["predicate"].get("inputAttestations") or []:
-        digest = (entry.get("digest") or {}).get("sha256")
-        if digest not in by_digest:
-            audit.fail(
-                "Integrity",
-                f"input attestation {_ascii(entry.get('uri') or digest)} is not in the "
-                "signer's attestation store",
-            )
-            _not_evaluated(audit, "not evaluated (earlier failure)")
-            return audit
-        statements.append(by_digest[digest])
+                if key not in store:
+                    store[key] = identities.statements(
+                        artifact, signed, (verifier.BUNDLE_TYPE,), run=run
+                    )
+            except (OSError, ValueError) as exc:
+                attempt.incomplete("Integrity", f"statements could not be fetched ({_ascii(exc)})")
+                _not_evaluated(attempt, "not evaluated (statements unavailable)")
+            else:
+                receipt, structural = _bind_signed(attempt, change, signed, store[key])
+            newest = newest or (attempt, receipt, structural)
+            if attempt.result == "valid":
+                break
+        else:
+            attempt, receipt, structural = newest
+    if receipt is not None:
+        _policy_rows(attempt, receipt, policy, structural=structural, offline=offline)
+    return attempt
+
+
+def _signed_at(signed: identities.Identity) -> str:
+    return str((signed.summary.get("predicate") or {}).get("timeVerified") or "")
+
+
+def _bind_signed(
+    audit: Audit, change: changes.Change, signed: identities.Identity, carriers: list[dict]
+) -> tuple[verifier.Receipt | None, bool]:
+    """One summary with the one receipt it names, against this PR; (receipt, is it intact)."""
+    summary = verifier.normalized(signed.summary)
+    entries = summary["predicate"].get("inputAttestations") or []
+    named = [(entry.get("digest") or {}).get("sha256") for entry in entries]
+    missing = 0
+    for carrier in carriers:
+        try:
+            statements = [verifier.normalized(item) for item in carrier["predicate"]["lines"]]
+            digests = [verifier.line_digest(item) for item in statements]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if digests == named:
+            break
+        gaps = (n for n, digest in enumerate(named) if digest not in digests)
+        missing = max(missing, next(gaps, 0))
+    else:
+        uri = entries[missing].get("uri") or named[missing] if entries else "of the summary"
+        audit.fail(
+            "Integrity",
+            f"input attestation {_ascii(uri)} is not in the signer's attestation store",
+        )
+        _not_evaluated(audit, "not evaluated (earlier failure)")
+        return None, False
     receipt, failure = verifier.inspect_statements([*statements, summary])
     _structural(audit, receipt, failure)
-    structural = failure is None
-    if structural:
-        try:
-            matched, detail, notes, facts = changes.bind(
-                change, str(receipt.facts["subjectPrefix"]), receipt
-            )
-        except (changes.ChangeUnavailable, OSError, ValueError) as exc:
-            audit.incomplete("Outputs", f"the PR change could not be read ({_ascii(exc)})")
-        else:
-            audit.facts["change"] = {**facts, "bound": matched}
-            if matched:
-                audit.rows["Outputs"] = Row(
-                    "Outputs", "pass", _ascii(detail), [*notes, audit.rows["Outputs"].detail]
-                )
-            else:
-                audit.fail("Outputs", _ascii(detail), notes)
-    _policy_rows(audit, receipt, policy, structural=structural, offline=offline)
-    return audit
+    if failure is not None:
+        return receipt, False
+    try:
+        matched, detail, notes, facts = changes.bind(
+            change, str(receipt.facts["subjectPrefix"]), receipt
+        )
+    except (changes.ChangeUnavailable, OSError, ValueError) as exc:
+        audit.incomplete("Outputs", f"the PR change could not be read ({_ascii(exc)})")
+        return receipt, True
+    audit.facts["change"] = {**facts, "bound": matched}
+    if matched:
+        audit.rows["Outputs"] = Row(
+            "Outputs", "pass", _ascii(detail), [*notes, audit.rows["Outputs"].detail]
+        )
+    else:
+        audit.fail("Outputs", _ascii(detail), notes)
+    return receipt, True
 
 
 def _factory_file(
