@@ -220,11 +220,12 @@ agent.** It guards against mistakes and against forks. GitHub accepts a check by
 its name and the app that reported it, not by its workflow file, and every
 workflow reports as *GitHub Actions*. So a branch can bring its own job named
 `audit`. If the gate runs too, both must pass, and the pull request stays blocked
-(measured below). But the gate doesn't always run: GitHub says that branches with
-certain names, such as those that look like a commit SHA, [may not trigger
-`pull_request_target`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target).
-Then the other `audit` counts alone. We conclude the same for the moments before
-the gate has started.
+(measured below). But if the gate doesn't start, the other `audit` counts alone.
+GitHub warns that the event [may not
+start](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
+for branches with certain names, such as those that look like a commit SHA; in
+our one test it did. We conclude the same for the moments before the gate has
+started, and haven't tried that.
 
 The answer is a required workflow. Without GitHub Enterprise Cloud, let the gate
 sign its result. Someone who works with an administrator's login can change any
@@ -324,21 +325,32 @@ requiring the check `audit` from GitHub Actions, October 2026):
 | Gate on `pull_request`; the PR also deletes its copy of `audit.yml` | spoof success only | `CLEAN`: **mergeable** |
 | Gate on `pull_request_target`; the PR adds the spoof and rewrites its `audit.yml` to exit 0 | base gate failure, spoof success, rewritten copy success | `BLOCKED` |
 
-On 25 December 2026, in a public repository without an Actions policy: the gate
-on `pull_request_target` ended as *Startup failure* with the text above, and a
-PR without other checks was `BLOCKED`. A PR that added a workflow with a job
+On 25 December 2026, in a public repository **without** an Actions policy: the
+gate on `pull_request_target` ended as *Startup failure* with the text above, and
+a PR without other checks was `BLOCKED`. A PR that added a workflow with a job
 named `audit` was `CLEAN`: **mergeable**.
 
-Only read in GitHub's documentation, not tried by us: the [Actions
-policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
-for one file, the [required
+The same day in the same repository, **with** the policy created by the command
+above:
+
+| PR | The gate | Merge state |
+| --- | --- | --- |
+| A signed delivery | [accepts it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818736522) | not recorded |
+| An ordinary change | [refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818727407) | not recorded |
+| Brings its own job `audit` that always passes | [refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818714046); GitHub shows both results | `BLOCKED` |
+| The same, from a branch named `981cfd2`, like a short commit SHA | [starts and refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818801000) | `BLOCKED` |
+
+GitHub refused to create a branch named with 40 hex digits.
+
+Only read in GitHub's documentation, not tried by us: the [required
 workflow](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-workflows-to-pass-before-merging)
 on `pull_request`, a [check from one
 App](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)
 with its key in an
 [environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments),
-branch names that don't start `pull_request_target`, and
-`allow-unsafe-pr-checkout`. GitHub doesn't say whether
+and pull requests from forks with `allow-unsafe-pr-checkout`. The [Actions
+policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+was created with the command, not by clicking through the settings. GitHub doesn't say whether
 its default block stays in force for your other files once you have a policy for
 one; assume it doesn't, and look at them.
 
