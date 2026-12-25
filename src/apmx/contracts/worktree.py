@@ -132,7 +132,7 @@ class Worktree:
                     f"This worktree is on branch {branch}. Switch back to {work.branch}, or use "
                     "another folder for new work."
                 )
-            return work._on_base(work.head()), True
+            return work._on_base(work.head(), returns=True), True
         if last and last["root"] == str(root):
             raise _refuse(CHANGED.format(branch=last["branch"]))
 
@@ -167,7 +167,7 @@ class Worktree:
         work = cls(str(root), branch, base, target, *folders, mark, _author(root, name))
         if not same and work.content(scratch) != work._tree(head):
             raise _refuse("The worktree has uncommitted changes. Commit or remove them first.")
-        return work._on_base(head), same
+        return work._on_base(head, returns=same), same
 
     def facts(self) -> dict:
         return asdict(self)
@@ -191,17 +191,29 @@ class Worktree:
     def _contains(self, commit: str, earlier: str) -> bool:
         return self._repository("merge-base", commit, earlier, codes=(0, 1, 128)) == earlier
 
-    def _on_base(self, head: str) -> "Worktree":
+    def _on_base(self, head: str, *, returns: bool = False) -> "Worktree":
         """The base is the last commit in common with the target branch, as on GitHub.
 
         It only moves forward, so a target that the agent rewinds changes nothing. But the agent
         can move its local copy of the target forward. Only GitHub's own base is proof.
+
+        After crossed merges there can be several such commits. GitHub's gate then can't tell what
+        a merge would change, so the agent has to merge the target. One that `returns` keeps its
+        base until then: only it can do that.
         """
         found = ""
         if self.target:
             name = f"{self.target}^{{commit}}"
             tip = self._repository("rev-parse", "--verify", "--quiet", name, codes=(0, 1, 128))
-            found = tip and self._repository("merge-base", head, tip, codes=(0, 1))
+            found = tip and self._repository("merge-base", "--all", head, tip, codes=(0, 1))
+        if "\n" in found:
+            if not returns:
+                target = self.target.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+                raise _unsupported(
+                    f"Branch {self.branch} and {target} have several common ancestors, so what a "
+                    f"merge would change isn't clear. Merge the newest {target} into the branch."
+                )
+            found = ""
         if not self.base:
             return replace(self, base=found or head)
         if found and self._contains(found, self.base):
