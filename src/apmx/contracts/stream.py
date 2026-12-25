@@ -197,6 +197,7 @@ class ContractStreamDecoder:
         self._native_exit_code: int | None = None
         self.native_usage: dict | None = None
         self.subagents: SubagentLog | None = None
+        self._requested: set[tuple[str | None, str]] = set()
         self.subagent_tool_failures = 0
         self._subagent_calls: set[tuple[str | None, str]] = set()
         self._models: list[str] = []
@@ -399,7 +400,13 @@ class ContractStreamDecoder:
         elif kind in ("assistant.message", "assistant.usage") and isinstance(model, str) and model:
             self._observe_model({"model": model[:256]})
 
-    def _subagent_requested(self, data: dict, *, by: str | None) -> None:
+    def _subagent_requested(self, data: dict, *, by: str | None) -> bool:
+        """Record a call once: Copilot repeats its start when the main agent collects the result."""
+        call = data.get("toolCallId")
+        if isinstance(call, str):
+            if (by, call) in self._requested:
+                return False
+            self._requested.add((by, call))
         arguments = data.get("arguments")
         arguments = arguments if isinstance(arguments, dict) else {}
         prompt = arguments.get("prompt")
@@ -410,13 +417,14 @@ class ContractStreamDecoder:
         )
         self._subagent_record(
             "requested",
-            call=data.get("toolCallId"),
+            call=call,
             by=by,
             name=arguments.get("name"),
             type=arguments.get("agent_type"),
             model=arguments.get("model"),
             brief=brief,
         )
+        return True
 
     def _subagent_record(self, event: str, **facts: object) -> None:
         if self.subagents is not None:
@@ -619,8 +627,8 @@ class ContractStreamDecoder:
                 self._protocol_failure("Native artifact tool identity is missing or inconsistent.")
             else:
                 self._artifact_calls.add(identifier)
-        if name == "task":
-            self._subagent_requested(data, by=None)
+        if name == "task" and not self._subagent_requested(data, by=None):
+            return
         if name == "skill":
             identifier = data.get("toolCallId")
             arguments = data.get("arguments")

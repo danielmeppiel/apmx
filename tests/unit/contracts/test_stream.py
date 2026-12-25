@@ -865,6 +865,10 @@ def test_subagent_events_are_recorded_and_never_taken_for_the_main_agents(tmp_pa
             model="small",
             totalTokens=9,
         ),
+        # Seen from Copilot 1.0.129 when the main agent collects a subagent.
+        _agent_frame(
+            None, "tool.execution_start", toolName="task", toolCallId="t1", arguments=task
+        ),
     )
     unrecorded, _ = _decoder()
     unrecorded.feed("stdout", b"".join(frames) + _result_frame())
