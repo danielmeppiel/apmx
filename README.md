@@ -251,6 +251,7 @@ packages and skills when needed, with no separate APM installation.
 - [Write your first contract](examples/contracts/first-contract/README.md)
 - [Reuse a packaged task and skill](examples/contracts/packaged-job/README.md)
 - [Use the OpenCode profile](docs/opencode.md)
+- [Let the agent work as a member of your team](docs/member.md)
 - [Report a problem or contribute](https://github.com/danielmeppiel/apmx/issues) - include a small example and remove secrets from logs.
 
 APMX is an independent project by Daniel Meppiel, licensed under Apache-2.0

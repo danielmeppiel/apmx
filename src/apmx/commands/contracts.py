@@ -1,6 +1,7 @@
 """Shared command boundary for explicit contracts, never script fallback."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
@@ -8,6 +9,9 @@ from apmx.contracts.events import ImportsSelectedEvent
 from apmx.contracts.models import ChainResult, ContractSource, RunResult
 from apmx.contracts.records import CompletionBoundary, preparation_failure
 from apmx.core.contract_logger import ContractLogger
+
+if TYPE_CHECKING:
+    from apmx.contracts.member import Member
 
 
 def invoke_contract(
@@ -24,6 +28,7 @@ def invoke_contract(
     logger: ContractLogger | None = None,
     factory_root: Path | None = None,
     allow_unproven_inputs: bool = False,
+    member: "Member | None" = None,
 ) -> ChainResult | RunResult | None:
     """Plan or execute a local factory or one explicit leaf through shared admission."""
     from ..contracts import frontend, workspace
@@ -39,7 +44,9 @@ def invoke_contract(
         model=model,
         factory=factory_root is not None,
         allow_host_access=allow_advisory,
+        member=member.page.path if member else None,
     )
+    joined = {"member": member} if member else {}
     if not planning and factory_root is None:
         logger.execution_context()
     chain_result = None
@@ -136,6 +143,7 @@ def invoke_contract(
                     logger=logger,
                     allow_advisory=allow_advisory,
                     consent_source=consent_source,
+                    **joined,
                 )
                 completion.capture(chain_result)
                 return chain_result
@@ -157,7 +165,11 @@ def invoke_contract(
             from ..contracts.engine import run_contract
 
             chain_result = run_contract(
-                plan, logger=logger, allow_advisory=allow_advisory, announce_result=False
+                plan,
+                logger=logger,
+                allow_advisory=allow_advisory,
+                announce_result=False,
+                **joined,
             )
             completion.capture(chain_result)
             return chain_result

@@ -1,12 +1,16 @@
 """One admitted graph, sequential leaf-engine calls, and exact retained handoffs."""
 
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from ..core.contract_logger import ContractLogger
 from . import engine, frontend, records, resolution, workspace
 from .events import ImportsSelectedEvent
 from .models import ChainResult, ContractError, LeafPlan, Outcome, RetainedInput
 from .resolution import ChainPlan, Node
+
+if TYPE_CHECKING:
+    from .member import Member
 
 
 def describe(plan: ChainPlan) -> dict:
@@ -87,6 +91,7 @@ def run_chain(
     logger: ContractLogger,
     allow_advisory: bool = False,
     consent_source: str = "flag",
+    member: "Member | None" = None,
 ) -> ChainResult:
     """Run each inferred node once; only the record authority admits downstream bytes."""
     logger.execution_context()
@@ -151,6 +156,7 @@ def run_chain(
                     allow_advisory=allow_advisory,
                     consent_source=consent_source,
                     allow_unproven_inputs=plan.allow_unproven_inputs,
+                    **({"member": member} if member else {}),
                 )
             finally:
                 leaf_logger.close()

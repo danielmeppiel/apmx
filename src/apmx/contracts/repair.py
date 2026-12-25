@@ -3,11 +3,15 @@
 import json
 import time
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from ..core.contract_logger import ContractLogger
 from . import records, workspace
 from .events import EventEmitter
 from .models import ContractError, LeafPlan, Outcome, RepairContext, RunResult
+
+if TYPE_CHECKING:
+    from .member import Member
 
 DIAGNOSTIC_BYTES = 12 * 1024
 
@@ -34,6 +38,7 @@ def run_repair(
     consent_source: str,
     allow_unproven_inputs: bool | None,
     announce_result: bool,
+    member: "Member | None" = None,
 ) -> RunResult:
     """Retry only validated candidate rejection; retain every independent attempt."""
     from .engine import run_attempt
@@ -71,6 +76,7 @@ def run_repair(
                     shared_deadline=deadline,
                     repair_context=context,
                     on_created=store.attach_attempt,
+                    **({"member": member} if member else {}),
                 )
             finally:
                 attempt_logger.close()
@@ -90,6 +96,8 @@ def run_repair(
                     context = RepairContext(
                         store.record_path, index + 1, previous, _diagnostics(result, plan)
                     )
+                    if member:
+                        member.rejected(result, again=True)
                     continue
             result = store.finish_controller(plan, result, reason)
             if announce_result:

@@ -87,6 +87,27 @@ def _stages(receipt: verifier.Receipt) -> list[str]:
                 f"  {'':<16} harness and models reported by the {stage['reportedBy']}; "
                 f"checks rerun by {stage.get('checkedBy', 'apmx check')}"
             )
+        if isinstance(member := stage.get("member"), dict):
+            lines += _member(member, stage.get("reportedBy"))
+    return lines
+
+
+def _member(member: dict, reported_by: str | None) -> list[str]:
+    source = f" (reported by the {reported_by})" if reported_by else ""
+    head = f"  {'':<16} member {member.get('name')}, reports to {member.get('manager')}{source}"
+    lines = [f"{head}; mail handed over is not proof that it was read"]
+    attempts = member.get("attempts")
+    for number, attempt in enumerate(attempts if isinstance(attempts, list) else [], 1):
+        attempt = attempt if isinstance(attempt, dict) else {}
+        mail, hooks = attempt.get("mail"), attempt.get("hooks")
+        mail = mail if isinstance(mail, dict) else {}
+        ran = isinstance(hooks, dict) and hooks and all(hooks.values())
+        lines.append(
+            f"  {'':<16}   attempt {number}: {mail.get('received')} received, "
+            f"{mail.get('sent')} sent, {mail.get('undelivered')} never handed over, "
+            f"{mail.get('unconfirmed')} unconfirmed"
+            + ("" if ran else "; not all mail hooks were seen to run")
+        )
     return lines
 
 

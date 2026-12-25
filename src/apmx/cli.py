@@ -3,6 +3,7 @@
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
@@ -17,6 +18,9 @@ from apmx.install.contract_source import PREVIEW_SOURCE_UNAVAILABLE, prepare_con
 from apmx.install.contract_source_validation import validate_reference
 from apmx.models.dependency.reference import DependencyReference
 from apmx.version import get_version
+
+if TYPE_CHECKING:
+    from apmx.contracts.member import Member
 
 AUDIT = "audit"
 CHECK = "check"
@@ -72,7 +76,10 @@ class NativeCommand(click.Command):
 
 
 def _finish_result(
-    result: RunResult | ChainResult, completion: CompletionBoundary, logger: ContractLogger
+    result: RunResult | ChainResult,
+    completion: CompletionBoundary,
+    logger: ContractLogger,
+    member: "Member | None" = None,
 ) -> int:
     """Delivery failure is separate from the already-finalized execution outcome."""
     from apmx.contracts.evidence import export_completed
@@ -84,13 +91,18 @@ def _finish_result(
     try:
         package = export_completed(result)
     except (ContractError, OSError, KeyboardInterrupt) as exc:
-        logger.evidence_delivery_failed(
+        reason = (
             str(exc)
             if isinstance(exc, ContractError)
             else "Export interrupted or files could not be written."
         )
+        logger.evidence_delivery_failed(reason)
+        if member:
+            member.reason = f"The checks passed, but no receipt was written. {reason}"
         return 23
     logger.evidence_package(package)
+    if member:
+        member.receipt = package
     return int(result.outcome)
 
 
@@ -182,6 +194,15 @@ def _select_entry(
     ),
 )
 @click.option(
+    "--member",
+    "member_page",
+    metavar="FILE",
+    help=(
+        "Run the main agent as a member of a team outside APMX: FILE says who it is and whom it "
+        "can write to. Mail reaches it while it works. Copilot on macOS and Linux only."
+    ),
+)
+@click.option(
     "--allow-unproven-inputs",
     is_flag=True,
     help=(
@@ -213,6 +234,7 @@ def main(
     allow_advisory: bool,
     verbose: bool,
     allow_unproven_inputs: bool,
+    member_page: str | None,
 ) -> None:
     """Dispatch the selected factory or file through canonical admission."""
     configure_output_mode(detect_output_mode([]))
@@ -223,7 +245,19 @@ def main(
     limits = ContractLimits()
     result = None
     completion = CompletionBoundary()
+    member = None
+    if member_page is not None and planning:
+        raise click.UsageError("--plan starts no agent, so it takes no --member.")
     try:
+        if member_page is not None:
+            from apmx.contracts.member import join
+
+            member = join(
+                member_page,
+                harness=harness,
+                factory=" ".join(filter(None, (package_ref, contract))) or ".",
+                warn=logger.warn,
+            )
         contract, package_ref, factory_root = _select_entry(contract, package_ref)
         package_factory = package_ref is not None and not contract.endswith(".contract.md")
         if not planning and factory_root is None and not package_factory:
@@ -241,9 +275,10 @@ def main(
                 logger=logger,
                 factory_root=factory_root,
                 allow_unproven_inputs=allow_unproven_inputs,
+                member=member,
             )
             if result is not None:
-                ctx.exit(_finish_result(result, completion, logger))
+                ctx.exit(_finish_result(result, completion, logger, member))
             return
         admit_caller_policy(caller_root, limits=limits)
         if (
@@ -290,9 +325,10 @@ def main(
                 logger=logger,
                 factory_root=source.root / contract if package_factory else None,
                 allow_unproven_inputs=allow_unproven_inputs,
+                member=member,
             )
         if result is not None:
-            ctx.exit(_finish_result(result, completion, logger))
+            ctx.exit(_finish_result(result, completion, logger, member))
     except ContractError as exc:
         if planning and exc.code == PREVIEW_SOURCE_UNAVAILABLE:
             logger.stop_activity()
@@ -323,6 +359,8 @@ def main(
         )
         ctx.exit(int(Outcome.HALTED))
     finally:
+        if member:
+            member.leave(sys.exception(), result)
         logger.close()
 
 

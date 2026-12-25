@@ -4,6 +4,14 @@
 
 ### Added
 
+- **`apmx --member FILE`: the main agent works as a member of a team outside
+  APMX.** FILE says who it is, whom it reports to and whose inboxes it can write
+  to. It gets this page, the files in `brief/` and all mail so far at the start,
+  new mail while it works, and one tool, `post`, to write back. A question with a
+  default holds the end of its work until the answer or the deadline. APMX itself
+  reports start, rejections and end to the manager, and the receipt records what
+  was handed over. Copilot on macOS and Linux only. Contracts, checks, policy and
+  definition digests do not change. See [docs/member.md](docs/member.md).
 - **Copilot agents can use subagents and search.** `task`, `read_agent`,
   `write_agent`, `list_agents`, `grep` and `glob` are always available; there is
   no field or option. APMX asks Copilot for its highest documented subagent

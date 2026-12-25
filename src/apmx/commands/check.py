@@ -93,6 +93,7 @@ def extract_outputs(receipt: Path, destination: Path) -> tuple[str, int, dict]:
                     "harnessVersion",
                     "requestedModel",
                     "observedModels",
+                    *(("member",) if "member" in stage else ()),
                 )
             }
             for stage in parsed.stages

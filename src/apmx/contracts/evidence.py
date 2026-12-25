@@ -468,6 +468,7 @@ def _producer_stages() -> tuple[str | None, dict[str, dict]]:
                 "harnessVersion": stage.get("harnessVersion"),
                 "requestedModel": stage.get("requestedModel"),
                 "observedModels": [str(model) for model in stage.get("observedModels", [])],
+                **({"member": stage["member"]} if "member" in stage else {}),
             }
             for stage in data["stages"]
         }
@@ -476,6 +477,16 @@ def _producer_stages() -> tuple[str | None, dict[str, dict]]:
         raise ContractError(
             "The replayed producer's stage record is unreadable.", code="evidence_delivery_failed"
         ) from exc
+
+
+def _member(attempts: list[RunResult], documents: dict[str, dict]) -> dict:
+    """Who the main agent was in its team, and what happened to its mail in each attempt."""
+    rows = [(run.run_id, documents[run.run_id]["member"]) for run in attempts]
+    first = rows[0][1]
+    return {
+        **{key: first[key] for key in ("name", "manager", "page_sha256", "brief")},
+        "attempts": [{"run": run, "mail": row["mail"], "hooks": row["hooks"]} for run, row in rows],
+    }
 
 
 def _stages(
@@ -516,6 +527,8 @@ def _stages(
                 for name, raw in sorted(_artifacts(run).items())
             ],
         }
+        if "member" in data:
+            stage["member"] = _member(same, documents)
         if data["harness"] == "replay" and producer_digest is not None:
             reported = producer.get(contract.source_digest)
             if reported is None:

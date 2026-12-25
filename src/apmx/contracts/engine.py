@@ -7,6 +7,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from ..core.contract_logger import ContractLogger
 from ..runtime.factory import RuntimeFactory
@@ -28,6 +29,9 @@ from .models import (
 )
 from .stream import ContractStreamDecoder
 from .subagents import SubagentLog
+
+if TYPE_CHECKING:
+    from .member import Member
 
 
 def _remaining(deadline: float) -> float:
@@ -134,6 +138,7 @@ def run_contract(
     consent_source: str = "flag",
     allow_unproven_inputs: bool | None = None,
     announce_result: bool = True,
+    member: "Member | None" = None,
 ) -> RunResult:
     """Dispatch an authored budget without changing ordinary one-attempt execution."""
     runner = run_attempt
@@ -142,14 +147,18 @@ def run_contract(
 
         _admit(plan, allow_advisory)
         runner = run_repair
-    return runner(
+    result = runner(
         plan,
         logger=logger,
         allow_advisory=allow_advisory,
         consent_source=consent_source,
         allow_unproven_inputs=allow_unproven_inputs,
         announce_result=announce_result,
+        **({"member": member} if member else {}),
     )
+    if member and result.outcome is Outcome.REJECTED:
+        member.rejected(result, again=False)
+    return result
 
 
 def _admit(plan: LeafPlan, allow_advisory: bool) -> None:
@@ -235,6 +244,7 @@ def run_attempt(
     shared_deadline: float | None = None,
     repair_context: RepairContext | None = None,
     on_created: Callable[[records.AttemptStore], None] | None = None,
+    member: "Member | None" = None,
 ) -> RunResult:
     """Admit, execute, capture, assess and atomically record one fresh run."""
     _admit(plan, allow_advisory)
@@ -259,6 +269,8 @@ def run_attempt(
     stop_reason: str | None = None
     observed_models: tuple[str, ...] = ()
     native_exports = ()
+    seat = producer = None
+    completed = False
     deadline = time.monotonic() + plan.limits.attempt_seconds
     if shared_deadline is not None:
         deadline = min(deadline, shared_deadline)
@@ -297,10 +309,19 @@ def run_attempt(
         if repair_context is not None:
             snapshot = workspace.prepare_repair_context(plan, snapshot, repair_context)
         store.update("execution", baseline=snapshot)
+        if member:
+            from .member import Seat
+
+            seat = Seat(member, plan, snapshot, store.directory)
+            store.update("execution", member=seat.facts())
         events.emit("phase", name="execution")
         runtime = RuntimeFactory.get_runtime_by_name(plan.harness, plan.model)
         request = runtime.build_contract_request(
-            plan, snapshot, store.directory, timeout_seconds=_remaining(deadline)
+            plan,
+            snapshot,
+            store.directory,
+            timeout_seconds=_remaining(deadline),
+            **({"seat": seat} if seat else {}),
         )
         request = replace(
             request, timeout_seconds=min(request.timeout_seconds, _remaining(deadline))
@@ -308,14 +329,21 @@ def run_attempt(
         store.update("execution", native_controls=request.control_observations)
         decoder = RuntimeFactory.get_contract_decoder(plan.harness, events, limits=plan.limits)
         decoder.subagents = SubagentLog(store.directory)
+
+        def started(pid: int, pgid: int | None) -> None:
+            store.update("execution", child_pid=pid, child_pgid=pgid)
+            if seat:
+                seat.started(pid)
+
         producer = process.supervise_process(
             request,
             on_bytes=decoder.feed,
-            on_started=lambda pid, pgid: store.update("execution", child_pid=pid, child_pgid=pgid),
+            on_started=started,
             events=events,
             limits=plan.limits,
         )
         decoder.finish()
+        completed = decoder.completion_seen and decoder.native_exit_code == 0
         observed_models = tuple(decoder.observed_models)
         store.update(
             "execution",
@@ -389,6 +417,16 @@ def run_attempt(
             message=str(exc),
             action="Inspect the retained record and resolve the reported failure.",
         )
+    seen = {}
+    if seat:
+        seen["member"], problem = seat.finish(producer, completed)
+        if problem:
+            events.emit(
+                "diagnostic",
+                severity="warning",
+                message=problem,
+                action="An organization or a setting may forbid plug-in hooks. See docs/member.md.",
+            )
     events.emit("phase", name="record")
     result = RunResult(
         run_id=store.run_id,
@@ -406,7 +444,7 @@ def run_attempt(
     )
     try:
         logger.close()
-        store.update("record", transcript_retention=logger.transcript_metadata)
+        store.update("record", transcript_retention=logger.transcript_metadata, **seen)
     except (OSError, KeyboardInterrupt) as exc:
         store.fail_finalization(result, exc)
     result = store.finalize(plan, result)
