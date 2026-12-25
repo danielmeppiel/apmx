@@ -77,6 +77,11 @@ thing: the platform's runs of a reviewed `run.yml`.
      green never means more than that. A required workflow is identified
      by its file, so a pull request cannot satisfy it with a job of the same
      name, and repository admins cannot edit it.
+     In the same ruleset, add *Require a pull request before merging* and allow only
+     *Merge* or *Squash*, not *Rebase*; and *Require status checks to pass* with
+     `audit` and *Require branches to be up to date before merging*. The gate's answer
+     holds only for the base it saw and for the branch's final files. Don't use a
+     merge queue: the gate doesn't know its event.
    - *apmx branches*: target all repositories, `refs/heads/apmx/**`;
      *Restrict creations*, *Restrict updates* and *Restrict deletions*, with
      only the `acme-factory` App as bypass actor. Only the platform can then

@@ -7,8 +7,9 @@ summary names. Every file the PR adds or modifies must be a delivered file
 with the same SHA-256 at head and the mode it has at the base; every file it deletes must be a recorded
 deletion; and it must leave out nothing that was delivered. Freshness: each file the PR touches must have, at the PR base, the
 before-image the factory started from, and a recorded base commit must be in
-the PR base's history. Nothing is guessed: ambiguity is exit 2, a mismatch is
-exit 1.
+the PR base's history. What the gate compares must be what a merge brings: one
+common ancestor, and no file that both sides changed since. Nothing is guessed:
+ambiguity is exit 2, a mismatch is exit 1.
 """
 
 from __future__ import annotations
@@ -50,6 +51,11 @@ class PullRequest:
     @property
     def label(self) -> str:
         return f"{self.name} #{self.number}" if self.number else self.name
+
+    @property
+    def remedy(self) -> str:
+        base = self.base_ref.removeprefix("refs/heads/") if self.base_ref else "base branch"
+        return f"merge the newest {base} into the branch and push it"
 
 
 def pull_request(env: dict[str, str] | None = None) -> PullRequest | None:
@@ -128,7 +134,18 @@ class Change:
                     f"the PR {name} commit {sha[:12]} is not in this checkout; "
                     "use actions/checkout with fetch-depth: 0"
                 ) from exc
-        merge_base = _git(root, "merge-base", pull.base, pull.head).decode().strip()
+        merge_base, *more = _git(root, "merge-base", "--all", pull.base, pull.head).decode().split()
+        shallow = _git(root, "rev-parse", "--is-shallow-repository").strip() != b"false"
+        if shallow and merge_base != pull.base:
+            raise ChangeUnavailable(
+                "this checkout is shallow, so common ancestors can be missing; "
+                "use actions/checkout with fetch-depth: 0"
+            )
+        if more:
+            raise ChangeUnavailable(
+                "the branch and its base have several common ancestors, so what a merge would "
+                f"change isn't clear; {pull.remedy}"
+            )
         options = ("--name-status", "--no-renames", "--ignore-submodules=none", "-z")
         raw = _git(root, "diff", *options, merge_base, pull.head)
         parts = raw.decode("utf-8", errors="surrogateescape").split("\0")
@@ -294,6 +311,11 @@ def bind(
             state = "absent" if path not in at_base else "different"
             stale.append(f"{path} is {state} at base {change.pull.base[:12]}")
     notes: list[str] = []
+    # Then a merge takes each of these files from the branch as it is, and mixes nothing.
+    fork, tip = (
+        change.entries(commit, touched) for commit in (change.merge_base, change.pull.base)
+    )
+    both = [path for path in touched if fork.get(path) != tip.get(path)]
     commit = receipt.base.get("gitCommit")
     if commit:
         ancestor = change.is_ancestor(commit)
@@ -313,6 +335,10 @@ def bind(
             [_ascii(item) for item in stale[1:6]],
             facts,
         )
+    if both:
+        more = f" (+{len(both) - 1} more)" if both[1:] else ""
+        detail = f"changes {both[0]}, which its base changed too{more}; {change.pull.remedy}"
+        return False, f"{change.pull.label} {detail}", [], facts
     if commit:
         notes.append(f"built on {commit[:12]}, in the PR base's history")
     removed = sum(1 for status in changed.values() if status == "D")

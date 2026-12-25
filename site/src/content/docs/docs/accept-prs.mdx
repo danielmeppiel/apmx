@@ -137,7 +137,12 @@ instead.
   without persisting it (`persist-credentials: false`), and `apmx audit`
   receives it as `GH_TOKEN` to look up attestations.
 - For the default branch, require a pull request before merging and the `audit`
-  check, with GitHub Actions as its source.
+  check, with GitHub Actions as its source. Turn on *Require branches to be up to
+  date before merging*, and allow only *Merge* or *Squash*, not *Rebase*: the gate's
+  answer holds for the base it saw and for the branch's final files. Don't use a
+  merge queue.
+- The Actions policy goes by the file's name: on every branch, a workflow file with
+  this name can start only on the events the policy lists.
 - This guards against mistakes and forks. It doesn't hold against anyone who can
   push a branch, including an agent:
   [what does](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#a-pr-cannot-rewrite-its-own-gate).

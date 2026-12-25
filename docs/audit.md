@@ -80,6 +80,14 @@ A factory PR (opened from `run.yml`'s `apmx-delivery`) contains only the
 delivered files, no receipt folder. In a PR, apmx reads the event's base and
 head commits, diffs `merge-base..head`, and:
 
+- refuses to guess if the two have several common ancestors: exit 2. Merge the
+  newest base branch into yours and push. A checkout too shallow to tell is exit 2
+  too: use `fetch-depth: 0`;
+- refuses a file that both sides changed since their common ancestor, because a
+  merge would mix the two versions: exit 1. The way out is the same.
+
+Then it:
+
 1. hashes every added or modified file at head. A modified file must keep the
    mode it has at the base, and an added file can't be executable;
 2. asks GitHub for the attestations stored for those digests, like npm
@@ -196,14 +204,22 @@ Private and internal repositories aren't affected.
    JSON
    ```
 
-   An organization owner can create the same policy for many repositories.
+   An organization owner can create the same policy for many repositories. The
+   policy goes by the file's name: on every branch, a workflow file with this name
+   can start only on the events the policy lists.
 3. Open a test pull request that changes any file. `audit` must run and fail with
    `Not a factory delivery`. If nothing runs, see above.
 4. Create a branch ruleset for the default branch, with two rules:
    - **Require a pull request before merging.** No approval is needed. Without
-     this rule, a commit whose own checks pass can be pushed directly.
+     this rule, a commit whose own checks pass can be pushed directly. Under
+     *Allowed merge methods* leave only **Merge** or **Squash**, not **Rebase**:
+     that replays the commits one by one, and the gate checks only their result.
    - **Require status checks to pass:** `audit`, with **GitHub Actions** as its
-     source.
+     source. Turn on **Require branches to be up to date before merging**: the gate
+     doesn't run again when the default branch moves on, and its answer holds only
+     for the base it saw.
+
+   Don't use a merge queue: the gate doesn't know its event, `merge_group`.
 
    For a private repository GitHub offers rulesets from the Pro and Team plans on.
 5. Go back to the test pull request. GitHub must now mark `audit` as *Required*
@@ -301,6 +317,10 @@ name, so a job of the same name doesn't count.
   the gate into a public repository.
 - Target only the default branch. A pass for one branch may still count after
   the pull request is switched to another.
+- In the same ruleset, set the two rules of [step 4
+  above](#your-own-gate-file-allowed-by-an-actions-policy) too: a pull request, merged
+  with **Merge** or **Squash** only, and the check `audit` with **Require branches to
+  be up to date before merging**. The workflow rule itself has no such option.
 - GitHub ignores `types` and `branches` here. A new base branch doesn't start the
   gate again: push, or close and reopen the pull request.
 - If the ruleset is missing, nothing says so: pull requests merge without a gate.
