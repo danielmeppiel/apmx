@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from ..contracts import records, workspace
-from ..contracts.git_export import ExportContext
+from ..contracts.git_export import ExportContext, working_digest
 from ..contracts.models import (
     Artifact,
     ArtifactSet,
@@ -59,7 +59,14 @@ def configure_server(
     )
     save_json(
         root / "state.json",
-        {"active": None, "failed": False, "error": None, "exports": [], "operations": 0},
+        {
+            "active": None,
+            "failed": False,
+            "error": None,
+            "errors": 0,
+            "exports": [],
+            "operations": 0,
+        },
     )
     frozen = getattr(sys, "frozen", False)
     environment = {SERVER_ENV: str(config)}
@@ -135,15 +142,23 @@ def capture_exports(
     artifact: Artifact | ArtifactSet | None,
     snapshot: BaselineSnapshot,
     limits: ContractLimits,
+    *,
+    subagent_failures: int = 0,
 ) -> tuple[FileEntry, ...]:
-    """Fail closed on unfinished operations, and bind actual Git receipts to captured bytes."""
+    """Fail closed on unfinished operations, and bind actual Git receipts to captured bytes.
+
+    The server can't tell who called it. Refused calls are accepted only up to the
+    number the native event stream attributed to subagents; any other one is the
+    main agent's or unexplained, and ends the attempt.
+    """
     root = directory / "native-tools"
     state, _ = records._record_bytes(root / "state.json", limits)
     if (
-        set(state) != {"active", "failed", "error", "exports", "operations"}
+        set(state) != {"active", "failed", "error", "errors", "exports", "operations"}
         or state["active"] is not None
         or state["failed"] is not False
-        or state["error"] is not None
+        or type(state["errors"]) is not int
+        or not 0 <= state["errors"] <= subagent_failures
         or type(state["operations"]) is not int
         or not 0 <= state["operations"] <= 64
         or not isinstance(state["exports"], list)
@@ -160,6 +175,7 @@ def capture_exports(
     files = {item.relative_path: item for item in artifact_files(artifact)}
     retained = []
     seen = set()
+    current = working_digest(load_context(root / "config.json")) if state["exports"] else None
     for index, item in enumerate(state["exports"], 1):
         expected = f"export-{index}.json"
         if (
@@ -188,6 +204,12 @@ def capture_exports(
             raise ContractError(
                 "Exported artifact or its original observation changed.",
                 code="export_evidence_changed",
+            )
+        if receipt.get("result_digest") != current:
+            raise ContractError(
+                f"Source files changed after {output} was exported, so it misses work. "
+                "Export after every edit, including those of subagents.",
+                code="export_stale",
             )
         seen.add(output)
         observation = FileEntry(

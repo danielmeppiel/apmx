@@ -125,6 +125,8 @@ Where each fact lives, and why:
   validated against reconstructed candidate files at export.
 - **Rejected attempts** become provenance `byproducts`: a record of each, by
   digest, with its outputs, check results and models in `evidence/`.
+- **Subagents** become provenance `byproducts` too, one `subagents` entry per
+  attempt that used any; see [below](#subagents).
 - **Dependencies.** The official APM CycloneDX 1.5 export is the last line's
   predicate. Without a retained APM lock it lists zero components and says so
   in `metadata.properties` (`apmx:apm-dependencies` = `0`). `apmx audit
@@ -133,6 +135,30 @@ Where each fact lives, and why:
 All digests are SHA-256 over actual bytes. Statements are serialized as
 sorted, compact ASCII JSON, and a line's digest (what a verification summary's
 `inputAttestations` name) is the SHA-256 of its canonical unsigned line.
+
+## Subagents
+
+When a Copilot attempt uses subagents, APMX writes to
+`.apm/runs/<id>/subagents/` while the attempt runs:
+
+- `events.jsonl` gets one line per event, so it can be read during the run and
+  after a crash. `requested` holds who asked (`by`; `null` is the main agent),
+  the type, the requested model and the brief's SHA-256. `started` holds the
+  subagent's name (`agent`) and model. `completed`, `failed`, `cancelled` and
+  `error` say how it went. `call` links the lines of one subagent. A subagent
+  that receives further messages completes more than once.
+- `briefs/<sha256>` holds each distinct brief once, exactly as given.
+
+`record.json` keeps only the event counts and the file's digest. In a receipt,
+the event file is a `subagents` byproduct with the counts in its annotations;
+the briefs are in `evidence/`.
+Attempts without subagents have none of this, and the factory definition's
+digest doesn't change. A receipt written by `apmx check` doesn't repeat these
+facts: it names the producer's receipt, which has them. Everything here is what
+Copilot reported. It doesn't prove what a subagent did.
+
+`record.json` also keeps the numbers from Copilot's final usage message as
+`native_usage`. An attempt that crashed has none.
 
 ## Export failures
 

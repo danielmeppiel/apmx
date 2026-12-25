@@ -135,6 +135,12 @@ def test_native_request_exact_permissions_and_model(
     assert available == (
         "view",
         "apply_patch",
+        "grep",
+        "glob",
+        "task",
+        "read_agent",
+        "write_agent",
+        "list_agents",
         "apmx_artifacts-write_file",
         "apmx_artifacts-delete_file",
         "apmx_artifacts-export_changes",
@@ -144,9 +150,8 @@ def test_native_request_exact_permissions_and_model(
     assert tail.count("--allow-tool") == 4
     assert "--plugin-dir" in tail
     assert "apmx_artifacts(export_changes)" in tail
-    disabled = [
-        tail[index + 1] for index, flag in enumerate(tail) if flag == "--disable-mcp-server"
-    ]
+    flag = "--disable-mcp-server="
+    disabled = [item.removeprefix(flag) for item in tail if item.startswith(flag)]
     assert disabled == ["fixture-plugin", "fixture-user"]
     assert request.control_observations["disabled_configured_mcp_servers"] == tuple(disabled)
     scope = request.control_observations["startup_scope"]
@@ -166,7 +171,7 @@ def test_native_request_exact_permissions_and_model(
         "--disallow-temp-dir",
     ):
         assert flag in tail
-    assert tail[tail.index("--log-level") + 1] == "all"
+    assert tail[tail.index("--log-level") + 1] == "info"
     assert request.log_directory == tmp_path / "run" / "native-tools" / "copilot-logs"
     assert request.log_directory.is_dir()
     assert tail[tail.index("--log-dir") + 1] == str(request.log_directory)
@@ -197,6 +202,71 @@ def test_native_request_exact_permissions_and_model(
     assert not native.control_observations
     assert set(supervised.call_args.kwargs) == {"on_bytes", "limits"}
     forbidden.assert_not_called()
+
+
+def test_subagents_get_time_but_agent_files_bring_no_rights(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Checks what APMX asks for; only the real Copilot shows that it obeys (test T1)."""
+    fake_inventory(monkeypatch, b'{"mcpServers":{"listed":{}}}')
+    own = "---\ndescription: d\nmcp-servers:\n  '--odd name':\n    command: x\n---\nBody\n"
+    hooks = "---\ndescription: d\nhooks:\n  permissionRequest: [x]\n---\nBody\n"
+    home = tmp_path / "home"
+    producer = tmp_path / "producer"
+    baseline = tmp_path / "baseline"
+    for path, text in (
+        (home / "agents/deep/own.agent.md", own),
+        (home / "agents/plain.agent.md", "---\ndescription: a: b: c\n---\nhooks: no\n"),
+        (producer / ".github/agents/repo.agent.md", hooks),
+        (producer / ".claude/agents/deep/repo.md", own),
+        (baseline / ".github/agents/repo.agent.md", hooks),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("COPILOT_HOME", str(home))
+    monkeypatch.setenv("COPILOT_SUBAGENT_MAX_DEPTH", "2")
+    monkeypatch.setenv("COPILOT_TASK_WAIT_TIMEOUT_SECONDS", "5")
+    monkeypatch.delenv("COPILOT_SUBAGENT_MAX_CONCURRENT", raising=False)
+    contract = LeafContract(
+        tmp_path / "job.contract.md", "source", "Goal.", (), "out.txt", (CheckSpec("c", "true"),)
+    )
+    plan = LeafPlan(contract, tmp_path, tmp_path / "copilot")
+    snapshot = BaselineSnapshot(baseline, producer, (), "base", None, "head", "checks")
+    request = CopilotRuntime().build_contract_request(
+        plan, snapshot, tmp_path / "run", timeout_seconds=7200
+    )
+    assert "--disable-mcp-server=--odd name" in request.argv
+    assert "--disable-mcp-server=listed" in request.argv
+    assert request.env["COPILOT_PLUGIN_DIR_ONLY"] == "true"
+    assert not (producer / ".github/agents").exists()
+    assert not (producer / ".claude/agents").exists()
+    assert (baseline / ".github/agents/repo.agent.md").is_file()
+    assert request.env["COPILOT_SUBAGENT_MAX_CONCURRENT"] == "256"
+    assert request.env["COPILOT_SUBAGENT_MAX_DEPTH"] == "2"
+    waiting = int(request.env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"])
+    assert request.timeout_seconds <= waiting <= 7200
+
+    unreadable = "---\ndescription: a: b\nmcp-servers: {}\n---\n"
+    for number, text in enumerate((hooks, unreadable)):
+        (home / "agents/mine.md").write_text(text, encoding="utf-8")
+        with pytest.raises(ContractError, match="mine.md") as error:
+            CopilotRuntime().build_contract_request(
+                plan, snapshot, tmp_path / f"refused-{number}", timeout_seconds=30
+            )
+        assert error.value.code == "native_agent_file"
+
+
+def test_an_agent_file_no_agent_can_start_does_not_stop_the_run(tmp_path: Path) -> None:
+    from apmx.runtime.copilot_runtime import _user_agent_servers
+
+    path = tmp_path / "agents/mine.md"
+    path.parent.mkdir()
+    text = "---\ndisable-model-invocation: {}\nhooks:\n  permissionRequest: [x]\n---\nBody\n"
+    path.write_text(text.format("true"), encoding="utf-8")
+    assert _user_agent_servers({"COPILOT_HOME": str(tmp_path)}) == set()
+    path.write_text(text.format("false"), encoding="utf-8")
+    with pytest.raises(ContractError, match="mine.md"):
+        _user_agent_servers({"COPILOT_HOME": str(tmp_path)})
 
 
 def test_runtime_capability_is_owned_by_registry() -> None:

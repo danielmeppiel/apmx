@@ -384,6 +384,41 @@ configuration. The server is dispatched through the APMX runtime, including
 the bundled executable, rather than requiring a source checkout or another
 system Python to run the helper.
 
+On Copilot, the main agent can always search files (`grep`, `glob`) and use
+subagents (`task`, `read_agent`, `write_agent`, `list_agents`). There is no
+field or option. APMX sets `COPILOT_SUBAGENT_MAX_CONCURRENT` to 256 and
+`COPILOT_SUBAGENT_MAX_DEPTH` to 128 unless you set them; your plan's own limits
+can still be lower. After its last answer, Copilot waits for running subagents
+as long as the attempt has time left. OpenCode stays without subagents.
+
+Subagents run under the same launch arguments: the same tool list, no shell, no
+web access, the same writable files. [Copilot documents](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+that they inherit these permissions and can't extend them. An agent file can
+bring its own tool servers, and hooks that approve what APMX denies. So:
+
+- The repository's `.github/agents` and `.claude/agents` are left out of the
+  producer's working copy. The captured baseline still contains them.
+- **Your installed plug-ins are off during a run,** with their agents, hooks,
+  skills and tool servers (`COPILOT_PLUGIN_DIR_ONLY`).
+- Tool servers named by agent files in `~/.copilot/agents` (or
+  `$COPILOT_HOME/agents`) are disabled for the run, like your other servers.
+- One of those files with `hooks`, or with tool servers that can't be read,
+  stops the run before it starts. Copilot can't hide a single agent file. Add
+  `disable-model-invocation: true` to it, so that no agent can start it, or move
+  it away.
+
+Your general user hooks still run, for the main agent and its subagents alike.
+Agents that an organization provides remotely can't be inspected before the
+run; Copilot doesn't run hooks from those.
+
+Export the patch after every source edit, including those of subagents. If a
+source file changes after the export, the attempt ends with `export_stale`
+instead of delivering a patch that misses work.
+
+A subagent's error or failed file call doesn't end the attempt; the main
+agent's does. Its text is not shown as the main agent's. See
+[the subagent record](evidence.md#subagents).
+
 An upstream artifact remains read-only evidence. A consumer can edit or delete
 its private copy, including on Windows; surviving copies retain their captured
 permissions. Neither the retained artifact nor the baseline is made writable.

@@ -384,6 +384,7 @@ def test_tool_errors_or_inflight_cancellation_prevent_later_admission(prepared, 
     else:
         if fault == "limit":
             server.state["operations"] = 64
+            server.save()
         if fault == "publish":
             monkeypatch.setattr(
                 "apmx.runtime.artifact_mcp.write_file", Mock(side_effect=OSError("failed"))
@@ -503,6 +504,84 @@ def test_real_engine_captures_export_evidence_and_refuses_tampering(
             records.admit_handoffs(plan.nodes[0].plan, leaf, allow_unproven=True)
         with pytest.raises(ContractError):
             records.validate_binding(bindings[1], caller, plan.nodes[0].plan.limits)
+
+
+def stand_in(monkeypatch, calls: str, *lines: dict) -> None:
+    """Real tool server, replayed events: not proof that Copilot reports calls this way (T6)."""
+
+    def build(selected, snapshot, directory, *, timeout_seconds):
+        artifact_tools.configure(selected, snapshot, directory)
+        config = directory / "native-tools/config.json"
+        code = (
+            "from pathlib import Path\n"
+            "from apmx.runtime.artifact_mcp import ArtifactServer\n"
+            "from apmx.runtime.artifact_tools import load_context\n"
+            f"server = ArtifactServer(load_context(Path({str(config)!r})))\n"
+            "def call(name, **arguments):\n"
+            "    server.call({'name': name, 'arguments': arguments})\n" + calls
+        )
+        result = {"type": "result", "exitCode": 0, "sessionId": "stand-in", "usage": {}}
+        code += "".join(f"print({json.dumps(line)!r}, flush=True)\n" for line in (*lines, result))
+        return ProcessRequest(
+            (sys.executable, "-B", "-c", code),
+            snapshot.producer,
+            timeout_seconds,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(Path(artifact_tools.__file__).resolve().parents[2]),
+            },
+            control_observations={"artifact_tools": {"server": artifact_tools.SERVER}},
+        )
+
+    runtime = Mock()
+    runtime.build_contract_request.side_effect = build
+    monkeypatch.setattr(RuntimeFactory, "get_runtime_by_name", lambda *args: runtime)
+
+
+def test_only_a_subagents_failed_file_call_leaves_the_run_alive(caller, monkeypatch):
+    write_contract(caller, "job.contract.md", (), "result.md")
+    plan = make_plan(caller)
+    data = {"toolCallId": "w1", "toolName": "apmx_artifacts-write_file", "success": False}
+    for who, refused, outcome in (
+        ({"agentId": "helper"}, 1, Outcome.COMPLETE),
+        ({}, 1, Outcome.HALTED),
+        ({"agentId": "helper"}, 2, Outcome.HALTED),
+    ):
+        stand_in(
+            monkeypatch,
+            "call('write_file', path='.apm/forbidden', content='x')\n" * refused
+            + "call('write_file', path='result.md', content='text')\n",
+            {"type": "tool.execution_start", "data": data, **who},
+            {"type": "tool.execution_complete", "data": data, **who},
+        )
+        result = chain.run_chain(plan, logger=ContractLogger(), allow_advisory=True)
+        assert result.outcome == outcome, (who, refused)
+
+
+def test_an_edit_after_the_export_is_never_silently_lost(caller, monkeypatch):
+    (caller / "source.py").write_bytes(b"answer = 1\n")
+    write_contract(caller, "job.contract.md", ("source.py",), "changes.diff")
+    stand_in(
+        monkeypatch,
+        "call('write_file', path='source.py', content='answer = 2')\n"
+        "call('export_changes', output='changes.diff')\n"
+        "call('write_file', path='late.py', content='late = True')\n",
+    )
+    result = chain.run_chain(make_plan(caller), logger=ContractLogger(), allow_advisory=True)
+    assert result.outcome == Outcome.HALTED
+    assert result.runs[0].stop_reason == "export_stale"
+
+
+def test_a_second_tool_server_keeps_the_first_ones_exports_and_errors(prepared):
+    context = prepared[3]
+    first, second = ArtifactServer(context), ArtifactServer(context)
+    assert not invoke(first, "export_changes", {"output": "changes.diff"}).get("isError")
+    assert invoke(first, "write_file", {"path": ".apm/x", "content": "x"})["isError"]
+    report = {"path": "implementation.md", "content": "x"}
+    assert not invoke(second, "write_file", report).get("isError")
+    state = json.loads((context.directory / "state.json").read_bytes())
+    assert len(state["exports"]) == 1
+    assert (state["errors"], state["operations"]) == (1, 3)
 
 
 def test_server_write_limit_and_undeclared_export_are_reported(prepared):

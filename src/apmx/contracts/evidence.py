@@ -30,7 +30,7 @@ from ..audit import verifier as bundle
 from ..deps.lockfile import LockedDependency, LockFile
 from ..install.apm_backend import export_cyclonedx
 from ..utils.path_security import has_symlink_component
-from . import check_subjects, patches, records
+from . import check_subjects, patches, records, subagents
 from .frontend import parse_contract
 from .models import ChainResult, ContractError, ContractLimits, Outcome, RunResult, artifact_files
 from .workspace import _path, _read
@@ -715,6 +715,23 @@ def _attempt_record(run: RunResult, data: dict, store: _Store) -> bytes:
     )
 
 
+def _subagent_evidence(run: RunResult, data: dict, store: _Store) -> list[dict]:
+    """The attempt's subagent events, and every brief they name."""
+    summary = data.get("subagents")
+    if summary is None:
+        return []
+    root = run.run_directory / subagents.DIRECTORY
+    raw = (root / subagents.EVENTS).read_bytes()
+    if _hash(raw) != summary["sha256"]:
+        raise ContractError("Recorded subagent events changed.", code="record_changed")
+    for brief in {json.loads(line).get("brief") for line in raw.splitlines()} - {None}:
+        if store.put((root / subagents.BRIEFS / brief).read_bytes()) != brief:
+            raise ContractError("A subagent brief changed.", code="record_changed")
+    item = store.descriptor(f"subagents/{run.run_id}.jsonl", raw, "subagents")
+    item["annotations"]["events"] = summary["events"]
+    return [item]
+
+
 def _factory(first: dict, definition: str) -> dict:
     package = (first.get("source") or {}).get("package") or {}
     return {
@@ -916,6 +933,7 @@ def export_package(record_path: Path, destination: Path) -> Path:
                 byproducts.append(
                     store.descriptor(f"transcripts/{run.run_id}.log", transcript, "transcript")
                 )
+                byproducts += _subagent_evidence(run, documents[run.run_id], store)
                 if run not in selected:
                     byproducts.append(
                         store.descriptor(

@@ -3,6 +3,8 @@
 import json
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -23,7 +25,7 @@ def _schema(name: str) -> dict:
     descriptions = {
         "write_file": "Atomically write UTF-8 text in the private working copy. Protected checks and runner state cannot be edited.",
         "delete_file": "Delete one regular private working file, not a directory or caller file.",
-        "export_changes": "Export actual source edits/additions/deletions as a deterministic Git patch into one explicitly declared artifact. Never hand-compose patch hunks. No shell; no caller changes.",
+        "export_changes": "Export actual source edits/additions/deletions as a deterministic Git patch into one explicitly declared artifact. Never hand-compose patch hunks. Wait for your subagents first: any later source edit fails the attempt. No shell; no caller changes.",
     }
     return {
         "name": name,
@@ -46,12 +48,40 @@ class ArtifactServer:
     def save(self) -> None:
         save_json(self.context.directory / "state.json", self.state)
 
+    @contextmanager
+    def turn(self) -> Iterator[None]:
+        """One change at a time on fresh state, even if Copilot starts a second server."""
+        with (self.context.directory / "state.lock").open("ab") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            self.state, _ = records._record_bytes(
+                self.context.directory / "state.json", self.context.limits
+            )
+            yield
+
+    def fail(self, code: str, *, fatal: bool = True) -> None:
+        with self.turn():
+            self.state["failed"] = self.state["failed"] or fatal
+            self.state["errors"] += 1
+            self.state["error"] = self.state["error"] or code
+            self.save()
+
     def call(self, params: object) -> dict:
+        with self.turn():
+            return self._call(params)
+
+    def _call(self, params: object) -> dict:
+        if self.state["active"] is not None or self.state["failed"] is not False:
+            text = "A prior artifact operation is incomplete or failed."
+            return {"isError": True, "content": [{"type": "text", "text": text}]}
         try:
-            if self.state["active"] is not None or self.state["failed"] is not False:
-                raise ContractError(
-                    "A prior artifact operation is incomplete or failed.", code="tool_incomplete"
-                )
             if (
                 not isinstance(params, dict)
                 or not {"name", "arguments"} <= set(params) <= {"name", "arguments", "_meta"}
@@ -95,7 +125,10 @@ class ArtifactServer:
             self.save()
             return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=True)}]}
         except (ContractError, OSError, UnicodeError) as exc:
-            self.state["failed"] = True
+            # One refused call leaves whole files behind, so other agents may go on.
+            # capture_exports decides whether the attempt survives it.
+            self.state["active"] = None
+            self.state["errors"] += 1
             self.state["error"] = self.state["error"] or (
                 exc.code if isinstance(exc, ContractError) else "tool_io_failure"
             )
@@ -147,9 +180,7 @@ class ArtifactServer:
                     )
                 elif method in ("notifications/initialized", "notifications/cancelled"):
                     if method == "notifications/cancelled":
-                        self.state["failed"] = True
-                        self.state["error"] = "tool_cancelled"
-                        self.save()
+                        self.fail("tool_cancelled", fatal=False)
                 elif method == "ping":
                     reply(identifier, result={})
                 elif method == "tools/list" and self.initialized:
@@ -159,14 +190,10 @@ class ArtifactServer:
                 else:
                     reply(identifier, error={"code": -32601, "message": "Method unavailable."})
             except (ValueError, UnicodeError, RecursionError) as exc:
-                self.state["failed"] = True
-                self.state["error"] = "tool_protocol_error"
-                self.save()
+                self.fail("tool_protocol_error")
                 reply(identifier, error={"code": -32600, "message": str(exc)})
                 return 2
-        self.state["failed"] = True
-        self.state["error"] = "tool_protocol_limit"
-        self.save()
+        self.fail("tool_protocol_limit")
         return 2
 
 

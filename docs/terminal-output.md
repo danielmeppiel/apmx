@@ -70,8 +70,9 @@ record and log paths, and the receipt's individual files.
 apmx ./feature-factory --on copilot --verbose
 ```
 
-Copilot producers run with `--log-level all` in a private, per-attempt log
-directory. OpenCode producers use `--print-logs --log-level DEBUG`.
+Copilot producers run with `--log-level info` in a private, per-attempt log
+directory: warnings, errors and the main steps, without the debug detail that
+could fill a disk in a long run. OpenCode producers use `--print-logs --log-level DEBUG`.
 `--verbose` also mirrors these native debug diagnostics live. Notices about
 that mirror, such as an omitted oversized native debug line, appear only with
 `--verbose`. Notices that a native log changed or could not be read appear

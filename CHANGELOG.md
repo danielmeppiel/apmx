@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Copilot agents can use subagents and search.** `task`, `read_agent`,
+  `write_agent`, `list_agents`, `grep` and `glob` are always available; there is
+  no field or option. APMX asks Copilot for its highest documented subagent
+  limits unless you set them, and for waiting as long as the attempt has time
+  left. A subagent's error or failed file call no longer counts as the main
+  agent's. Each attempt records who was started, by whom, with which brief and
+  model, and how it ended (`.apm/runs/<id>/subagents/`, and a `subagents`
+  byproduct in receipts). Definition digests and existing receipts don't change.
+  For now, all agents of an attempt share two limits of APMX's file tools: 64
+  file operations and 256 messages to their server.
+- `record.json` keeps the numbers of Copilot's final usage message as
+  `native_usage`.
+
+### Changed
+
+- **During a Copilot run, your installed plug-ins are off** and the repository's
+  agent files are left out of the working copy. Tool servers named by your own
+  agent files are disabled. An own agent file with hooks stops the run before it
+  starts, unless it says `disable-model-invocation: true`. All of these could
+  give a subagent rights the main agent lacks.
+- A source edit after `export_changes` ends the attempt (`export_stale`).
+  Before, a COMPLETE run could miss that edit.
+- More than 16 models, or 64 file-tool calls at the same moment, no longer stop
+  an attempt.
+- Copilot logs at level `info` instead of `all`.
+
 ### Fixed
 
 - **A repository could switch off its organization's factory rules.** With
