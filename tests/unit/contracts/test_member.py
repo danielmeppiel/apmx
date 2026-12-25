@@ -216,6 +216,7 @@ def steered(tmp_path_factory):
             ["say", "working"],
             ["until", "posted"],
             ["subagent"],
+            ["subagent ends"],
             ["tool"],
             ["tool"],
             ["post", question],

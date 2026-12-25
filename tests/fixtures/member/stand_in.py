@@ -116,13 +116,15 @@ class StandIn:
             self.tool()
         elif name == "subagent":
             self.tool(agent="sub-1")
+        elif name == "subagent ends":
+            self.hook("agentStop", sessionId="sub-1", agentId="sub-1", stopReason="end_turn")
         elif name == "hire":
             call = {"toolCallId": "task-1"}
             brief = {"name": "helper", "agent_type": "explore", "prompt": value}
             emit("tool.execution_start", toolName="task", arguments=brief, **call)
             emit("subagent.started", agent="sub-1", agentName="explore", **call)
         elif name == "hired one is done":
-            self.hook("agentStop", sessionId="sub-1", agentId="sub-1", stopReason="end_turn")
+            self.step("subagent ends")
             emit("subagent.completed", agent="sub-1", agentName="explore", toolCallId="task-1")
             emit("tool.execution_complete", toolCallId="task-1", success=True)
             self.after("task")
