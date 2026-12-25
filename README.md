@@ -69,6 +69,9 @@ Scenario: Free delivery at 5000 cents
 A section check can assess document structure; it does not prove the
 reasoning is correct.
 
+Before you write checks, read
+[what checks don't tell you](https://danielmeppiel.github.io/apmx/docs/agent-contracts/#what-checks-dont-tell-you).
+
 ## 2. A factory is contracts connected by files
 
 A **factory** is a directory of contracts and checks. Contracts hand off
