@@ -158,7 +158,35 @@ the briefs are in `evidence/`.
 Attempts without subagents have none of this, and the factory definition's
 digest doesn't change. A receipt written by `apmx check` doesn't repeat these
 facts: it names the producer's receipt, which has them. Everything here is what
-Copilot reported. It doesn't prove what a subagent did.
+Copilot reported; **with automatic model choice, requests and their briefs can be
+missing.** So take the number of requests as a minimum. It doesn't prove what a
+subagent did.
+
+With `--member`, APMX also hears of each request from Copilot's hook and adds the ones
+that Copilot's output left out. Such a line comes at the end of the file. Its
+`returned` says when the call returned: at once for a subagent in the background, at
+its end for one the agent waited for. When it was asked for isn't known.
+
+## Tool calls
+
+Copilot's live output can be incomplete. In
+[one run](https://github.com/danielmeppiel/contoso-payments/actions/runs/51794027060)
+with automatic model choice it left out 21 of 76 tool calls, and so did Copilot's own
+session file. With one fixed model nothing was missing. The transcript shows the live
+output, so **don't read it as a complete list of what the agent did.**
+
+- **With `--member`,** Copilot's hooks tell APMX of each call when it ends. APMX writes
+  one line for each to `member/tool-calls.jsonl` in the run folder: the time, the tool,
+  the subagent (`agent`; `null` is the main agent), whether it worked (`ok`), and all
+  its arguments. The receipt has only the number of calls and the file's SHA-256. More
+  calls here than in the transcript are normal. A call that never ended, or that Copilot
+  refused to run, may be missing. A number higher than the file's lines means that a line
+  could not be written.
+- **Without `--member`,** APMX has no hooks. Nothing shows whether calls are missing.
+
+This is what Copilot reported. It doesn't prove what a command did. The arguments can
+hold anything the agent typed, also a password. So the file stays in the run folder:
+APMX doesn't copy it into `evidence/`. Treat it like the transcript, and don't publish it.
 
 `record.json` also keeps the numbers from Copilot's final usage message as
 `native_usage`. An attempt that crashed has none.

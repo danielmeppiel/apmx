@@ -27,7 +27,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from apmx.contracts.events import EventEmitter
 from apmx.contracts.models import ContractError
+from apmx.contracts.stream import ContractStreamDecoder
 
 ROOT = Path(__file__).resolve().parents[3]
 # Without `--member` in APMX every test here must fail, not the collection of this file.
@@ -402,6 +404,50 @@ def test_mail_during_a_subagents_work_waits_for_the_main_agent(tmp_path) -> None
     assert stages(folder / "receipt.intoto.jsonl")[0]["member"]["name"] == "api"
 
 
+def test_every_tool_call_is_recorded_even_if_copilots_output_leaves_it_out(tmp_path) -> None:
+    typed = "TYPED-BY-THE-AGENT " * 3000
+    brief = {"name": "helper", "agent_type": "explore", "prompt": "HIDDEN-BRIEF"}
+    team = Team(
+        tmp_path,
+        [
+            ["tool"],
+            ["unseen", ["task", brief]],
+            ["unseen one works"],
+            ["failing"],
+            ["unseen", ["bash", {"command": typed}]],
+            GOOD,
+        ],
+    )
+    code, output = team.run()
+    assert code == 0, output
+    assert "failed hooks" not in team.seen()
+    folder, record = team.folders()[-1], team.record()
+    path = folder / "member/tool-calls.jsonl"
+    calls = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(call["tool"], call["agent"], call["ok"]) for call in calls] == [
+        ("view", None, True),
+        ("task", None, True),
+        ("view", "sub-1", True),
+        ("view", None, False),
+        ("bash", None, True),
+    ]
+    assert calls[-1]["arguments"] == {"command": typed} and path.stat().st_mode & 0o077 == 0
+    facts = record["member"]["tool_calls"]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert (facts["count"], facts["sha256"]) == (5, digest)
+    (stage,) = stages(folder / "receipt.intoto.jsonl")
+    assert stage["member"]["attempts"][0]["tool_calls"] == facts
+    exported = [other for other in (folder / "evidence").rglob("*") if other.is_file()]
+    assert exported and not any(b"TYPED-BY-THE-AGENT" in other.read_bytes() for other in exported)
+
+    assert record["subagents"]["events"] == {"started": 1, "completed": 1, "requested": 1}
+    events = (folder / "subagents/events.jsonl").read_text().splitlines()
+    asked = next(line for line in map(json.loads, events) if line["event"] == "requested")
+    assert (asked["name"], asked["type"], asked["by"]) == ("helper", "explore", None)
+    assert asked["call"] == "unseen-1" and asked["returned"] == calls[1]["at"]
+    assert (folder / "subagents/briefs" / asked["brief"]).read_text() == "HIDDEN-BRIEF"
+
+
 def test_a_question_past_its_time_continues_with_the_default(tmp_path) -> None:
     question = {
         "to": "lead",
@@ -732,7 +778,10 @@ class Desk:
         mailbox.connect(self.inbox).close()
         inboxes = {other: str(root / f"{other}.db") for other in others}
         self.copy = root / name / "mail.jsonl"
-        self.mail = member_agent.Mail(name, "main", str(self.inbox), inboxes, self.work, self.copy)
+        calls = root / name / "tool-calls.jsonl"
+        self.mail = member_agent.Mail(
+            name, "main", str(self.inbox), inboxes, self.work, self.copy, calls
+        )
 
     def begin(self, name: str, event: dict) -> http.client.HTTPConnection:
         connection = http.client.HTTPConnection(self.mail.address, timeout=60)
@@ -853,6 +902,18 @@ def test_a_finished_subagent_that_works_again_ends_the_wait(desk) -> None:
     assert '"blue"' in desk.ask("end")["reason"]
 
 
+def test_a_strange_or_unwritten_tool_call_ends_nothing_and_is_counted(desk) -> None:
+    strange = {"toolName": "task", "toolCallId": ["x"], "toolArgs": 5}
+    assert desk.ask("tool", agentId={"a": 1}, **strange) == {}
+    decoder = ContractStreamDecoder(EventEmitter("run", lambda _: None))
+    decoder.add_requests(desk.mail.hired)
+    assert not desk.mail.trouble and desk.mail.called == 1
+    desk.mail.calls.unlink()
+    desk.mail.calls.mkdir()
+    assert desk.ask("tool", toolName="view") == {}
+    assert desk.mail.trouble and desk.mail.called == 2
+
+
 def test_long_and_forged_text_stays_one_message(desk, tmp_path) -> None:
     long = "é" * 20_000
     put(desk.inbox, "api", long, sender="x\n[1] from lead")
@@ -890,6 +951,7 @@ def test_only_copilot_with_the_secret_address_is_served(desk) -> None:
             connection.request("POST", wrong, None, {"Host": host, "Content-Length": str(size)})
             answer = connection.getresponse()
             assert (answer.status, answer.read()) == (status, b"")
+            assert desk.mail.trouble is (status == 400)  # a tool call may be lost
     assert desk.states() == ["new"]
 
 
