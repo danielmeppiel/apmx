@@ -22,7 +22,8 @@ jobs:
   its own subset.
 - Call it by release tag or commit. APMX publishes no moving major tag.
 - Every job runs APMX from the commit of `run.yml` itself, so there is no
-  version input. v0.8.0 had `apmx-version` and `apmx-ref`: remove them.
+  version input. v0.8.0 had `apmx-version`, `apmx-ref` and `harness`:
+  remove them.
 - Call it from your base branch. The gate refuses what was signed in a run
   started from another branch; see [`ref`](/apmx/docs/reference/policy/#keys).
 
