@@ -15,7 +15,7 @@ from test_audit import _no_ambient_policy_or_pull_request, _rows
 from test_engine import _plan, _python_check
 
 from apmx.audit import command, identity, policy, verifier
-from apmx.audit.change import Change, ChangeUnavailable, PullRequest
+from apmx.audit.change import Change, ChangeUnavailable, PullRequest, bind, bind_exactly
 from apmx.cli import main
 from apmx.contracts import engine, evidence, patches
 from apmx.contracts.models import Outcome, ProcessRequest
@@ -474,6 +474,25 @@ def test_the_signer_compares_the_receipt_with_git(
     result = _audit(*arguments)
     assert result.exit_code == (0 if lie is None else 1), result.output
     assert reason is None or reason in result.output
+
+
+@pytest.mark.parametrize("name", [".github/workflows/x.yml", "apm-policy.yml", "checks/x.py"])
+def test_the_signer_refuses_a_true_list_with_a_control_file(pull, receipt, name) -> None:
+    """The check job refuses them first; the signer doesn't rely on that."""
+    change = pull(prefix="app/", head=lambda root: _write(root, {name: "x\n"}))
+    _with_base_commit(receipt, change.pull.base)
+
+    def told(subjects, base) -> None:
+        for files in subjects:
+            digest = hashlib.sha256(b"x\n").hexdigest()
+            files.append({"name": name, "digest": {"sha256": digest}})
+        base[0]["annotations"]["created"].append(name)
+
+    _rewrite(receipt, told)
+    parsed, failure = verifier.inspect(receipt)
+    assert failure is None and bind(change, "app/", parsed)[0]
+    matched, detail, _, _ = bind_exactly(change, "app/", parsed)
+    assert not matched and f"changes control files (app/{name})" in detail
 
 
 def test_a_tree_that_lists_a_path_twice_is_not_read(pull) -> None:

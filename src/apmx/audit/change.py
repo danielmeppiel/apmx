@@ -21,6 +21,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from ..contracts.git_change import control_files
 from . import verifier
 
 KINDS = ("runs", "chains", "controllers")
@@ -325,7 +326,10 @@ def bind(
 def bind_exactly(
     change: Change, prefix: str, receipt: verifier.Receipt
 ) -> tuple[bool, str, list[str], dict[str, object]]:
-    """``bind`` for a signer: the receipt's file list is the list Git gives, no more, no less."""
+    """``bind`` for a signer: the receipt's file list is the list Git gives, no more, no less.
+
+    A true list is refused too if it holds a file that decides what is checked or allowed.
+    """
     matched, detail, notes, facts = bind(change, prefix, receipt)
     if not matched:
         return matched, detail, notes, facts
@@ -337,6 +341,8 @@ def bind_exactly(
         detail = f"the receipt names another base than {base[:12]}"
     elif extra:
         detail = f"the receipt lists {min(extra)}, which {change.pull.label} does not change"
+    elif control := control_files(sorted(change.changed), [f"{prefix}checks"]):
+        detail = f"{change.pull.label} changes control files ({', '.join(control)})"
     else:
         return matched, detail, notes, facts
     return False, detail, [], facts

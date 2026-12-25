@@ -558,7 +558,8 @@ jobs:
   doesn't take its word: it fetches the two commits into a bare repository,
   reads the list from Git's objects, and signs only if both lists are the same.
   No file of the branch is written to disk or run there, so links, submodules,
-  filters and `.gitattributes` have no effect. The rule is `apmx audit RECEIPT
+  filters and `.gitattributes` have no effect. It refuses control files too, also
+  in a true list. The rule is `apmx audit RECEIPT
   --change REPOSITORY BASE HEAD PREFIX`. This doesn't cover what only the check
   job can know: that the checks passed, and which factory ran them.
 
