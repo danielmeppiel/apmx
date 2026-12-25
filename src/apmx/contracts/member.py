@@ -9,20 +9,18 @@ import heapq
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..runtime import mailbox, member_agent, member_hook
+from ..runtime import mailbox, member_agent
 from ..utils.atomic_io import atomic_write_text
 from ..utils.file_capture import open_readonly_nofollow
 from ..utils.yaml_io import FrontmatterSourceError, load_frontmatter_document
@@ -34,7 +32,7 @@ from .models import (
     ProcessObservation,
     RunResult,
 )
-from .subagents import DIRECTORY, EVENTS
+from .subagents import SubagentLog
 
 FOLDER = member_agent.FOLDER
 LAST_RUN = "last-run.json"
@@ -274,7 +272,7 @@ class Member:
         self.receipt: Path | None = None
         self.rejected_last = False
         self.reason: str | None = None
-        self.unheard, self.unconfirmed = 0, 0
+        self.unheard = 0
         self._lock = self._take_lock()
         try:
             for place in {page.inbox, *page.inboxes.values()}:
@@ -341,8 +339,6 @@ class Member:
         except UNUSABLE as exc:
             count = f"unknown ({exc})"
         lines = [f"messages that never reached the member: {count}"]
-        if self.unconfirmed:
-            lines.append(f"messages handed over without a sign of arrival: {self.unconfirmed}")
         if self.unheard:
             lines.append(
                 f"in {self.unheard} attempt(s) Copilot was not seen to run all of APMX's hooks, "
@@ -414,20 +410,31 @@ class Seat:
         self.run, self.state = directory, directory / "member"
         self.files = snapshot.producer / FOLDER
         self.attempt = snapshot.repair.attempt if snapshot.repair else 1
-        self.last, self.count, self.at_start = 0, 0, {"in": 0, "out": 0}
+        self.session = str(uuid.uuid4())
+        self.at_start = {"in": 0, "out": 0}
         self.state.mkdir(mode=0o700)
-        for name in ("open", "unshown"):
-            (self.state / name).mkdir()
-        (self.files / "mail").mkdir(parents=True)
-        self.config = {
-            "name": self.page.name,
-            "inbox": self.page.inbox,
-            "inboxes": self.page.inboxes,
-            "workspace": str(snapshot.producer),
-            "state": str(self.state),
-            "copy": str(self.state / "mail.jsonl"),
-            "session": str(uuid.uuid4()),
-            "subagents": str(directory / DIRECTORY / EVENTS),
+        self.files.mkdir(parents=True)
+        page = self.page
+        self.mail = member_agent.Mail(
+            page.name,
+            self.session,
+            page.inbox,
+            page.inboxes,
+            snapshot.producer,
+            self.state / "mail.jsonl",
+        )
+
+        def hook(name: str, seconds: int) -> list[dict]:
+            return [{"type": "http", "url": self.mail.url(name), "timeoutSec": seconds}]
+
+        # The end hook answers in time by itself. Copilot's timers can't hold more than 24 days.
+        self.hooks = {"postToolUse": hook("tool", 60), "agentStop": hook("end", 2_000_000)}
+        self.servers = {
+            self.server: {
+                "type": "http",
+                "url": self.mail.url("mcp"),
+                "tools": [member_agent.TOOL],
+            }
         }
         try:
             for folder in (self.state, self.files):
@@ -471,7 +478,7 @@ class Seat:
                 for _, message in history:
                     way = "out" if message["from"] == name else "in"
                     if way == "in":
-                        self.last = max(self.last, message["id"])
+                        self.mail.owed = max(self.mail.owed, message["id"])
                     self.at_start[way] += 1
                     target.write(json.dumps({"way": way, "via": "start", **message}) + "\n")
                     size = min(len(message["text"]), member_agent.EXCERPT) + 300
@@ -518,48 +525,33 @@ class Seat:
                 head += f" {missing} older messages are only in that file."
             yield "\n".join([head, *lines, "End of mail."])
 
-    def extend(self, plugin: Path, seconds: float) -> None:
+    def extend(self, plugin: Path) -> None:
         """Add the hooks and `post` to APMX's private plug-in for this attempt."""
-        path, checks = self.state / "config.json", len(self.plan.contract.checks)
-        # Waiting for an answer must leave time for the checks: they share the attempt's end.
-        kept = min(seconds / 2, 60 + checks * self.plan.limits.check_seconds)
-        self.config["leave_at"] = time.monotonic() + seconds - kept
-        _save(path, self.config)
         manifest = plugin / ".github" / "plugin" / "plugin.json"
         data = json.loads(manifest.read_bytes())
-        command = _command("serve", path)
-        data["mcpServers"][self.server] = {
-            "type": "local",
-            "command": command[0],
-            "args": list(command[1:]),
-            "env": {},
-            "tools": [member_agent.TOOL],
-        }
+        data["mcpServers"].update(self.servers)
         _save(manifest, data)
+        _save(plugin / "hooks.json", {"version": 1, "hooks": self.hooks})
 
-        def hook(mode: str, limit: int) -> dict:
-            command = shlex.join(_command(mode, path))
-            return {"type": "command", "bash": command, "timeoutSec": limit}
-
-        # A timer in Copilot's own runtime can't hold more than about 24 days.
-        whole = min(int(seconds) + 60, 2_000_000)
-        hooks = {"postToolUse": [hook("tool", 60)], "agentStop": [hook("end", whole)]}
-        _save(plugin / "hooks.json", {"version": 1, "hooks": hooks})
+    @contextmanager
+    def serve(self, seconds: float, subagents: SubagentLog) -> Iterator[None]:
+        """Answer the hooks and `post` while the agent's process runs, at most this long."""
+        checks = len(self.plan.contract.checks)
+        # Waiting for an answer must leave time for the checks: they share the attempt's end.
+        kept = min(seconds / 2, 60 + checks * self.plan.limits.check_seconds)
+        self.mail.leave_at = time.monotonic() + seconds - kept
+        self.mail.working = subagents.working
+        with self.mail.serve():
+            yield
 
     def started(self, pid: int) -> None:
-        """The agent runs: remember it for the case that APMX dies, claim its mail, report."""
+        """The agent runs: remember it for the case that APMX dies, and report."""
         member, snapshot, source = self.member, self.snapshot, self.plan.contract
         try:
             born = _born(pid)
         except (ContractError, OSError):
             born = None
         self._remember({"pid": pid, "started": born or UNKNOWN})
-        try:
-            # The agent's output waits meanwhile, so never wait long for a locked inbox.
-            with closing(mailbox.connect(self.page.inbox, seconds=2)) as db:
-                mailbox.claim(db, self.page.name, self.last)
-        except UNUSABLE as exc:
-            member.warn(f"The mail in the prompt could not be marked as handed over: {exc}")
         lines = [
             f"started attempt {self.attempt}. run folder: {self.run}",
             f"working copy: {snapshot.producer}",
@@ -570,6 +562,7 @@ class Seat:
         if member.stopped is not None:
             lines.append(f"an agent left from an earlier run was stopped: process {member.stopped}")
             member.stopped = None
+        # The agent's output waits meanwhile, so never wait long for a locked inbox.
         member.report("status", "\n".join(lines), seconds=2)
 
     def _remember(self, agent: dict | None) -> None:
@@ -598,32 +591,26 @@ class Seat:
 
     def finish(self, producer: ProcessObservation | None, completed: bool) -> tuple[dict, str]:
         """What happened to the mail, and a warning if Copilot was not seen to run the hooks."""
+        self.mail.close()
         if producer is not None and producer.cleanup_confirmed:
             self._remember(None)
-        ran = {name: (self.state / f"ran-{name}").exists() for name in ("tool", "end")}
-        ways, digest, undelivered = {"in": 0, "out": -self.at_start["out"]}, hashlib.sha256(), None
-        # Copilot may have died before it read its prompt, or a hook before its mail was out.
-        unconfirmed = 0 if completed or any(ran.values()) else self.at_start["in"]
+        ran, count, digest, undelivered = self.mail.ran, self.mail.count, None, None
+        # Copilot may have died before it read its prompt. Then the mail in it stays new.
+        heard = completed or any(ran.values())
         try:
             with (self.state / "mail.jsonl").open("rb") as source:
-                for line in source:
-                    digest.update(line)
-                    way = json.loads(line)["way"]
-                    if way in ways:
-                        ways[way] += 1
-            for path in (self.state / "unshown").iterdir():
-                unconfirmed += len(path.read_text("utf-8").split("\n"))
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
             with closing(mailbox.connect(self.page.inbox)) as db:
+                if heard:
+                    mailbox.claim(db, self.page.name, self.mail.owed)
                 undelivered = sum(1 for _ in mailbox.waiting(db, self.page.name))
-        except (*UNUSABLE, ValueError) as exc:
+        except UNUSABLE as exc:
             self.member.warn(f"The mail of this attempt could not be counted: {exc}")
-        self.member.unconfirmed = unconfirmed
         mail = {
-            "received": ways["in"] - unconfirmed,
-            "sent": ways["out"],
+            "received": self.at_start["in"] + count["in"] if heard else 0,
+            "sent": count["out"],
             "undelivered": undelivered,
-            "unconfirmed": unconfirmed,
-            "sha256": digest.hexdigest(),
+            "sha256": digest,
         }
         hooks = {"after_tool": ran["tool"], "at_end": ran["end"]}
         problems = []
@@ -641,18 +628,14 @@ class Seat:
                 if not seen
             ]
             problems.append(f"Copilot was not seen to run APMX's hook {'; nor '.join(missing)}.")
-        if (self.state / "locked").exists():
-            problems.append("The member's inbox could not be read at times, so mail may be late.")
+        if self.mail.trouble:
+            problems.append(
+                "The member's inbox or APMX's copy of the mail could not be used at times, so mail "
+                "may be late or missing in the copy."
+            )
         return {**self.facts(), "mail": mail, "hooks": hooks}, " ".join(problems)
 
 
 def _save(path: Path, value: dict) -> None:
     text = json.dumps(value, ensure_ascii=True, indent=2) + "\n"
     atomic_write_text(path, text, new_file_mode=0o600, durable=True)
-
-
-def _command(mode: str, config: Path) -> tuple[str, ...]:
-    if getattr(sys, "frozen", False):
-        return sys.executable, "--member-hook", mode, str(config)
-    # -I and -S: nothing from the caller's environment, and a quick start for every tool call.
-    return sys.executable, "-I", "-S", "-B", str(Path(member_hook.__file__)), mode, str(config)

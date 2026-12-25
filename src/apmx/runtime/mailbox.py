@@ -1,7 +1,7 @@
 """A team's mail: one SQLite file for each receiver, shared by many programs.
 
 Other tools read and write the same table (docs/member.md), so its columns are an interface.
-Standard library only: a hook starts this for each tool call that finds new mail.
+APMX's own process is the only part of a run that opens one.
 """
 
 import os
