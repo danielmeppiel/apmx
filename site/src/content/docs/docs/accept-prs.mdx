@@ -89,7 +89,7 @@ Add the gate workflow from
 
 ```yaml title=".github/workflows/audit.yml"
 # .github/workflows/audit.yml in the receiving repository.
-# pull_request_target runs THIS file from the base branch, never the PR's copy,
+# pull_request_target runs THIS file from the default branch, never the PR's copy,
 # so a PR cannot rewrite its own gate. Nothing from the PR is executed. The head
 # is fetched with the job's read-only token, which is not persisted, and is
 # checked out only as bytes for `apmx audit` to hash.
@@ -104,6 +104,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          allow-unsafe-pr-checkout: true   # for forks; nothing here runs these files
           fetch-depth: 0
           persist-credentials: false
       - uses: danielmeppiel/apmx/.github/actions/setup@v0.8.0   # installs apmx 0.8.0
@@ -111,7 +112,22 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
 ```
 
-- `pull_request_target` runs the base branch's copy, so a PR cannot edit or
+:::caution[Public repository? Allow the event first]
+Since 2 December 2026 GitHub blocks `pull_request_target` in public
+repositories. The gate then never starts, and its run says:
+
+```text
+GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy.
+```
+
+Allow it for this one file with an Actions policy:
+[exact steps](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#your-own-gate-file-allowed-by-an-actions-policy).
+In an organization with GitHub Enterprise Cloud, use
+[a required workflow](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#a-required-workflow-for-an-organization)
+instead.
+:::
+
+- `pull_request_target` runs the default branch's copy, so a PR cannot edit or
   delete its own gate. The policy is read from the PR base commit too.
 - `fetch-depth: 0` is required: the gate compares the PR's base and head.
 - The only credential is the job's read-only `GITHUB_TOKEN`: checkout uses it

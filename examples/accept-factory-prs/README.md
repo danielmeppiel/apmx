@@ -20,8 +20,11 @@ section and one workflow step.
    signer workflow at its commit, and any revoked capability content.
 3. **Gate the PR.** Add [`audit.yml`](audit.yml) and make its `audit` check
    required, with GitHub Actions as the expected source. It runs on
-   `pull_request_target`, so the base branch's copy runs and a PR cannot edit
-   or delete its own gate; it checks the PR head out as bytes, without
+   `pull_request_target`, so the default branch's copy runs and a PR cannot edit
+   or delete its own gate. **In a public repository GitHub blocks this event
+   until you allow it** for this one file:
+   [exact steps](../../docs/audit.md#your-own-gate-file-allowed-by-an-actions-policy).
+   The gate checks the PR head out as bytes, without
    credentials, and executes nothing from it. `apmx audit` looks the PR's
    changed files up by SHA-256 in the signer's attestation store, requires
    every one to be a subject of one PASSED verification summary from the
@@ -71,8 +74,8 @@ by the allowed signer at its commit, was built on a base that has since
 changed the same files, or uses a factory definition you did not approve fails
 with exit 1. A policy or attestation store that cannot be read is exit 2,
 never a pass. See [docs/audit.md](../../docs/audit.md#a-pr-cannot-rewrite-its-own-gate)
-for why the gate must run on `pull_request_target`, and for organizations, an
-organization ruleset that requires the gate workflow from a central
+for the two ways to set up the gate. In an organization with GitHub Enterprise
+Cloud, prefer a ruleset that requires the gate workflow from a central
 repository ([`../factory-platform`](../factory-platform)).
 
 APM 0.33.0 warns `Unknown top-level policy key: 'factories'` when it loads

@@ -18,7 +18,7 @@ thing: the platform's runs of a reviewed `run.yml`.
      +---------------+---------------+------------------+
      v               v               v                  v
   acme/shop     acme/billing     acme/web     ...  every repository
-     gate:   org ruleset requires apmx-audit.yml (pull_request_target) on every PR
+     gate:   org ruleset requires apmx-audit.yml from factory-platform on every PR
      policy: org apm-policy.yml -> signers: run.yml@<sha>, repo: factory-platform
 ```
 
@@ -26,7 +26,7 @@ thing: the platform's runs of a reviewed `run.yml`.
 | --- | --- |
 | [`factory.yml`](factory.yml) | `acme/factory-platform/.github/workflows/`: `workflow_dispatch` with `target-repository` and `request` |
 | [`factory-weekly.yml`](factory-weekly.yml) | same place: a schedule that dispatches `factory.yml` per target |
-| [`audit.yml`](audit.yml) | `acme/factory-platform/.github/workflows/apmx-audit.yml`: the required gate (`pull_request_target`; runs nothing from the PR) |
+| [`audit.yml`](audit.yml) | `acme/factory-platform/.github/workflows/apmx-audit.yml`: the required gate (runs nothing from the PR) |
 | [`apm-policy.yml`](apm-policy.yml) | the organization policy repository, `acme/.github/apm-policy.yml` |
 
 ## Setup
@@ -52,7 +52,9 @@ thing: the platform's runs of a reviewed `run.yml`.
    `APMX_AUDIT_APP_CLIENT_ID` and `APMX_AUDIT_APP_PRIVATE_KEY` with all
    repositories as organization variable and secret. With a public platform
    repository and policy, `github.token` is enough.
-5. **Organization rulesets** (Settings, Rulesets, New branch ruleset):
+5. **Organization rulesets** (Settings, Rulesets, New branch ruleset). *Require
+   workflows* needs GitHub Enterprise Cloud; without it, see [the other
+   way](../../docs/audit.md#a-pr-cannot-rewrite-its-own-gate).
    - *apmx gate*: target all repositories, the default branch; *Require
      workflows to pass before merging*, workflow
      `acme/factory-platform/.github/workflows/apmx-audit.yml` pinned to a
