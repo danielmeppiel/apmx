@@ -21,6 +21,19 @@ if TYPE_CHECKING:
 # any background command the agent forgot, so this must have an end.
 LINGER_SECONDS = 3600
 
+# The first five belong to the person's account: past sessions, code on GitHub, memories.
+# The work needs none of these; `task` covers subagents.
+EXCLUDED_TOOLS = (
+    "session_store_sql",
+    "lexical_code_search",
+    "semantic_code_search",
+    "store_memory",
+    "vote_memory",
+    "image_generation",
+    "run_dynamic_workflow",
+    "dynamic_workflows_manage",
+)
+
 
 def _own_policy(env: Mapping[str, str]) -> dict:
     """The user's own sandbox rules: more folders for a build, or fewer hosts."""
@@ -134,6 +147,7 @@ def launch(
         "--allow-all-tools",
         "--allow-all-urls",
         "--disable-builtin-mcps",
+        f"--excluded-tools={','.join(EXCLUDED_TOOLS)}",
         *([f"--secret-env-vars={','.join(secrets)}"] if secrets else []),
         *(("--model", plan.model) if plan.model is not None else ()),
     ]
