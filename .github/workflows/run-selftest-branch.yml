@@ -9,7 +9,8 @@ name: run.yml branch self-test
 # The factory's check passes only if every attempt failed. The verify job then
 # runs the same code without containment, where the attempts must succeed, and
 # the gate (`apmx audit`, signature required) on the branch's very commit; a
-# branch that leaves a delivered file out must fail it.
+# branch that leaves a delivered file out must fail it. It also gives the signing
+# step receipts that say something else than Git: it must refuse to sign them.
 # Fork pull requests skip this workflow: they can't push the branch. Rerun only
 # failed jobs: a full rerun stops, as run.yml checks a branch once per run.
 on:
@@ -117,6 +118,42 @@ jobs:
           assert stage["requestedModel"] is None and stage["observedModels"] == [], stage
           assert "reportedBy" not in stage and stage["checkedBy"] == "apmx check (change)", stage
           PY
+      - name: The signing step refuses a file list that Git doesn't confirm
+        run: |
+          prefix="$FACTORY/"
+          (cd "$RUNNER_TEMP" && apmx audit "$GITHUB_WORKSPACE/receipt" --offline \
+            --change "$GITHUB_WORKSPACE/target" "$BASE" "$HEAD" "$prefix")
+          for lie in bytes less more; do
+            rm -rf changed && cp -R receipt changed
+            python3 - "$lie" changed/receipt.intoto.jsonl <<'PY'
+          import base64, json, sys
+          lie, path = sys.argv[1:]
+          rows = [json.loads(line) for line in open(path)]
+          said = [json.loads(base64.b64decode(row["payload"])) for row in rows]
+          base = said[0]["predicate"]["buildDefinition"]["resolvedDependencies"][0]["annotations"]
+          for statement in said:
+              files = statement["subject"]
+              if lie == "bytes":
+                  files[0]["digest"]["sha256"] = "a" * 64
+              elif lie == "less":
+                  files[:] = [item for item in files if item["name"] != "src/new.py"]
+              else:
+                  files.append({"name": "src/more.py", "digest": {"sha256": "a" * 64}})
+          if lie == "less":
+              base["created"].remove("src/new.py")
+          elif lie == "more":
+              base["created"].append("src/more.py")
+          def compact(value):
+              return json.dumps(value, sort_keys=True, separators=(",", ":"))
+          for row, statement in zip(rows, said, strict=True):
+              row["payload"] = base64.b64encode(compact(statement).encode()).decode()
+          open(path, "w").writelines(compact(row) + "\n" for row in rows)
+          PY
+            if python3 apmx/.github/actions/attest/predicate.py summary changed --prefix "$prefix" \
+              --change target "$BASE" "$HEAD" --output unsigned 2> refused.txt; then exit 1; fi
+            cat refused.txt
+            grep -q "refusing to sign: apmx audit says Outputs: The branch " refused.txt
+          done
       - name: The gate accepts the branch's commit, and refuses it with a file left out
         env:
           GH_TOKEN: ${{ github.token }}

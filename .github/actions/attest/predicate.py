@@ -16,6 +16,9 @@ over the delivered files at their repository paths (``--prefix``):
   binds each line by digest. (GitHub's attestation store refuses a SLSA
   provenance whose ``buildType`` it does not know, so the provenance cannot be
   stored as a statement of its own.)
+
+With ``--change REPOSITORY BASE HEAD`` the files are also read from Git here:
+what is signed must be exactly what differs between the two commits.
 """
 
 from __future__ import annotations
@@ -102,7 +105,7 @@ def verifier_id(claims: dict) -> str:
     return f"https://github.com/{workflow}@{sha}"
 
 
-def _audit(bundle: Path, apmx: str) -> dict:
+def _audit(bundle: Path, apmx: str, change: list[str] | None = None) -> dict:
     env = {
         key: value
         for key, value in os.environ.items()
@@ -111,7 +114,10 @@ def _audit(bundle: Path, apmx: str) -> dict:
     env["NO_COLOR"] = "1"
     with tempfile.TemporaryDirectory(prefix="apmx-attest-") as neutral:
         completed = subprocess.run(
-            [apmx, "audit", str(bundle.resolve()), "--offline", "--format", "json"],
+            [
+                *(apmx, "audit", str(bundle.resolve()), "--offline", "--format", "json"),
+                *(("--change", *change) if change else ()),
+            ],
             cwd=neutral,
             env=env,
             capture_output=True,
@@ -126,6 +132,8 @@ def _audit(bundle: Path, apmx: str) -> dict:
         raise ValueError(f"refusing to sign: apmx audit says {report.get('reason') or report}")
     if report["facts"].get("evidence") != "complete":
         raise ValueError("refusing to sign: the receipt of record's evidence is not complete")
+    if change and (report["facts"].get("change") or {}).get("bound") is not True:
+        raise ValueError("refusing to sign: the files were not compared with Git")
     return report
 
 
@@ -198,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     many = commands.add_parser("summary")
     many.add_argument("bundle", type=Path)
     many.add_argument("--prefix", default="")
+    many.add_argument("--change", nargs=3, metavar=("REPOSITORY", "BASE", "HEAD"))
     many.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -205,10 +214,15 @@ def main(argv: list[str] | None = None) -> int:
         apmx = shutil.which("apmx")
         if apmx is None:
             raise ValueError("apmx is not on PATH; run the setup action first")
-        report = _audit(bundle, apmx)
+        prefix = prefix_of(args.prefix)
+        change = None
+        if args.change:
+            repository, *commits = args.change
+            change = [str(Path(repository).resolve()), *commits, prefix]
+        report = _audit(bundle, apmx, change)
         document = summary(
             bundle,
-            prefix=prefix_of(args.prefix),
+            prefix=prefix,
             verifier=verifier_id(_oidc_claims()),
             resource=resource_uri(),
             report=report,

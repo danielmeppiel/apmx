@@ -20,6 +20,19 @@ inputs:
       workspace); empty for the repository root.
     required: false
     default: ""
+  repository:
+    description: >
+      A Git repository, bare or not, that holds the commits base and head. If
+      given, only a receipt that lists exactly the files that differ between
+      them is signed. Nothing is checked out or run from it.
+    required: false
+    default: ""
+  base:
+    description: With repository, the commit the work starts from.
+    required: false
+  head:
+    description: With repository, the commit with the work.
+    required: false
   github-token:
     description: Token used by actions/attest.
     required: false
@@ -42,10 +55,15 @@ runs:
       env:
         RECEIPT: ${{ inputs.receipt }}
         PREFIX: ${{ inputs.prefix }}
+        REPOSITORY: ${{ inputs.repository }}
+        BASE: ${{ inputs.base }}
+        HEAD: ${{ inputs.head }}
       run: |
+        change=()
+        if [[ -n "$REPOSITORY" ]]; then change=(--change "$REPOSITORY" "$BASE" "$HEAD"); fi
         python="$(command -v python3 || command -v python)"
         "$python" "$GITHUB_ACTION_PATH/predicate.py" summary "$RECEIPT" --prefix "$PREFIX" \
-          --output "$RUNNER_TEMP/apmx-attest"
+          "${change[@]}" --output "$RUNNER_TEMP/apmx-attest"
     - id: bundle
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
       with:

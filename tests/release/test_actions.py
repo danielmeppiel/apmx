@@ -186,7 +186,10 @@ def test_run_workflow_keeps_the_agent_away_from_checks_and_signing() -> None:
         "id-token": "write",
         "attestations": "write",
     }
-    assert jobs["check"]["needs"] == ["target", "produce"] and jobs["attest"]["needs"] == "check"
+    assert jobs["check"]["needs"] == ["target", "produce"] and jobs["attest"]["needs"] == [
+        "target",
+        "check",
+    ]
     text = (ROOT / ".github/workflows/run.yml").read_text()
     # Only the produce job sees the agent token or runs the factory with an agent.
     for name in ("target", "check", "attest", "deliver"):
@@ -313,6 +316,20 @@ def test_artifacts_are_downloaded_before_apmx_is_fetched() -> None:
         for number, step in enumerate(steps):
             if str(step.get("uses", "")).startswith("actions/download-artifact@"):
                 assert number < own[0], name
+
+
+def test_a_checked_branch_is_signed_only_after_the_signer_read_git_itself() -> None:
+    (attest,) = [
+        step["with"]
+        for step in _workflow("run.yml")["jobs"]["attest"]["steps"]
+        if step.get("id") == "attest"
+    ]
+    # Not from the check job: this workflow's own commit, and the target job's.
+    assert attest["base"] == "${{ github.sha }}"
+    assert attest["head"] == "${{ needs.target.outputs.head }}"
+    assert "inputs.branch != ''" in attest["repository"]
+    fetch = _script("attest", "Fetch the branch's commits")
+    assert "--bare" in fetch and "checkout" not in fetch
 
 
 def _secrets(job: dict) -> set[str]:
