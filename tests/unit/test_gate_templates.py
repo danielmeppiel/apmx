@@ -1,4 +1,4 @@
-"""The shipped gate workflows run from the base branch and never execute PR code."""
+"""The shipped gate workflows never come from the pull request and never execute its code."""
 
 from pathlib import Path
 
@@ -16,13 +16,27 @@ def _load(name: str) -> dict:
     return workflow
 
 
-@pytest.mark.parametrize("name", TEMPLATES)
-def test_the_gate_runs_the_base_branch_copy_of_itself(name) -> None:
-    # pull_request would run the PR's own copy, which the PR can edit to `exit 0`.
-    workflow = _load(name)
-    assert workflow["on"] == {
-        "pull_request_target": {"types": ["opened", "synchronize", "reopened", "edited"]}
+OWN = {
+    "pull_request_target": {
+        "types": ["opened", "synchronize", "reopened", "edited"],
+        # Another base branch has its own policy; its result must not count for this one.
+        "branches": ["main"],
     }
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "event"),
+    [
+        # On pull_request the PR's own copy would run, which it can edit to `exit 0`.
+        (TEMPLATES[0], OWN),
+        # A ruleset takes this one from the central repository, whatever the event.
+        (TEMPLATES[1], {"pull_request": None}),
+    ],
+)
+def test_the_gate_does_not_run_the_pull_requests_copy(name, event) -> None:
+    workflow = _load(name)
+    assert workflow["on"] == event
     assert workflow["permissions"] == {"contents": "read", "attestations": "read"}
     (job,) = workflow["jobs"].values()
     assert "if" not in job, "a skipped required job counts as passed"
@@ -37,7 +51,10 @@ def test_the_gate_checks_out_pr_bytes_and_executes_only_apmx(name) -> None:
         step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
     ]
     (checkout,) = checkouts
-    assert checkout["with"] == {"ref": HEAD, "fetch-depth": 0, "persist-credentials": False}
+    expected = {"ref": HEAD, "fetch-depth": 0, "persist-credentials": False}
+    if name == TEMPLATES[0]:
+        expected["allow-unsafe-pr-checkout"] = True  # else pull_request_target refuses forks
+    assert checkout["with"] == expected
     runs = [step["run"] for step in steps if "run" in step]
     assert runs == ["apmx audit"], "nothing else may run in the PR's checkout"
     assert all("working-directory" not in step for step in steps)

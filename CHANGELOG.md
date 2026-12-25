@@ -91,6 +91,12 @@
 
 ### Fixed
 
+- **The gate in our guide didn't start in public repositories.** Since 2 December
+  2026 GitHub blocks `pull_request_target` there unless an Actions policy allows
+  it. The guide now has one way for an organization and one for any other
+  repository, with exact steps and GitHub's message, and says plainly that a gate
+  file of your own doesn't hold against someone who can push. The central gate template
+  runs on `pull_request`, because a ruleset takes it from the central repository.
 - Workflows use a version of `actions/download-artifact` without a known path
   traversal, and `run.yml` downloads artifacts before it fetches apmx.
 - **The gate could refuse a valid delivery** when the same files had been signed

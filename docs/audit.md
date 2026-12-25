@@ -129,8 +129,9 @@ attestations up from, and the result is INCOMPLETE (exit 2).
 ```yaml
 # .github/workflows/audit.yml in the receiving repository
 on:
-  pull_request_target:            # runs the base branch's copy of this file
+  pull_request_target:            # runs the default branch's copy of this file
     types: [opened, synchronize, reopened, edited]
+    branches: [main]              # your default branch, the one you protect
 permissions:
   contents: read
   attestations: read
@@ -141,6 +142,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}   # bytes to hash; never executed
+          allow-unsafe-pr-checkout: true   # checkout asks for this for forks
           fetch-depth: 0
           persist-credentials: false
       - uses: danielmeppiel/apmx/.github/actions/setup@v0.8.0   # installs apmx 0.8.0
@@ -151,13 +153,168 @@ jobs:
 
 ### A PR cannot rewrite its own gate
 
-Use `pull_request_target`, never `pull_request`. A `pull_request` workflow
-runs the **PR's own copy** of the workflow file, so a PR can edit it to `exit
-0`, or delete it. `pull_request_target` runs the copy on the base branch.
-It runs with the base repository's token and secrets, which is why the job
-above has read-only permissions, checks the PR head out without credentials,
-and runs nothing but `apmx audit`: no scripts, no package installs, nothing
-from the PR.
+A workflow on `pull_request` runs the **PR's own copy** of its file, so a PR can
+edit it to `exit 0`, or delete it. Two set-ups avoid that. Pick one:
+
+| Your repository | Set-up | Who can do it | Holds against people and agents who can push |
+| --- | --- | --- | --- |
+| In an organization with GitHub Enterprise Cloud | [A required workflow](#a-required-workflow-for-an-organization) | An organization owner | Yes, by GitHub's description |
+| Any other, such as a personal public one | [Your own gate file, allowed by an Actions policy](#your-own-gate-file-allowed-by-an-actions-policy) | A repository administrator, on every plan | **No**, unless [the gate signs its result](#let-the-gate-sign-its-result) |
+
+#### Your gate never starts?
+
+Since 2 December 2026 GitHub blocks `pull_request_target` in **public**
+repositories unless an Actions policy allows it. The run ends at once as
+*Startup failure*, has no job, and says:
+
+```text
+GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy.
+```
+
+The pull request then waits for the required check `audit`, which never comes.
+Fix this at once: while the gate can't start, **any other** workflow whose job is
+named `audit` satisfies the required check, even one the pull request brings.
+Private and internal repositories aren't affected.
+
+#### Your own gate file, allowed by an Actions policy
+
+1. Put the file above on the default branch as `.github/workflows/audit.yml`.
+   `pull_request_target` always runs the copy on the **default branch**,
+   whatever branch the PR goes to.
+2. For a public repository, open **Settings**, then **Actions**, **Policies**,
+   and create a policy: enforcement **Active**, target only the workflow
+   `.github/workflows/audit.yml`, and under *Restrict events* allow only
+   `pull_request_target`. Or let an administrator run:
+
+   ```sh
+   gh api -X POST repos/OWNER/REPO/actions/policies --input - <<'JSON'
+   {"name": "apmx gate", "enforcement": "active",
+    "conditions": {"workflow_path": {"include": [".github/workflows/audit.yml"], "exclude": []}},
+    "rules": [{"type": "restrict_action_events",
+               "parameters": {"allowed_events": ["pull_request_target"]}}]}
+   JSON
+   ```
+
+   An organization owner can create the same policy for many repositories.
+3. Open a test pull request that changes any file. `audit` must run and fail with
+   `Not a factory delivery`. If nothing runs, see above.
+4. Create a branch ruleset for the default branch, with two rules:
+   - **Require a pull request before merging.** No approval is needed. Without
+     this rule, a commit whose own checks pass can be pushed directly.
+   - **Require status checks to pass:** `audit`, with **GitHub Actions** as its
+     source.
+
+   For a private repository GitHub offers rulesets from the Pro and Team plans on.
+5. Go back to the test pull request. GitHub must now mark `audit` as *Required*
+   and refuse the merge. A red check alone doesn't show that. If you may bypass
+   the ruleset, GitHub offers you that instead. Then close the pull request.
+
+The job runs with the repository's own token, so it has read-only permissions,
+checks the PR head out without credentials, and runs nothing but `apmx audit`:
+no scripts, no package installs, nothing from the PR. That is why
+`allow-unsafe-pr-checkout` is safe here. Don't add a step that runs the PR's
+files.
+
+**This set-up doesn't hold against anyone who can push a branch, including an
+agent.** It guards against mistakes and against forks. GitHub accepts a check by
+its name and the app that reported it, not by its workflow file, and every
+workflow reports as *GitHub Actions*. So a branch can bring its own job named
+`audit`. If the gate runs too, both must pass, and the pull request stays blocked
+(measured below). But if the gate doesn't start, the other `audit` counts alone.
+GitHub warns that the event [may not
+start](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
+for branches with certain names, such as those that look like a commit SHA; in
+our one test it did. We conclude the same for the moments before the gate has
+started, and haven't tried that.
+
+The answer is a required workflow. Without GitHub Enterprise Cloud, let the gate
+sign its result. Someone who works with an administrator's login can change any
+of this, so never give an agent yours.
+
+#### Let the gate sign its result
+
+A ruleset can demand that a check comes from one particular GitHub App. Give the
+gate an App of its own, and keep its key where only the default branch's
+workflows can read it. A job in another branch can then copy the name, but not
+the sender. If the gate doesn't start, the result is missing and GitHub refuses
+the merge. All of this is available in personal public repositories on every
+plan. **We have put it together from GitHub's documentation and haven't tried
+it.**
+
+1. Create a GitHub App with one permission, *Commit statuses: read and write*,
+   and install it on this repository only. No other use, no webhook.
+2. In **Settings**, **Environments**, create `apmx-gate`. Under *Deployment
+   branches and tags* allow only the default branch. Store the App's private key
+   there as the secret `APMX_GATE_KEY`, and its client ID as the variable
+   `APMX_GATE_APP`. Never store the key as a repository secret: every branch
+   can read those.
+3. Let the job use the environment, and report its result as the App:
+
+   ```yaml
+   jobs:
+     audit:
+       runs-on: ubuntu-latest
+       environment: apmx-gate
+       steps:
+         # checkout and setup as above
+         - id: audit
+           run: apmx audit
+           env: { GH_TOKEN: "${{ github.token }}" }
+         - id: app
+           if: ${{ !cancelled() }}
+           uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+           with:
+             client-id: ${{ vars.APMX_GATE_APP }}
+             private-key: ${{ secrets.APMX_GATE_KEY }}
+             permission-statuses: write
+         - if: ${{ !cancelled() }}
+           env:
+             GH_TOKEN: ${{ steps.app.outputs.token }}
+             HEAD: ${{ github.event.pull_request.head.sha }}
+             STATE: ${{ steps.audit.outcome == 'success' && 'success' || 'failure' }}
+           run: gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f context=apmx-gate -f state="$STATE"
+   ```
+
+4. In the ruleset, require `apmx-gate` instead of `audit`, and pick **your App**
+   as its source. GitHub lists it once it has reported a result.
+5. Test it twice: with a pull request as in step 5 above, and with one from a
+   branch that brings its own job and status named `apmx-gate`. GitHub must
+   refuse both.
+
+Keep `branches:` in the workflow. A pull request to another branch is judged by
+that branch's policy, and its result must not count for the default branch.
+
+#### A required workflow for an organization
+
+Put the gate in one central repository, and let an organization ruleset with
+**Require workflows to pass before merging** name that file, pinned to a commit.
+[`examples/factory-platform`](../examples/factory-platform) has the files and
+the steps. GitHub takes the file from the central repository, never from the pull
+request, so it can run on `pull_request`: no Actions policy is needed, also in
+public repositories. The run is identified by its workflow file, not by a check
+name, so a job of the same name doesn't count.
+
+- The gate's repository must be at least as visible as the ones it guards. A
+  public workflow runs in all of them, an internal one in internal and private
+  ones, a private one **only in private ones**. To guard public repositories, put
+  the gate into a public repository.
+- Target only the default branch. A pass for one branch may still count after
+  the pull request is switched to another.
+- GitHub ignores `types` and `branches` here. A new base branch doesn't start the
+  gate again: push, or close and reopen the pull request.
+- If the ruleset is missing, nothing says so: pull requests merge without a gate.
+  Look at *Settings, Rules, Rulesets* of a repository to see that it applies.
+- Whoever can change the ruleset, bypass it, or push to the central repository
+  can still get around it. Repository administrators and forks can't.
+
+#### Why not just `pull_request`
+
+It needs no set-up, and it isn't a gate: a pull request that changes or deletes
+the file decides its own result. `apmx audit` can't help. When it runs, it
+already refuses a PR that changes this file, because no signed delivery contains
+it; a PR that takes the step out doesn't run it.
+
+#### What we measured, and what we only read
 
 What was measured on `danielmeppiel/apmx-demo-shop` (branch protection
 requiring the check `audit` from GitHub Actions, October 2026):
@@ -168,22 +325,36 @@ requiring the check `audit` from GitHub Actions, October 2026):
 | Gate on `pull_request`; the PR also deletes its copy of `audit.yml` | spoof success only | `CLEAN`: **mergeable** |
 | Gate on `pull_request_target`; the PR adds the spoof and rewrites its `audit.yml` to exit 0 | base gate failure, spoof success, rewritten copy success | `BLOCKED` |
 
-GitHub requires every check run with the required name (from the expected
-source) to pass, so an extra same-name success cannot override the base
-gate's failure. Pin the required check's expected source to **GitHub
-Actions** so no other app can report it. Repository rulesets and branch
-protection pin a required check to an app, not to a workflow file: any
-workflow in the repository can report a check named `audit`. Such a check
-cannot override the gate only while the base gate always runs and reports, which
-`pull_request_target` guarantees; do not put an `if:` on the job (a skipped
-required job counts as passed). Whoever can change the gate on the default
-branch can still change the gate.
+On 25 December 2026, in a public repository **without** an Actions policy: the
+gate on `pull_request_target` ended as *Startup failure* with the text above, and
+a PR without other checks was `BLOCKED`. A PR that added a workflow with a job
+named `audit` was `CLEAN`: **mergeable**.
 
-For organizations, prefer an **organization ruleset with *Require workflows
-to pass***, pointing at the gate in a central repository pinned to a commit
-([`examples/factory-platform`](../examples/factory-platform)): the
-repository's own maintainers cannot edit or remove it, and its run is
-identified by workflow file, not by a check name.
+The same day in the same repository, **with** the policy created by the command
+above:
+
+| PR | The gate | Merge state |
+| --- | --- | --- |
+| A signed delivery | [accepts it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818736522) | `CLEAN` |
+| An ordinary change | [refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818727407) | `BLOCKED` |
+| Brings its own job `audit` that always passes | [refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818714046); GitHub shows both results | `BLOCKED` |
+| The same, from a branch named `981cfd2`, like a short commit SHA | [starts and refuses it](https://github.com/danielmeppiel/contoso-payments/actions/runs/51818801000) | `BLOCKED` |
+
+GitHub refused to create a branch named with 40 hex digits.
+
+Only read in GitHub's documentation, not tried by us: the [required
+workflow](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-workflows-to-pass-before-merging)
+on `pull_request`, a [check from one
+App](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)
+with its key in an
+[environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments),
+and pull requests from forks with `allow-unsafe-pr-checkout`. The [Actions
+policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+was created with the command, not by clicking through the settings. GitHub doesn't say whether
+its default block stays in force for your other files once you have a policy for
+one; assume it doesn't, and look at them.
+
+Don't put an `if:` on the job: a skipped required job counts as passed.
 
 The setup action downloads the native release archive for the runner and
 installs it only if its SHA-256 matches the release's `.sha256` file, the
