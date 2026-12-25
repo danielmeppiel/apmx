@@ -7,14 +7,14 @@ import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from ..utils.file_capture import capture_path_stat, open_readonly_nofollow
 from ..utils.path_security import (
     PathTraversalError,
-    has_symlink_component,
+    is_link_or_reparse,
     validate_path_segments,
 )
 from .context_layout import context_directory, is_native_skill_path
@@ -64,8 +64,15 @@ def _path(root: Path, name: str) -> Path:
         raise ContractError(
             f"Snapshot path leaves its allowed directory: {name}", code="unsafe_snapshot_path"
         ) from exc
-    # Without a link and without "..", a path below root can't lead out of it.
-    if has_symlink_component(root, target):
+    # Without a link and without "..", a path below root can't lead out of it. Checked on plain
+    # text, because this runs many times for each file of a large project.
+    parts = name.split("/") if os.name != "nt" else name.replace("\\", "/").split("/")
+    current = str(root)
+    linked = is_link_or_reparse(current) or (os.name == "nt" and not target.is_relative_to(root))
+    for part in parts:
+        current = f"{current}{os.sep}{part}"
+        linked = linked or is_link_or_reparse(current)
+    if linked:
         raise ContractError(
             f"Snapshot path contains a symlink: {name}", code="unsafe_snapshot_path"
         )
@@ -128,6 +135,38 @@ def _entry(root: Path, name: str) -> FileEntry:
     return _open(root, name, None, len)
 
 
+def _tree(root: Path) -> Iterator[tuple[str, FileEntry | None]]:
+    """Everything below root, each folder read once: a file's identity, None for a folder."""
+    pending = [""]
+    while pending:
+        inside = pending.pop()
+        with os.scandir(root / inside) as found:
+            for item in found:
+                name = f"{inside}{item.name}"
+                info = item.stat(follow_symlinks=False)
+                if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                    raise ContractError(
+                        f"Snapshot path contains a symlink: {name}", code="unsafe_snapshot_path"
+                    )
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(f"{name}/")
+                    yield name, None
+                elif digest := _known.get(_identity(info)):
+                    mode = stat.S_IMODE(info.st_mode) & 0o777
+                    yield name, FileEntry(name, digest, info.st_size, mode)
+                else:
+                    yield name, _open(root, name, None, len)
+
+
+def _folders(names: Iterable[str]) -> set[str]:
+    """Every folder that these paths need."""
+    found: set[str] = set()
+    for name in names:
+        while (name := name.rpartition("/")[0]) and name not in found:
+            found.add(name)
+    return found
+
+
 def _digest(entries: tuple[FileEntry, ...]) -> str:
     content = [[item.relative_path, item.sha256, item.size, item.mode] for item in entries]
     return hashlib.sha256(json.dumps(content, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -167,7 +206,7 @@ def _application_name(name: str) -> bool:
     return (
         not _resource_name(name)
         and not is_native_skill_path(name)
-        and not any(part.casefold() in EXCLUDED_DIRECTORIES for part in PurePosixPath(name).parts)
+        and EXCLUDED_DIRECTORIES.isdisjoint(name.casefold().split("/"))
     )
 
 
@@ -249,7 +288,7 @@ def _project_names(plan: LeafPlan) -> tuple[str, ...]:
 
     def select(name: str) -> None:
         if (
-            any(part.casefold() in EXCLUDED_DIRECTORIES for part in PurePosixPath(name).parts)
+            not EXCLUDED_DIRECTORIES.isdisjoint(name.casefold().split("/"))
             or is_native_skill_path(name)
             or name.casefold() in produced
         ):
@@ -419,12 +458,10 @@ def _capture_mapping(plan: LeafPlan) -> tuple[CapturedInput, ...]:
         raise ContractError(
             "Selected source destinations collide by case.", code="source_collision"
         )
-    for name in destinations:
-        if any(parent.as_posix() in destinations for parent in PurePosixPath(name).parents):
-            raise ContractError(
-                "Selected source destinations overlap or collide by case.",
-                code="source_collision",
-            )
+    if not _folders(destinations).isdisjoint(destinations):
+        raise ContractError(
+            "Selected source destinations overlap or collide by case.", code="source_collision"
+        )
     captures = [
         CapturedInput(root, original, replace(_entry(root, original), relative_path=name))
         for root, original, name in sorted(selected, key=lambda item: item[2])
@@ -661,25 +698,23 @@ def inspect_artifact_view(view: ArtifactView) -> None:
     _path(view.root.parent, view.root.name)
     if _digest(view.files) != view.digest:
         raise ContractError("Aggregate artifact manifest changed.", code="artifact_view_changed")
-    files = {entry.relative_path.casefold() for entry in view.files}
-    directories = {
-        parent.as_posix().casefold()
-        for entry in view.files
-        for parent in PurePosixPath(entry.relative_path).parents
-        if parent.as_posix() != "."
-    }
-    # Below, each recorded file is found without following a link.
-    for place, folders, names in os.walk(view.root):
-        inside = Path(place).relative_to(view.root).as_posix()
-        inside = "" if inside == "." else f"{inside}/"
-        for found, allowed in ((folders, directories), (names, files)):
-            if any(f"{inside}{name}".casefold() not in allowed for name in found):
-                raise ContractError(
-                    "Aggregate view contains an unrecorded path.", code="artifact_view_changed"
-                )
-    for expected in view.files:
-        if _entry(view.root, expected.relative_path) != expected:
-            raise ContractError("Aggregate artifact bytes changed.", code="artifact_view_changed")
+    wanted = {entry.relative_path.casefold(): entry for entry in view.files}
+    folders = _folders(wanted)
+    found = 0
+    for name, entry in _tree(view.root):
+        expected = wanted.get(name.casefold())
+        if name.casefold() not in folders if entry is None else expected is None:
+            raise ContractError(
+                "Aggregate view contains an unrecorded path.", code="artifact_view_changed"
+            )
+        if entry is not None:
+            found += 1
+            if replace(entry, relative_path=expected.relative_path) != expected:
+                break
+    else:
+        if found == len(view.files):
+            return
+    raise ContractError("Aggregate artifact bytes changed.", code="artifact_view_changed")
 
 
 def prepare_repair_context(
@@ -760,9 +795,7 @@ def capture_chain_view(
                 raise ContractError("Assessed aggregate output changed.", code="artifact_changed")
             select(CapturedInput(origin, artifact.relative_path, entry))
     names = {name.casefold() for name in selected}
-    if len(names) != len(selected) or any(
-        parent.as_posix() in names for name in names for parent in PurePosixPath(name).parents
-    ):
+    if len(names) != len(selected) or not _folders(names).isdisjoint(names):
         raise ContractError("Aggregate artifact paths collide.", code="source_collision")
     pending = _path(directory, "artifacts.pending")
     destination = _path(directory, "artifacts")
