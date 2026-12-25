@@ -158,6 +158,8 @@ over in **one pull request**, merged by your usual review:
 
 - in the factory's workflow and in `audit.yml`, the new version of `run.yml` and
   `setup`;
+- in `audit.yml`, `timeout-minutes: 15` for the job `audit`: the templates up to v0.9.0
+  don't have it, and without it a pull request can hold a runner for 6 hours;
 - in `apm-policy.yml`, the signer's new `ref` or `workflow_sha`, and each factory's
   new digest: the `definition-sha256` that a run with the new version prints.
 

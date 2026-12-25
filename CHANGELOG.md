@@ -20,6 +20,8 @@
   does](docs/audit.md#your-project-keeps-moving-while-an-agent-works-for-weeks-what-a-team-does).
   The gate of v0.9.0 can't read these signatures, nor this
   one the old ones: [move over in one pull request](docs/audit.md#moving-from-v090-or-earlier).
+- **The gate's templates have `timeout-minutes: 15`.** Without it, a pull request can hold a
+  runner for 6 hours. Add the line to the job in your own `audit.yml`.
 - **Breaking: each factory in `factories.allow` needs one new approval, once,** because
   its definition digest no longer contains APMX's limits. A later change of a limit won't
   need that.
