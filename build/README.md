@@ -270,8 +270,9 @@ temporary files. The strict app temporary-file cleanup check is not relaxed.
 
 ## Read-only candidate CI
 
-`native-notice-ci.yml` runs on pull requests and pushes to `main`. It exercises
-the five native platforms, the source suite and frozen acceptance before
+`native-notice-ci.yml` runs on pull requests and pushes to `main`. While a pull
+request is a draft, only its Linux jobs run; marking it ready starts all of them.
+The workflow exercises the five native platforms, the source suite and frozen acceptance before
 retaining notice-verified candidate archives for one day and smoke reports for
 seven days. Windows protocol actors stay on their runners. This workflow has
 read-only repository permissions, no release token and no publication step.

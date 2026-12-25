@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: ["site/**", ".github/workflows/site.yml"]
 
 permissions:
@@ -25,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      matrix: ${{ steps.project.outputs.matrix }}
+      matrix: ${{ steps.targets.outputs.matrix }}
       version: ${{ steps.project.outputs.version }}
       sha: ${{ steps.project.outputs.sha }}
     steps:
@@ -39,6 +40,19 @@ jobs:
       - id: project
         name: Validate standalone interface and native-notice prerequisites
         run: python scripts/release.py validate --require-native-notices
+      - id: targets
+        name: Linux only while a pull request is a draft
+        env:
+          MATRIX: ${{ steps.project.outputs.matrix }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          matrix = json.loads(os.environ["MATRIX"])
+          if os.environ["DRAFT"] == "true":
+              matrix["include"] = [x for x in matrix["include"] if x["os"].startswith("ubuntu")]
+          print("matrix=" + json.dumps(matrix))
+          PY
 
   native:
     needs: validate
