@@ -16,6 +16,7 @@ from .models import (
     Artifact,
     ArtifactSet,
     ArtifactView,
+    BaselineSnapshot,
     CapturedInput,
     ChainResult,
     CheckObservation,
@@ -36,6 +37,8 @@ from .models import (
 RUN_SCHEMA = "apm-contract-run/0.3"
 CHAIN_SCHEMA = "apmx-contract-chain/0.2"
 CONTROLLER_SCHEMA = "apmx-contract-controller/1"
+# Stands for the checks when APMX refuses a member's change before them. No check can use it.
+REFUSED = "the change"
 NATIVE_ASSURANCE = {
     "profile": "native-advisory",
     "isolation": "unavailable",
@@ -48,6 +51,19 @@ def normalize_check(process: ProcessObservation, *, integrity_ok: bool = True) -
     if not integrity_ok or process.error or process.stop_reason or not process.cleanup_confirmed:
         return 2
     return process.returncode if process.returncode in (0, 1, 2) else 2
+
+
+def refusal(reason: str, snapshot: BaselineSnapshot) -> CheckObservation:
+    """A member's change that no check may see, as a rejection the agent can correct."""
+    return CheckObservation(
+        name=REFUSED,
+        command="",
+        process=ProcessObservation(1),
+        normalized=1,
+        subject_digest="",
+        resources_digest=snapshot.resources_digest,
+        reason=reason,
+    )
 
 
 def reduce_outcome(
@@ -458,6 +474,8 @@ def _validate_assessed_outputs(
     """Validate declarations, producer completion and exact observed checker subjects."""
     expected = tuple((check.name, check.command) for check in contract.checks)
     actual = tuple((check.name, check.command) for check in result.checks)
+    if rejected and actual == ((REFUSED, ""),):
+        return
     if (
         result.artifact is None
         or not result.checks
@@ -803,7 +821,8 @@ def _retained_leaf_content(data: dict, directory: Path, limits: ContractLimits) 
     """Validate retained bytes independently of now-removed preparation sources."""
     from .workspace import _read, inspect_retained_log
 
-    files = _retained_artifacts(data, directory, limits)
+    # Only a refused change has no output, and it can't be the accepted attempt.
+    files = _retained_artifacts(data, directory, limits) if data["artifact"] else ()
     _validate_retained_provenance(directory, data, limits)
     _validate_native_exports(data, directory, files, limits)
     for row in data["baseline"]["files"]:

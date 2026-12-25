@@ -3,6 +3,7 @@
 import json
 import time
 from dataclasses import replace
+from itertools import count
 from typing import TYPE_CHECKING
 
 from ..core.contract_logger import ContractLogger
@@ -28,6 +29,39 @@ def _diagnostics(result: RunResult, plan: LeafPlan) -> str:
         },
         ensure_ascii=True,
     )
+
+
+def run_member(
+    plan: LeafPlan,
+    *,
+    logger: ContractLogger,
+    announce_result: bool,
+    member: "Member",
+    **options: object,
+) -> RunResult:
+    """Without a budget a member goes on until it is accepted or an attempt brings nothing new."""
+    from .engine import run_attempt
+
+    seen = set()
+    for index in count(1):
+        attempt = logger if index == 1 else logger.new_attempt(index=index, count=index)
+        try:
+            result = run_attempt(
+                plan,
+                logger=attempt,
+                announce_result=False,
+                member=member,
+                **options,
+            )
+        finally:
+            if attempt is not logger:
+                attempt.close()
+        if result.outcome is not Outcome.REJECTED or member.signature(result) in seen:
+            if announce_result:
+                EventEmitter(result.run_id, attempt.on_event).emit("finished", result=result)
+            return result
+        seen.add(member.signature(result))
+        member.rejected(result, again=True)
 
 
 def run_repair(
@@ -83,8 +117,13 @@ def run_repair(
             store.record_attempt(result, plan.limits)
             reason = "complete"
             if result.outcome is not Outcome.COMPLETE:
-                previous = records.rejected_inputs(plan, result)
-                signature = result.artifact.sha256 if result.artifact is not None else None
+                if member:
+                    # The same agent goes on in its worktree, so nothing is copied for it.
+                    previous = () if result.outcome is Outcome.REJECTED else None
+                    signature = member.signature(result)
+                else:
+                    previous = records.rejected_inputs(plan, result)
+                    signature = result.artifact.sha256 if result.artifact is not None else None
                 if previous is None:
                     reason = "not_retryable"
                 elif signature in seen:

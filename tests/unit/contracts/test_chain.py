@@ -510,9 +510,9 @@ def test_frozen_inventory_rejects_last_moment_resource_change(
     calls = producer(monkeypatch)
     original = workspace.capture_workspace
 
-    def changed(plan, directory):
+    def changed(*arguments):
         (caller / "checks/fixed.txt").write_bytes(b"changed after preflight")
-        return original(plan, directory)
+        return original(*arguments)
 
     monkeypatch.setattr(workspace, "capture_workspace", changed)
     result = chain.run_chain(prepare(caller), logger=ContractLogger(), allow_advisory=True)

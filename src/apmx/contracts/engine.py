@@ -1,6 +1,7 @@
 """Canonical lifecycle for one captured, assessed agent leaf."""
 
 import functools
+import math
 import os
 import re
 import subprocess
@@ -147,6 +148,10 @@ def run_contract(
 
         _admit(plan, allow_advisory)
         runner = run_repair
+    elif member:
+        from .repair import run_member
+
+        runner = run_member
     result = runner(
         plan,
         logger=logger,
@@ -270,8 +275,10 @@ def run_attempt(
     observed_models: tuple[str, ...] = ()
     native_exports = ()
     seat = producer = None
+    refused = ""
     completed = False
-    deadline = time.monotonic() + plan.limits.attempt_seconds
+    # A member may wait long for its team, so only a budget limits its time.
+    deadline = time.monotonic() + (math.inf if member else plan.limits.attempt_seconds)
     if shared_deadline is not None:
         deadline = min(deadline, shared_deadline)
     try:
@@ -294,7 +301,9 @@ def run_attempt(
         )
         events.emit("phase", name="preflight")
         store.update("preflight")
-        snapshot = workspace.capture_workspace(plan, store.directory)
+        snapshot = workspace.capture_workspace(
+            plan, store.directory, member.root if member else None
+        )
         bindings = {item.artifact.relative_path: item for item in plan.input_bindings}
         for entry in snapshot.files:
             if entry.relative_path in plan.contract.needs:
@@ -315,20 +324,22 @@ def run_attempt(
             seat = Seat(member, plan, snapshot, store.directory)
             store.update("execution", member=seat.facts())
         events.emit("phase", name="execution")
-        runtime = RuntimeFactory.get_runtime_by_name(plan.harness, plan.model)
-        request = runtime.build_contract_request(
-            plan,
-            snapshot,
-            store.directory,
-            timeout_seconds=_remaining(deadline),
-            **({"seat": seat} if seat else {}),
-        )
+        if seat:
+            from ..runtime.member_launch import launch
+
+            request = launch(plan, snapshot, seat, timeout_seconds=_remaining(deadline))
+        else:
+            runtime = RuntimeFactory.get_runtime_by_name(plan.harness, plan.model)
+            request = runtime.build_contract_request(
+                plan, snapshot, store.directory, timeout_seconds=_remaining(deadline)
+            )
         request = replace(
             request, timeout_seconds=min(request.timeout_seconds, _remaining(deadline))
         )
         store.update("execution", native_controls=request.control_observations)
         decoder = RuntimeFactory.get_contract_decoder(plan.harness, events, limits=plan.limits)
         decoder.subagents = SubagentLog(store.directory)
+        decoder.sandbox_required = seat is not None
 
         def started(pid: int, pgid: int | None) -> None:
             store.update("execution", child_pid=pid, child_pgid=pgid)
@@ -345,6 +356,10 @@ def run_attempt(
             )
         decoder.finish()
         completed = decoder.completion_seen and decoder.native_exit_code == 0
+        ended = completed and producer.returncode == 0 and producer.cleanup_confirmed
+        if seat and ended and producer.stop_reason == "lingering_children":
+            # A forgotten background command was stopped. `residual_group` still names it.
+            producer = replace(producer, stop_reason=None)
         observed_models = tuple(decoder.observed_models)
         store.update(
             "execution",
@@ -375,14 +390,18 @@ def run_attempt(
                 message=producer.error or f"Native execution did not complete: {stop_reason}.",
                 action="Inspect the native transcript and execution prerequisites.",
             )
-        if producer.cleanup_confirmed:
+        # An interrupted member's files stay as they are; it goes on with them.
+        if producer.cleanup_confirmed and not (seat and stop_reason):
             if not stop_reason:
                 _remaining(deadline)
             events.emit("phase", name="capture")
             store.update("capture")
-            artifact = workspace.capture_output(
-                snapshot, plan.contract.produces, store.directory, plan.limits
-            )
+            if seat:
+                artifact, refused = seat.deliver()
+            else:
+                artifact = workspace.capture_output(
+                    snapshot, plan.contract.produces, store.directory, plan.limits
+                )
             store.update("capture", artifact=artifact)
         if not stop_reason and "artifact_tools" in request.control_observations:
             from ..runtime.artifact_tools import capture_exports
@@ -395,7 +414,11 @@ def run_attempt(
                 subagent_failures=decoder.subagent_tool_failures,
             )
         if not stop_reason:
-            if artifact is not None:
+            if refused:
+                checks.append(records.refusal(refused, snapshot))
+                store.update("checks", checks=tuple(checks))
+                events.emit("check_finished", observation=checks[0])
+            elif artifact is not None:
                 events.emit("phase", name="checks")
                 stop_reason = _run_checks(plan, snapshot, artifact, store, events, deadline, checks)
             else:

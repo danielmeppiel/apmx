@@ -612,8 +612,10 @@ def _original_head(root: Path) -> str | None:
     return refs.decode("ascii").strip() or None
 
 
-def capture_workspace(plan: LeafPlan, run_directory: Path) -> BaselineSnapshot:
-    """Materialize the admitted effective tree and a fresh producer workspace."""
+def capture_workspace(
+    plan: LeafPlan, run_directory: Path, worktree: Path | None = None
+) -> BaselineSnapshot:
+    """Materialize the admitted effective tree, and a fresh producer copy without a worktree."""
     captures = _capture_mapping(plan)
     entries = tuple(captured.entry for captured in captures)
     if plan.deferred_inputs:
@@ -621,11 +623,12 @@ def capture_workspace(plan: LeafPlan, run_directory: Path) -> BaselineSnapshot:
     if plan.input_inventory is not None and entries != plan.input_inventory:
         raise ContractError("Admitted input or resource bytes changed.", code="plan_changed")
     baseline = run_directory / "baseline"
-    producer = run_directory / "producer"
+    producer = worktree or run_directory / "producer"
     baseline.mkdir(mode=0o700)
-    producer.mkdir(mode=0o700)
     _copy_captures(captures, baseline)
-    _copy_entries(baseline, producer, entries)
+    if worktree is None:
+        producer.mkdir(mode=0o700)
+        _copy_entries(baseline, producer, entries)
     template = run_directory / "git-template"
     template.mkdir(mode=0o700)
     original_head = (
@@ -634,7 +637,8 @@ def capture_workspace(plan: LeafPlan, run_directory: Path) -> BaselineSnapshot:
         else _original_head(plan.project_root)
     )
     head = _initialize_git(baseline, template)
-    shutil.copytree(baseline / ".git", producer / ".git")
+    if worktree is None:
+        shutil.copytree(baseline / ".git", producer / ".git")
     from .records import validate_binding
 
     for binding in plan.input_bindings:

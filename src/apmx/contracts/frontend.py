@@ -366,7 +366,9 @@ def plan_contract(
     if size > limits.input_bytes:
         raise ContractError("Selected inputs exceed the byte limit.", code="input_limit")
     admit_caller_policy(root, limits=limits)
-    _, _, manifest_digest = read_project_manifest(source_root, limits, allow_missing=source is None)
+    _, _, manifest_digest = read_project_manifest(
+        source_root, limits, allow_missing=source is None or source.package_ref is None
+    )
     consumer, _, consumer_manifest_digest = read_project_manifest(root, limits, allow_missing=True)
     consumer_lock, consumer_lock_digest = read_lock(root, limits)
     if imports_root is None:

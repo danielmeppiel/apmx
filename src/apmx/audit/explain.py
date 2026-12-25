@@ -102,6 +102,8 @@ def _member(member: dict, reported_by: str | None) -> list[str]:
     source = f" (reported by the {reported_by})" if reported_by else ""
     head = f"  {'':<16} member {member.get('name')}, reports to {member.get('manager')}{source}"
     lines = [f"{head}; mail handed over is not proof that it was read"]
+    if member.get("checked"):
+        lines.append(f"  {'':<16}   its checks ran {member['checked']}")
     attempts = member.get("attempts")
     for number, attempt in enumerate(attempts if isinstance(attempts, list) else [], 1):
         attempt = attempt if isinstance(attempt, dict) else {}

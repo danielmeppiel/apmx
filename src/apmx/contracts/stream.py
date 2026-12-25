@@ -17,7 +17,7 @@ from typing import Literal
 from apmx.utils.git_env import redact_git_diagnostic
 
 from .events import ApmOutputEvent, EventEmitter, PreparationSink
-from .models import ContractLimits
+from .models import ContractError, ContractLimits
 from .subagents import SubagentLog
 
 TEXT_LINE_BYTES = 16 * 1024
@@ -197,6 +197,8 @@ class ContractStreamDecoder:
         self._native_exit_code: int | None = None
         self.native_usage: dict | None = None
         self.subagents: SubagentLog | None = None
+        self.sandbox_required = False
+        self._sandbox_worked = False
         self._requested: set[tuple[str | None, str]] = set()
         self.subagent_tool_failures = 0
         self._subagent_calls: set[tuple[str | None, str]] = set()
@@ -352,6 +354,8 @@ class ContractStreamDecoder:
         if not isinstance(data, dict):
             self._protocol_failure("Native JSONL event data must be an object.")
             return
+        if self.sandbox_required and kind == "tool.execution_complete":
+            self._require_sandbox(data)
         agent = event.get("agentId")
         if agent is not None and (not isinstance(agent, str) or not agent):
             self._protocol_failure("Native JSONL event has an invalid agentId.")
@@ -359,6 +363,26 @@ class ContractStreamDecoder:
             self._dispatch(kind, data)
         else:
             self._subagent_event(kind, agent, data)
+
+    def _require_sandbox(self, data: dict) -> None:
+        """Copilot 1.0.129 says `sandboxed: true` even when its sandbox could not start.
+
+        Then only the counts tell. Once it has worked, a failure is one command that it refused.
+        """
+        counts = data.get("sandboxEnforcement")
+        counts = counts if isinstance(counts, dict) else {}
+        self._sandbox_worked |= bool(counts.get("engagedCount"))
+        if data.get("sandboxed") is False:
+            problem = "Copilot ran a tool outside its sandbox"
+        elif counts.get("failedCount") and not self._sandbox_worked:
+            problem = "Copilot's sandbox could not start"
+        else:
+            return
+        raise ContractError(
+            f"{problem}, so APMX stopped the agent. macOS 15 needs nothing. Linux needs "
+            "bubblewrap, slirp4netns and user namespaces. See docs/member.md.",
+            code="sandbox_missing",
+        )
 
     def _subagent_event(self, kind: str, agent: str | None, data: dict) -> None:
         """Record a subagent's life; its text, errors and failed calls are not the main agent's."""
