@@ -208,6 +208,11 @@ def test_run_workflow_keeps_the_agent_away_from_checks_and_signing() -> None:
     )
 
 
+def test_the_agents_job_runs_a_fixed_copilot() -> None:
+    text = _script("produce", "Install the Copilot CLI")
+    assert re.search(r"@github/copilot@\d+\.\d+\.\d+$", text.strip())
+
+
 def test_the_caller_does_not_choose_the_code_of_any_job() -> None:
     run = _workflow("run.yml")
     inputs = (run.get("on") or run[True])["workflow_call"]["inputs"]

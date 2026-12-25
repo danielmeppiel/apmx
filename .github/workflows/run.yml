@@ -77,12 +77,8 @@ on:
           evidence root. Ignored for a local factory directory.
         type: string
         default: "."
-      harness:
-        description: Agent CLI (copilot or opencode); it must be installable on ubuntu-24.04.
-        type: string
-        default: copilot
       model:
-        description: Model passed to the agent CLI; empty for its default.
+        description: Model passed to Copilot; empty for its default.
         type: string
         default: ""
       attest:
@@ -164,7 +160,7 @@ on:
         default: ""
     secrets:
       agent-token:
-        description: Token for the agent CLI (COPILOT_GITHUB_TOKEN). Seen only by the produce job.
+        description: Token for Copilot (COPILOT_GITHUB_TOKEN). Seen only by the produce job.
         required: false
       target-app-private-key:
         description: Private key of that GitHub App. Seen only by the target and deliver jobs.
@@ -346,8 +342,11 @@ jobs:
             echo "APMX_ACTOR_CREDENTIALS=$RUNNER_TEMP/agent-credentials.jsonl"
           } >> "$GITHUB_ENV"
       - name: Install the Copilot CLI
-        if: ${{ !inputs.hermetic-actor && inputs.harness == 'copilot' }}
-        run: npm install --global --no-fund --no-audit @github/copilot
+        if: ${{ !inputs.hermetic-actor }}
+        # The Copilot CLI's version is fixed, so that a new one can't change this job by
+        # itself; npm still picks its small dependency detect-libc. For another version,
+        # change it here and run a factory with a real model.
+        run: npm install --global --no-fund --no-audit @github/copilot@1.0.129
       - name: Stage the factory out of the Git checkout
         # apmx refuses native runs inside a Git repository with remotes (fail-closed
         # no-policy prerequisite), so it runs from a copy without one: the factory
@@ -376,7 +375,6 @@ jobs:
       - name: Run the factory (agent; untrusted outputs)
         working-directory: ${{ runner.temp }}
         env:
-          HARNESS: ${{ inputs.harness }}
           MODEL: ${{ inputs.model }}
           COPILOT_GITHUB_TOKEN: ${{ secrets.agent-token }}
         run: |
@@ -386,7 +384,7 @@ jobs:
           else
             args=("$APMX_RUN_ROOT")
           fi
-          args+=(--on "$HARNESS" --allow-host-access --allow-unproven-inputs)
+          args+=(--on copilot --allow-host-access --allow-unproven-inputs)
           if [[ -n "$MODEL" ]]; then args+=(--model "$MODEL"); fi
           apmx "${args[@]}"
       - name: Collect the producer receipt
