@@ -47,6 +47,7 @@ def invoke_contract(
         member=member.page.path if member else None,
     )
     joined = {"member": member} if member else {}
+    local = None
     if not planning and factory_root is None:
         logger.execution_context()
     chain_result = None
@@ -59,6 +60,8 @@ def invoke_contract(
         if factory_root is not None:
             from ..contracts.resolution import resolve_factory, select_factory_root
 
+            if source is None and member:
+                source = local = member.local_factory(select_factory_root(factory_root), limits)
             if source is None:
                 root = select_factory_root(factory_root)
             logger.select_factory_root(root)
@@ -69,6 +72,8 @@ def invoke_contract(
         preparation_target = selected
         if factory_root is not None:
             graph = resolve_factory(factory_root, caller=root, limits=limits)
+            if member:
+                member.admit(graph.order)
             preparation_target = next(
                 (item.path for item in graph.order if item.imports),
                 graph.order[0].path,
@@ -111,9 +116,9 @@ def invoke_contract(
                 outcome=Outcome.UNPROVEN,
             )
         with prepare_imports(
-            root,
+            local.root if local else root,
             preparation_target,
-            source=source,
+            source=None if local else source,
             planning=planning,
             limits=limits,
             on_preparation=logger.on_preparation,
@@ -156,6 +161,8 @@ def invoke_contract(
                 imports_root=imports_root,
                 apm_backend=backend,
             )
+            if member:
+                member.admit((plan.contract,))
             inventory = workspace.inspect_workspace(plan)
             logger.stop_activity()
             if planning:

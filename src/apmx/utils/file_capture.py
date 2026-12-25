@@ -1,13 +1,24 @@
 """Native no-follow binary descriptors for bounded identity-checked captures."""
 
 import os
+import stat
 from pathlib import Path
+from typing import BinaryIO
 
 
 def open_readonly_nofollow(path: Path) -> int:
     if os.name != "nt":
         return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     return _windows_open(path)
+
+
+def open_regular(path: Path) -> BinaryIO:
+    """Read a file in a place that others can write: no link, and no pipe that would hang us."""
+    source = os.fdopen(open_readonly_nofollow(path), "rb")
+    if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+        source.close()
+        raise OSError(f"{path} is no regular file.")
+    return source
 
 
 def capture_path_stat(path: Path) -> os.stat_result:

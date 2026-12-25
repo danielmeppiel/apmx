@@ -5,6 +5,21 @@ import json
 from ..contracts.context_layout import context_directory
 from ..contracts.models import BaselineSnapshot, LeafPlan
 
+MEMBER = """
+How to work:
+Read the supplied inputs: {needs}.
+Work in the current folder. It is a Git worktree of the repository on its own branch, and it stays:
+what you did is still here after an interruption. You have a normal shell in a sandbox. Build and
+test as you like, commit when you like, and use subagents as you like. Pushing and changing Git's
+configuration don't work here. Run anything longer than a minute as an attached background
+command and look at it now and then: mail arrives only after tool calls. Before you end, stop every
+background command you no longer need; your work isn't checked while one runs.
+When you end your turn, APMX commits what is left. That commit is your delivery; APMX makes the
+patch from it, so don't write a patch file. Then the contract's checks ({checks}) decide, on a fresh
+copy. If they fail, you go on here with what they said.
+Changes to contracts, their checks, apm.yml, apm-policy.yml and folders such as .github, .claude and
+.vscode are refused. Merging the target branch is fine."""
+
 
 def contract_prompt(
     plan: LeafPlan,
@@ -12,6 +27,7 @@ def contract_prompt(
     *,
     read_tool: str = "view",
     artifact_prefix: str = "apmx_artifacts.",
+    member: bool = False,
 ) -> str:
     reading = (
         "Use view to read; apply_patch can write declared artifacts. "
@@ -39,6 +55,10 @@ def contract_prompt(
             "Use only the tools permitted for this run."
         ),
     ]
+    if member:
+        names = json.dumps([check.name for check in plan.contract.checks])
+        sections[1] = MEMBER.format(needs=json.dumps(plan.contract.needs), checks=names)
+    folder = ".apm/member/" if member else ""
     for index, context in enumerate(plan.imported_skills, start=1):
         if context.kind == "skill":
             continue
@@ -47,7 +67,7 @@ def contract_prompt(
             f"({context.kind} {json.dumps(context.context_name or context.name)}, "
             f"version {json.dumps(context.version)}, source sha256 {context.source_digest}):\n"
             f"{context.content}\n"
-            f"Read-only context files: {context_directory(context, index)}/ "
+            f"Read-only context files: {folder}{context_directory(context, index)}/ "
             f"(resources: {json.dumps([item.relative_path for item in context.resources])}).\n"
             "End imported context."
         )

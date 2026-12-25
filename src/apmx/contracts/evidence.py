@@ -472,6 +472,8 @@ def _producer_stages() -> tuple[str | None, dict[str, dict]]:
             }
             for stage in data["stages"]
         }
+        for stage in stages.values():
+            stage.get("member", {}).pop("checked", None)  # the checks run here now
         return str(data["receiptSha256"]), stages
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ContractError(
@@ -484,7 +486,7 @@ def _member(attempts: list[RunResult], documents: dict[str, dict]) -> dict:
     rows = [(run.run_id, documents[run.run_id]["member"]) for run in attempts]
     first = rows[0][1]
     return {
-        **{key: first[key] for key in ("name", "manager", "page_sha256", "brief")},
+        **{key: first[key] for key in ("name", "manager", "page_sha256", "brief", "checked")},
         "attempts": [{"run": run, "mail": row["mail"], "hooks": row["hooks"]} for run, row in rows],
     }
 

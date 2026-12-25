@@ -6,6 +6,7 @@ these hooks and whether an agent uses its mail is for the real tests T3 and T4.
 """
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -25,16 +26,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_artifact_tools import prepared
-from test_chain import caller
 
-from apmx.contracts import workspace
-from apmx.contracts.git_export import write_file
 from apmx.contracts.models import ContractError
-from apmx.runtime.artifact_mcp import ArtifactServer
-from apmx.runtime.artifact_tools import capture_exports
 
-__all__ = ["caller", "prepared"]
 ROOT = Path(__file__).resolve().parents[3]
 # Without `--member` in APMX every test here must fail, not the collection of this file.
 try:
@@ -73,11 +67,13 @@ inboxes:
 You are {name}, a unit of the shop program. PAGE-TEXT
 """
 CHECK = (
-    "import sys\nfrom pathlib import Path\n"
+    "import os, sys\nfrom pathlib import Path\n"
+    "assert 'made-up value' not in os.environ.values()\n"
     "text = Path(sys.argv[1]).read_text()\n"
     "print('CHECK-OUTPUT', text[:3])\n"
     "raise SystemExit(0 if text.startswith('good') else 1)\n"
 )
+GIT = ("git", "-c", "user.name=lead", "-c", "user.email=lead@example.invalid")
 GOOD, BAD = ["write", ["result.txt", "good\n"]], ["write", ["result.txt", "bad\n"]]
 
 
@@ -106,10 +102,10 @@ class Team:
     def __init__(self, root: Path, *starts: list, budget: str = "", hooks: bool = True) -> None:
         self.root = root.resolve()
         # APMX must treat this folder's name as a name, never as shell text.
-        self.project = self.root / "it's $HOME `touch owned`"
+        self.main, self.project = self.root / "main", self.root / "it's $HOME `touch owned`"
         self.api, self.records = self.root / "org/members/api", self.root / "records"
         self.tools = self.root / "tools"
-        for folder in (self.project / "checks", self.api / "brief/atlas", self.records, self.tools):
+        for folder in (self.main / "checks", self.api / "brief/atlas", self.records, self.tools):
             folder.mkdir(parents=True)
         self.inbox, self.manager = self.api / "inbox.db", self.root / "org/inbox.db"
         with closing(sqlite3.connect(self.manager)) as db:
@@ -121,20 +117,41 @@ class Team:
         (self.tools / "copilot").write_text(f"#!{sys.executable} -B\n{STAND_IN.read_text()}")
         (self.tools / "copilot").chmod(0o755)
         self.plan(*starts, hooks=hooks)
-        (self.project / "notes.md").write_text("INPUT\n")
-        (self.project / "checks/check.py").write_text(CHECK)
-        self.contract("job", "notes.md", "result.txt", budget)
+        (self.main / "notes.md").write_text("INPUT\n")
+        (self.main / "checks/check.py").write_text(CHECK)
+        subprocess.run(["git", "init", "-qb", "main", self.main], check=True)
+        subprocess.run(
+            [*GIT, "-C", self.main, "commit", "-q", "--allow-empty", "-m", "0"], check=True
+        )
+        add = ["git", "-C", self.main, "worktree", "add", "-qb", "work", self.project]
+        subprocess.run(add, check=True)
+        for name in ("notes.md", "checks"):
+            (self.main / name).rename(self.project / name)
+        self.contract("job.contract.md", budget)
+        (self.project / ".gitignore").write_text(".apm/\n")
+        self.commit("Start")
+
+    def git(self, *arguments: str) -> str:
+        done = subprocess.run(
+            [*GIT, "-C", self.project, *arguments], capture_output=True, check=True
+        )
+        return done.stdout.decode().strip()
+
+    def commit(self, text: str) -> None:
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "-m", text)
 
     def plan(self, *starts: list, hooks: bool = True) -> None:
         for path in self.records.iterdir():
             path.unlink()
         (self.records / "plan.json").write_text(json.dumps({"starts": starts, "hooks": hooks}))
 
-    def contract(self, name: str, needs: str, produces: str, budget: str = "") -> None:
-        check = json.dumps(shlex.join([sys.executable, "-B", "checks/check.py", produces]))
-        (self.project / f"{name}.contract.md").write_text(
-            f"---\nneeds: {needs}\nproduces: {produces}\n{budget}verify:\n  good: {check}\n---\n"
-            f"Write {produces}. CONTRACT-TEXT\n"
+    def contract(self, name: str, budget: str = "", produces: str = "changes.diff") -> None:
+        check = shlex.join([sys.executable, "-B", "checks/check.py", "result.txt"])
+        check = json.dumps(f"git apply changes.diff && {check}")
+        (self.project / name).write_text(
+            f"---\nneeds: notes.md\nproduces: {produces}\n{budget}verify:\n  good: {check}\n---\n"
+            "Write result.txt. CONTRACT-TEXT\n"
         )
 
     def start(self, *arguments: str, page: Path | None | bool = True) -> subprocess.Popen:
@@ -147,6 +164,8 @@ class Team:
             "STAND_IN": str(self.records),
             # Nothing listens there: hooks and `post` must not go through a proxy.
             "HTTP_PROXY": "http://127.0.0.1:9",
+            "MADE_UP_API_KEY": "made-up value",
+            "COPILOT_GITHUB_TOKEN": "made-up value",
         }
         options = ["--member", str(self.page if page is True else page)] if page else []
         return subprocess.Popen(
@@ -173,7 +192,7 @@ class Team:
             time.sleep(0.02)
 
     def folders(self) -> list[Path]:
-        found = (self.project / ".apm/runs").glob("*/record.json")
+        found = (self.api / "base/.apm/runs").glob("*/record.json")
         return sorted(
             (path.parent for path in found),
             key=lambda folder: json.loads((folder / "record.json").read_bytes())["created_at"],
@@ -211,7 +230,7 @@ def steered(tmp_path_factory):
     }
     team = Team(
         tmp_path_factory.mktemp("steered"),
-        [["tool"], GOOD],
+        [["tool"], GOOD, ["patch"]],
         [
             ["tool"],
             ["say", "working"],
@@ -273,7 +292,7 @@ def test_the_agent_starts_with_its_page_brief_rules_and_all_earlier_mail(steered
     assert "ATLAS-TEXT" not in prompt and str(steered.team.manager) not in prompt
     # A row never moves back; it is handed over again because of its receiver.
     assert rows(steered.team.inbox, "body LIKE 'OLD-MAIL%'")[0]["state"] == "claimed"
-    files = steered.team.folders()[-1] / "producer/.apm/member"
+    files = steered.team.project / ".apm/member"
     assert (files / "member.md").read_bytes() == steered.team.page.read_bytes()
     assert (files / "brief/unit.md").exists()
     assert (files / "brief/atlas/map.md").read_text() == "ATLAS-TEXT\n"
@@ -290,24 +309,14 @@ def test_an_open_question_is_answered_before_the_agent_ends(steered) -> None:
 
 
 def test_without_member_nothing_is_added_and_the_fingerprint_is_the_same(steered) -> None:
-    team, plain, seen = steered.team, steered.plain, steered.seen
-    first, second = team.folders()
-
-    def alike(value: object, folder: Path) -> str:
-        return json.dumps(value).replace(folder.name, "RUN")
-
-    assert list(plain["servers"]) == ["apmx_artifacts"] and plain["hooks"] is False
-    assert "member" not in team.record(0) and not (first / "member").exists()
+    team, plain = steered.team, steered.plain
+    (first,) = (team.project / ".apm/runs").iterdir()
+    assert list(plain["servers"]) == ["apmx_artifacts"] and "--sandbox" not in plain["arguments"]
+    assert "Do not run checks or shell commands" in plain["prompt"]
+    assert not (first / "member").exists()
     assert "member" not in stages(first / "receipt.intoto.jsonl")[0]
-    assert alike(seen["prompt"], second).startswith(alike(plain["prompt"], first)[:-1])
-    added = json.loads(alike(seen["arguments"], second))
-    for word in json.loads(alike(plain["arguments"], first)):
-        if word != plain["prompt"]:
-            added.remove(word)
-    added = [word for word in added if "CONTRACT-TEXT" not in word]
-    assert added[:-1] == ["apmx_member-post", "--allow-tool", "apmx_member(post)", "--session-id"]
     assert fingerprint(first / "receipt.intoto.jsonl") == fingerprint(
-        second / "receipt.intoto.jsonl"
+        team.folders()[-1] / "receipt.intoto.jsonl"
     )
 
 
@@ -315,7 +324,9 @@ def test_apmx_reports_start_and_end_itself(steered) -> None:
     started, done = steered.team.reports()
     folder = steered.team.folders()[-1]
     assert (started["kind"], done["kind"]) == ("status", "done")
-    assert f"working copy: {folder / 'producer'}" in started["body"]
+    assert f"worktree: {steered.team.project}, branch work" in started["body"]
+    commit, base = (steered.team.git("rev-parse", name) for name in ("HEAD", "HEAD~1"))
+    assert f"commit: {commit} on branch work, base {base}" in done["body"]
     assert f"agent {steered.seen['pid']}" in started["body"] and str(folder) in started["body"]
     assert str(folder / "receipt.intoto.jsonl") in done["body"] and "files: 1" in done["body"]
     assert "never reached the member: 0" in done["body"]
@@ -340,9 +351,12 @@ def test_the_record_and_the_receipt_say_what_happened_to_the_mail(steered) -> No
     (stage,) = stages(folder / "receipt.intoto.jsonl")
     assert (stage["member"]["name"], stage["member"]["manager"]) == ("api", "lead")
     assert stage["member"]["attempts"][0]["mail"]["sha256"] == digest
+    assert "no proof" in stage["member"]["checked"]
+    for line in (folder / "receipt.intoto.jsonl").read_bytes().splitlines():
+        assert str(team.root).encode() not in base64.b64decode(json.loads(line)["payload"])
     assert [path.name for path in (folder / "outputs").rglob("*")] == ["result.txt"]
     last = json.loads((team.api / "last-run.json").read_text())
-    assert last["run"] == str(folder) and last["agent"] is None
+    assert last["session"] == steered.seen["session"] and last["agent"] is None
 
 
 def test_mail_during_a_subagents_work_waits_for_the_main_agent(tmp_path) -> None:
@@ -375,7 +389,7 @@ def test_mail_during_a_subagents_work_waits_for_the_main_agent(tmp_path) -> None
     assert child.returncode == 0, output
     assert states == ["new"]
     seen, folder = team.seen(), team.folders()[-1]
-    assert seen["only our plug-in"] == "true" and seen["hooks"] is True
+    assert "agents" not in seen["home"]
     assert "failed hooks" not in seen and seen["subagent"] == []
     (told,) = seen["told"]
     assert "NEWS-FOR-THE-MAIN-AGENT" in told
@@ -386,32 +400,6 @@ def test_mail_during_a_subagents_work_waits_for_the_main_agent(tmp_path) -> None
     briefs = [path.read_text() for path in (folder / "subagents/briefs").iterdir()]
     assert briefs == ["SUBAGENT-BRIEF"] and "NEWS" not in events
     assert stages(folder / "receipt.intoto.jsonl")[0]["member"]["name"] == "api"
-
-
-@pytest.mark.parametrize("is_member", [True, False])
-def test_only_a_member_can_export_again_after_a_change(prepared, is_member) -> None:
-    plan, snapshot, store, context = prepared
-    if is_member:
-        (store.directory / "member").mkdir()
-    server = ArtifactServer(context)
-
-    def export(answer: int) -> bool:
-        write_file(context, "src/calc.py", f"def answer():\r\n    return {answer}\r\n")
-        call = {"name": "export_changes", "arguments": {"output": "changes.diff"}}
-        return "isError" not in server.call(call)
-
-    write_file(context, "implementation.md", "Proposed code update.\n")
-    assert export(2)
-    assert export(3) is is_member
-    artifact = workspace.capture_output(
-        snapshot, plan.contract.produces, store.directory, plan.limits
-    )
-    if not is_member:
-        with pytest.raises(ContractError):
-            capture_exports(store.directory, artifact, snapshot, plan.limits)
-        return
-    assert len(capture_exports(store.directory, artifact, snapshot, plan.limits)) == 1
-    assert b"+    return 3\r\n" in (snapshot.producer / "changes.diff").read_bytes()
 
 
 def test_a_question_past_its_time_continues_with_the_default(tmp_path) -> None:
@@ -469,9 +457,15 @@ def test_a_later_attempt_gets_the_same_page_and_all_mail_and_the_checks_stay(tmp
     (team.records / "posted").touch()
     output = child.communicate(timeout=90)[0].decode()
     assert child.returncode == 0, output
-    prompt = team.seen(2)["prompt"]
-    for text in ("PAGE-TEXT", "UNIT-TEXT", "The contract now accepts", "FROM-THE-FIRST"):
-        assert text in prompt
+    first, second = team.seen(1), team.seen(2)
+    assert second["session"] == first["session"] and second["goes on"]
+    assert "Failed: good" in second["prompt"] and "CHECK-OUTPUT bad" in second["prompt"]
+    # The session knows these, and the files are there again.
+    for text in ("CONTRACT-TEXT", "PAGE-TEXT", "The contract now accepts", "FROM-THE-FIRST"):
+        assert text not in second["prompt"]
+    files = team.project / ".apm/member"
+    assert "UNIT-TEXT" in (files / "brief/unit.md").read_text()
+    assert "FROM-THE-FIRST" in (files / "mail.jsonl").read_text()
     first, second = team.record(0), team.record(1)
     assert [run["result"]["outcome"]["exit_code"] for run in (first, second)] == [20, 0]
     assert first["source"]["sha256"] == second["source"]["sha256"]
@@ -485,40 +479,20 @@ def test_a_later_attempt_gets_the_same_page_and_all_mail_and_the_checks_stay(tmp
         "done",
     ]
     assert "failed checks: good" in texts[1] and "CHECK-OUTPUT bad" in texts[1]
-    assert "another attempt follows" in texts[1]
-    (receipt,) = (team.project / ".apm/controllers").glob("*/receipt.intoto.jsonl")
+    assert "the same agent goes on" in texts[1]
+    (receipt,) = (team.api / "base/.apm/controllers").glob("*/receipt.intoto.jsonl")
     attempts = stages(receipt)[0]["member"]["attempts"]
     assert [attempt["mail"]["sent"] for attempt in attempts] == [1, 0]
 
 
-def test_a_run_without_another_attempt_reports_the_rejection_once(tmp_path) -> None:
-    team = Team(tmp_path, [["tool"], BAD])
-    code, output = team.run()
-    assert code == 20, output
-    started, rejected = team.reports()
-    assert started["kind"] == rejected["kind"] == "status"
-    assert "the run ends with exit code 20" in rejected["body"]
-
-
-def test_every_contract_of_a_factory_is_the_member_and_check_keeps_the_facts(tmp_path) -> None:
-    team = Team(
-        tmp_path,
-        [["tool"], GOOD],
-        [["tool"], ["write", ["second.txt", "good\n"]]],
-    )
-    team.contract("next", "result.txt", "second.txt")
-    put(team.inbox, "api", "FOR-ALL-CONTRACTS")
+def test_check_keeps_the_facts_of_a_member(tmp_path) -> None:
+    team = Team(tmp_path, [["tool"], GOOD])
     code, output = team.run(".", "--allow-unproven-inputs")
     assert code == 0, output
-    for number in (1, 2):
-        assert "PAGE-TEXT" in team.seen(number)["prompt"]
-        assert "FOR-ALL-CONTRACTS" in team.seen(number)["prompt"]
-    (receipt,) = (team.project / ".apm/chains").glob("*/receipt.intoto.jsonl")
-    assert [stage["member"]["name"] for stage in stages(receipt)] == ["api", "api"]
-
+    (receipt,) = (team.api / "base/.apm/chains").glob("*/receipt.intoto.jsonl")
     fresh = tmp_path / "fresh"
     (fresh / "checks").mkdir(parents=True)
-    for name in ("notes.md", "job.contract.md", "next.contract.md", "checks/check.py"):
+    for name in ("notes.md", "job.contract.md", "checks/check.py"):
         (fresh / name).write_bytes((team.project / name).read_bytes())
 
     def apmx(*arguments: str) -> str:
@@ -535,7 +509,9 @@ def test_every_contract_of_a_factory_is_the_member_and_check_keeps_the_facts(tmp
 
     apmx("check", str(receipt), str(fresh))
     (checked,) = (fresh / ".apm/chains").glob("*/receipt.intoto.jsonl")
-    assert stages(checked)[0]["member"] == stages(receipt)[0]["member"]
+    expected = stages(receipt)[0]["member"]
+    del expected["checked"]  # these checks ran here
+    assert stages(checked)[0]["member"] == expected
     text = apmx("audit", str(checked), "--explain", "stages")
     assert "member api, reports to lead (reported by the producer)" in text
 
@@ -554,6 +530,7 @@ def test_waiting_for_an_answer_leaves_time_for_a_slow_check(tmp_path) -> None:
         budget="budget:\n  max_attempts: 1\n  max_seconds: 16\n",
     )
     (team.project / "checks/check.py").write_text(f"import time\ntime.sleep(4)\n{CHECK}")
+    team.commit("A slow check")
     code, output = team.run()
     assert code == 0, output
 
@@ -608,7 +585,8 @@ def alive(pid: int) -> bool:
 
 
 def test_after_a_crash_the_old_agent_is_stopped_and_its_mail_comes_again(tmp_path) -> None:
-    team = Team(tmp_path, [["tool"], ["say", "told"], ["until", "never"]])
+    half = ["write", ["half.txt", "half\n"]]
+    team = Team(tmp_path, [["tool"], half, ["say", "told"], ["until", "never"]])
     child = team.start("job.contract.md")
     agent = None
     try:
@@ -622,15 +600,24 @@ def test_after_a_crash_the_old_agent_is_stopped_and_its_mail_comes_again(tmp_pat
         child.wait(10)
         assert alive(agent)
         first = team.folders()[0]
-        assert json.loads((team.api / "last-run.json").read_text())["run"] == str(first)
+        assert json.loads((team.api / "last-run.json").read_text())["agent"]["pid"] == agent
         assert (first / "member/member.md").exists()
         with closing(sqlite3.connect(team.inbox, isolation_level=None)) as db:
             db.execute("UPDATE messages SET state='claimed'")
+        put(team.inbox, "api", "NEW-SINCE")
+        session = team.seen()["session"]
         team.plan([["tool"], GOOD])
         code, output = team.run()
         assert code == 0, output
         assert not alive(agent)
-        assert "CLAIMED-THEN-LOST" in team.seen()["prompt"]
+        seen = team.seen()
+        assert seen["session"] == session and seen["goes on"]
+        assert "An earlier run" in seen["prompt"] and "NEW-SINCE" in seen["prompt"]
+        # The killed agent may have forgotten what it got last.
+        assert "CLAIMED-THEN-LOST" in seen["prompt"] and "Mail so far" in seen["prompt"]
+        assert "CLAIMED-THEN-LOST" in (team.project / ".apm/member/mail.jsonl").read_text()
+        assert (team.project / "half.txt").exists()
+        assert team.git("diff", "--name-only", "HEAD~1").split() == ["half.txt", "result.txt"]
         started = [row["body"] for row in team.reports() if row["body"].startswith("started")]
         assert f"left from an earlier run was stopped: process {agent}" in started[-1]
     finally:
@@ -657,6 +644,26 @@ def test_only_the_recorded_process_is_stopped(tmp_path) -> None:
         assert member.stop_leftover(record) == sleeper.pid
     finally:
         sleeper.kill()
+
+
+def test_a_copilot_that_outlives_its_launcher_is_stopped(tmp_path) -> None:
+    code = "import subprocess,sys; subprocess.Popen(['sh', '-c', 'sleep 60; :', sys.argv[1]])"
+    record = tmp_path / "last-run.json"
+    for session, known in (("the-session", True), ("another", False)):
+        launcher = subprocess.Popen([sys.executable, "-c", code, session], start_new_session=True)
+        launcher.wait(20)
+        agent = {"pid": launcher.pid, "started": "before"}
+        record.write_text(json.dumps({"agent": agent, "session": "the-session"}))
+        try:
+            if known:
+                assert member.stop_leftover(record) == launcher.pid
+                assert member._living(launcher.pid) == []
+            else:
+                with pytest.raises(ContractError, match="can't be proved"):
+                    member.stop_leftover(record)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(launcher.pid, signal.SIGKILL)
 
 
 BAD_PAGES = {

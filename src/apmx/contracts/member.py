@@ -12,27 +12,35 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..runtime import mailbox, member_agent
 from ..utils.atomic_io import atomic_write_text
-from ..utils.file_capture import open_readonly_nofollow
+from ..utils.file_capture import open_readonly_nofollow, open_regular
 from ..utils.yaml_io import FrontmatterSourceError, load_frontmatter_document
+from .git_change import changed_paths, control_files, make_patch
 from .models import (
+    Artifact,
+    ArtifactSet,
     BaselineSnapshot,
     ContractError,
+    ContractLimits,
+    ContractSource,
+    LeafContract,
     LeafPlan,
     Outcome,
     ProcessObservation,
     RunResult,
 )
 from .subagents import SubagentLog
+from .worktree import Worktree
 
 FOLDER = member_agent.FOLDER
 LAST_RUN = "last-run.json"
@@ -41,6 +49,7 @@ PAGE_BYTES = 64 * 1024
 # Linux takes at most this much in one program argument, and the prompt is one.
 ARGUMENT_BYTES = 128 * 1024 - 1
 MAIL_ROOM = 24 * 1024
+TAIL = 2000
 STOP_SECONDS = 6
 UNKNOWN = "unknown"
 UNUSABLE = member_agent.UNUSABLE
@@ -209,6 +218,22 @@ def _wait_gone(pgid: int, seconds: float) -> list[int]:
     return left
 
 
+def _in_session(pids: list[int], session: object) -> bool:
+    """Copilot's launcher may die before Copilot itself, whose arguments name the session.
+
+    One such process proves the whole group: its number stays taken while anyone is in it.
+    """
+    if not session or not pids:
+        return False
+    found = subprocess.run(
+        ("ps", "-ww", "-o", "args=", "-p", ",".join(map(str, pids))),
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    return str(session).encode() in found.stdout
+
+
 def stop_leftover(record: Path) -> int | None:
     """Stop the agent of a run that died, if it still works. Never stop anything else."""
     from . import process
@@ -217,7 +242,8 @@ def stop_leftover(record: Path) -> int | None:
         return None
     try:
         with os.fdopen(open_readonly_nofollow(record), "rb") as source:
-            agent = json.loads(source.read())["agent"]
+            last = json.loads(source.read())
+            agent = last["agent"]
         if agent is None:
             return None
         pid, started = agent["pid"], agent["started"]
@@ -225,25 +251,26 @@ def stop_leftover(record: Path) -> int | None:
             raise ValueError("no such agent")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise _refuse(
-            f"{record} is not readable. Make sure that no agent of the last run is still working, "
-            "then remove this file."
+            f"{record} is not readable. It says where this member's work began. Restore it, or "
+            "start new work with a new member's folder and a new worktree."
         ) from exc
     now = _born(pid)
     if now is not None and started == UNKNOWN:
         raise _refuse(
             f"Process {pid} may be the agent of this member's last run, but that can't be proved. "
-            f"If it is, stop it. Then remove {record}."
+            f'If it is, stop it. If not, write null for "agent" in {record}.'
         )
     if now is not None and now != started:
         return None  # The number belongs to a new process, so the old group is gone.
     if now is None:
         # The agent has ended. What it had started should end by itself.
-        if left := _wait_gone(pid, 3):
+        if not (left := _wait_gone(pid, 3)):
+            return None
+        if not _in_session(left, last.get("session")):
             raise _refuse(
                 f"Processes {', '.join(map(str, left))} seem to be left from the last run of this "
                 "member, but that can't be proved. Stop them, then start again."
             )
-        return None
     for selected, seconds in ((signal.SIGTERM, STOP_SECONDS), (signal.SIGKILL, 3)):
         if not _living(pid):
             return pid
@@ -257,7 +284,12 @@ def stop_leftover(record: Path) -> int | None:
 
 
 class Member:
-    """One `apmx` run as a member: the page, the lock and the reports to the manager."""
+    """One `apmx` run as a member: the page, the worktree, the locks and the reports.
+
+    The agent's shell can write its worktree, Copilot's folder and the shared temporary folder.
+    So everything APMX relies on lies in the member's folder: `base`, with the run folders in
+    it, and `tmp`, where packages are unpacked.
+    """
 
     def __init__(self, page: Page, factory: str, warn: Callable[[str], None]) -> None:
         self.page, self.factory, self.warn = page, factory, warn
@@ -272,41 +304,126 @@ class Member:
         self.receipt: Path | None = None
         self.rejected_last = False
         self.reason: str | None = None
-        self.unheard = 0
-        self._lock = self._take_lock()
+        self.unheard = self.attempts = 0
+        self.findings: dict[str, str] = {}
+        self.commit = self.left = ""
+        self.again = self.base_moved = False
+        self.folder = page.path.parent.resolve()
+        self.base, self.temporary = self.folder / "base", self.folder / "tmp"
+        self.environment = dict(os.environ)
+        self.root = root = Path.cwd().resolve()
+        if self.folder.is_relative_to(root):
+            raise _refuse(f"The member's folder must lie outside the worktree: {self.folder}")
+        self._locks: list[int] = []
         try:
+            self._lock(self.folder, "as this member. Each member needs its own folder")
+            self._lock(root, "in this worktree. Each member needs its own")
             for place in {page.inbox, *page.inboxes.values()}:
                 mailbox.connect(place).close()
             self.stopped = stop_leftover(self.folder / LAST_RUN)
+            self.last = self._last_run()
+            shutil.rmtree(self.temporary, ignore_errors=True)
+            self.temporary.mkdir(mode=0o700)
+            last = self.last.get("work")
+            self.work, self.returned = Worktree.enter(root, page.name, last, self.scratch)
+            self.base_moved = self.returned and last["base"] != self.work.base
+            self._prepare()
         except UNUSABLE as exc:
-            os.close(self._lock)
-            raise _refuse(f"An inbox of the member's page cannot be used: {exc}") from exc
+            self._unlock()
+            raise _refuse(f"The member's folder or an inbox cannot be used: {exc}") from exc
         except BaseException:
-            os.close(self._lock)
+            self._unlock()
             raise
 
     @property
-    def folder(self) -> Path:
-        return self.page.path.parent
+    def scratch(self) -> Path:
+        """APMX's own Git folder for the worktree's files."""
+        return self.temporary / "git"
 
-    def _take_lock(self) -> int:
+    def _last_run(self) -> dict:
+        path = self.folder / LAST_RUN
+        return json.loads(path.read_bytes()) if path.exists() else {}
+
+    def _prepare(self) -> None:
+        """From here on APMX works in its copy of the base and with its own temporary folder."""
+        self.work.place_base(self.base)
+        (self.base / ".apm/runs").mkdir(parents=True, exist_ok=True)
+        os.environ["TMPDIR"] = tempfile.tempdir = str(self.temporary)
+        os.chdir(self.base)
+
+    def _unlock(self) -> None:
+        while self._locks:
+            os.close(self._locks.pop())
+
+    def release(self) -> None:
+        """Leave everything as this run found it, so that another one can start in this process."""
+        os.chdir(self.root)
+        os.environ.clear()
+        os.environ.update(self.environment)
+        tempfile.tempdir = None
+        shutil.rmtree(self.temporary, ignore_errors=True)
+        self._unlock()
+
+    def _lock(self, folder: Path, what: str) -> None:
         """The system frees this lock when APMX ends, however it ends. No file can go stale."""
         import fcntl
 
-        handle = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        self._locks.append(handle)
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            os.close(handle)
             raise _refuse(
-                f"Another apmx run is working as this member. Each member needs its own folder: "
-                f"{self.folder}",
-                code="member_running",
+                f"Another apmx run is working {what}: {folder}", code="member_running"
             ) from exc
-        except OSError as exc:
-            os.close(handle)
-            raise _refuse(f"The member's folder cannot be locked: {exc}") from exc
-        return handle
+
+    def inside(self, selection: str | None) -> str | None:
+        """A full path into the worktree would read what the agent can write."""
+        path = Path(selection or "").expanduser()
+        if path.is_absolute() and path.resolve().is_relative_to(self.root):
+            raise _refuse(
+                "Give the factory's path relative to the worktree. APMX reads it from the base commit."
+            )
+        return selection
+
+    def local_factory(self, root: Path, limits: ContractLimits) -> ContractSource | None:
+        """A factory in a folder of the repository works on the whole repository."""
+        from ..install.contract_source_validation import source_hash
+
+        if root == self.base:
+            return None
+        if not root.is_relative_to(self.base):
+            raise _refuse("A member's factory lies in its repository, or comes with --from.")
+        return ContractSource(root, ".", package_hash=source_hash(root, limits), imports_root=root)
+
+    def admit(self, contracts: tuple[LeafContract, ...]) -> None:
+        if len(contracts) != 1 or len(contracts[0].outputs) != 1:
+            raise _refuse("A member works on one contract, which produces one patch.")
+        if not contracts[0].output_label.endswith((".diff", ".patch")):
+            raise _refuse(
+                "A member's contract produces one patch, such as `produces: changes.diff`, not "
+                f"{contracts[0].output_label}."
+            )
+
+    def conversation(self, contract: str) -> tuple[str, bool]:
+        """The agent's session about this contract, if Copilot still has it. Else a new one.
+
+        Copilot gives a resumed session the rights its record lists. Our launches ask nobody, so
+        a record that grants anything is not genuine.
+        """
+        session = self.last.get("session")
+        if session and self.returned and self.last.get("contract") == contract:
+            place = self.folder / "copilot/session-state" / session
+            if not (place.is_symlink() or place.parent.is_symlink()):
+                with suppress(OSError), open_regular(place / "events.jsonl") as source:
+                    if _usable(source):
+                        return session, True
+        return str(uuid.uuid4()), False
+
+    def signature(self, result: RunResult) -> tuple[str, str]:
+        """The files and why they were not accepted. The same pair again means no progress."""
+        reasons = "\n".join(check.reason for check in result.checks if check.normalized != 0)
+        return self.left, re.sub(r"[0-9a-f]{12,}", "", reasons)  # commits differ, files don't
 
     def report(self, kind: str, text: str, *, seconds: float = 10) -> None:
         """Tell the manager a fact that APMX saw. A failure is shown and never stops the run."""
@@ -318,12 +435,16 @@ class Member:
             self.warn(f"APMX could not report to {manager}: {exc}")
 
     def rejected(self, result: RunResult, *, again: bool) -> None:
-        failed = [check.name for check in result.checks if check.normalized != 0]
-        lines = [f"attempt rejected. failed checks: {', '.join(failed)}"]
-        for name in failed:
-            lines.append(f"end of the output of {name}: {_tail(result.run_directory, name)}")
+        self.findings = {
+            check.name: _output(result.run_directory, check.name) or check.reason
+            for check in result.checks
+            if check.normalized != 0
+        }
+        lines = [f"attempt rejected. failed checks: {', '.join(self.findings)}"]
+        for name, text in self.findings.items():
+            lines.append(f"end of the output of {name}: {text[-TAIL:]}")
         if again:
-            lines.append("another attempt follows, with the same page and all mail")
+            lines.append("the same agent goes on in the same worktree")
         else:
             code = int(Outcome.REJECTED)
             lines.append(f"no other attempt follows; the run ends with exit code {code}")
@@ -348,12 +469,17 @@ class Member:
 
     def leave(self, error: BaseException | None, result: object) -> None:
         """The last report. Called once, however the run ended."""
+        if self.again:
+            return
         try:
             code = getattr(error, "exit_code", 1 if error else 0)
             if code == 0 and self.receipt is not None:
                 outputs = self.receipt.parent / "outputs"
                 files = sum(1 for path in outputs.rglob("*") if path.is_file())
                 lines = [f"done. receipt: {self.receipt}", f"files: {files}"]
+                lines.append(
+                    f"commit: {self.commit} on branch {self.work.branch}, base {self.work.base}"
+                )
                 self.report("done", "\n".join([*lines, *self._never_heard()]))
             elif code != int(Outcome.REJECTED) or not self.rejected_last:
                 # A refusal is handled before the exit, which then carries it as its context.
@@ -364,7 +490,7 @@ class Member:
                 lines = [f"stopped. reason: {reason}", f"exit code: {code}"]
                 self.report("bug", "\n".join([*lines, *self._never_heard()]))
         finally:
-            os.close(self._lock)
+            self.release()
 
 
 def _exits() -> tuple[type[BaseException], ...]:
@@ -373,14 +499,43 @@ def _exits() -> tuple[type[BaseException], ...]:
     return (Exit, SystemExit)
 
 
-def _tail(run_directory: Path, check: str) -> str:
-    """The last lines of one check, from the end of the transcript."""
-    with suppress(OSError), (run_directory / "transcript.log").open("rb") as source:
-        source.seek(max(0, source.seek(0, os.SEEK_END) - 256 * 1024))
-        prefix = f"  Check {check} "
-        lines = source.read().decode("utf-8", "replace").splitlines()
-        return "\n".join(line for line in lines if line.startswith(prefix))[-2000:]
-    return "not available"
+def _usable(record: Iterable[bytes]) -> bool:
+    """Has the session its task, and no rights beyond those of its launch?"""
+    asked, harmless = False, {"reset", "urlsRevoked", "removedApprovals", "denials"}
+    for line in record:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue  # cut off by a crash
+        except RecursionError:
+            return False
+        kind = event.get("type") if isinstance(event, dict) else None
+        asked |= kind == "user.message"
+        if kind == "session.permission_grants_recorded":
+            data = event.get("data")
+            if not isinstance(data, dict) or not data.keys() <= harmless:
+                return False
+    return asked
+
+
+def _output(run_directory: Path, check: str) -> str:
+    """What one check printed, from APMX's transcript."""
+    with suppress(OSError):
+        lines = (run_directory / "transcript.log").read_text("utf-8", "replace").splitlines()
+        return "\n".join(line for line in lines if line.startswith(f"  Check {check} "))
+    return ""
+
+
+def _empty_folder(workspace: Path) -> Path:
+    """The agent may have put anything in this place, even a link to somewhere else."""
+    for path in (workspace / ".apm", workspace / FOLDER):
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+    if (workspace / FOLDER).exists():
+        shutil.rmtree(workspace / FOLDER)
+    (workspace / FOLDER).mkdir(parents=True)
+    (workspace / FOLDER / ".gitignore").write_text("*\n", "ascii")
+    return workspace / FOLDER
 
 
 def join(location: str, *, harness: str, factory: str, warn: Callable[[str], None]) -> Member:
@@ -399,21 +554,17 @@ def join(location: str, *, harness: str, factory: str, warn: Callable[[str], Non
 class Seat:
     """The member in one attempt: its files, prompt and tools, and what APMX saw of its mail."""
 
-    server = member_agent.SERVER
-    tool = f"{server}-{member_agent.TOOL}"
-    permission = f"{server}({member_agent.TOOL})"
-
     def __init__(
         self, member: Member, plan: LeafPlan, snapshot: BaselineSnapshot, directory: Path
     ) -> None:
         self.member, self.page, self.plan, self.snapshot = member, member.page, plan, snapshot
         self.run, self.state = directory, directory / "member"
-        self.files = snapshot.producer / FOLDER
-        self.attempt = snapshot.repair.attempt if snapshot.repair else 1
-        self.session = str(uuid.uuid4())
+        member.attempts += 1
+        self.session, self.goes_on = member.conversation(plan.contract.source_digest)
+        self.follows = self.goes_on and member.attempts > 1
         self.at_start = {"in": 0, "out": 0}
         self.state.mkdir(mode=0o700)
-        self.files.mkdir(parents=True)
+        self.files = _empty_folder(snapshot.producer)
         page = self.page
         self.mail = member_agent.Mail(
             page.name,
@@ -430,13 +581,19 @@ class Seat:
         # The end hook answers in time by itself. Copilot's timers can't hold more than 24 days.
         self.hooks = {"postToolUse": hook("tool", 60), "agentStop": hook("end", 2_000_000)}
         self.servers = {
-            self.server: {
+            member_agent.SERVER: {
                 "type": "http",
                 "url": self.mail.url("mcp"),
                 "tools": [member_agent.TOOL],
             }
         }
         try:
+            for name, text in member.findings.items():
+                (self.files / "checks").mkdir(exist_ok=True)
+                (self.files / f"checks/{name}.txt").write_text(text + "\n", "utf-8")
+            for entry in snapshot.files:
+                if entry.relative_path.startswith("_apmx_context/"):
+                    _copy(snapshot.root / entry.relative_path, self.files / entry.relative_path)
             for folder in (self.state, self.files):
                 (folder / "member.md").write_bytes(self.page.raw)
             if member.brief is None:
@@ -464,11 +621,17 @@ class Seat:
         member.kept_brief = kept
 
     def _place_mail(self) -> None:
-        """All mail so far, both ways and in any state: a run that died may have claimed it."""
+        """All mail so far, both ways and in any state: a run that died may have claimed it.
+
+        Only a later attempt of this process skips old mail: after a crash, Copilot's own record
+        may lack what it got last. All of it is in the file again.
+        """
         name, places = self.page.name, set(self.page.inboxes.values())
         kept, newest, used = self.state / "mail.jsonl", deque(), 0
         inboxes = [mailbox.connect(place) for place in (self.page.inbox, *places)]
+        self.count = 0
         try:
+            new = {message["id"] for message in mailbox.waiting(inboxes[0], name)}
             history = heapq.merge(
                 mailbox.past(inboxes[0], "to", name),
                 *(mailbox.past(other, "from", name) for other in inboxes[1:]),
@@ -481,6 +644,9 @@ class Seat:
                         self.mail.owed = max(self.mail.owed, message["id"])
                     self.at_start[way] += 1
                     target.write(json.dumps({"way": way, "via": "start", **message}) + "\n")
+                    if self.follows and (way == "out" or message["id"] not in new):
+                        continue
+                    self.count += 1
                     size = min(len(message["text"]), member_agent.EXCERPT) + 300
                     newest.append((size, message))
                     used += size
@@ -490,18 +656,21 @@ class Seat:
             for inbox in inboxes:
                 inbox.close()
         _copy(kept, self.files / "mail.jsonl")
-        self.count = sum(self.at_start.values())
         self.newest = [self.mail.one_line(item) for _, item in newest]
 
     def prompt(self, contract: str) -> str:
-        """The contract, then the page, the brief, APMX's rules and the mail so far."""
+        """The contract, then the page, the brief, APMX's rules and the mail so far.
+
+        A session that goes on knows all this. It gets what failed, and new mail.
+        """
         for lines, whole in ((self.newest, True), ([], True), ([], False)):
-            text = "\n".join([contract, *self._sections(lines, whole)])
+            start = [] if self.goes_on else [contract, *self._introduction(whole)]
+            text = "\n".join([*start, *self._news(lines)])
             if len(text.encode("utf-8", "surrogateescape")) <= ARGUMENT_BYTES:
                 break
         return text  # If even the last one is too long, the contract itself is.
 
-    def _sections(self, lines: list[str], whole: bool) -> Iterator[str]:
+    def _introduction(self, whole: bool) -> Iterator[str]:
         yield f"\nYour page in the team (member.md):\n{self.page.text}\nEnd of member.md."
         texts = {name: text for name, text in self.member.briefs.items() if text is not None}
         if whole:
@@ -515,23 +684,36 @@ class Seat:
         yield (
             f"\n{RULES}\nYou can write to: {json.dumps(sorted(self.page.inboxes))}. "
             f"Your page, your brief and the mail so far are also files under {FOLDER}/. Read them "
-            "again if you no longer have them in mind. If mail makes you change files after "
-            "export_changes, export again; for you, a second export replaces the first."
+            "again if you no longer have them in mind."
         )
+
+    def _news(self, lines: list[str]) -> Iterator[str]:
+        findings = self.member.findings
+        if findings:
+            yield (
+                "\nAPMX checked the work in this worktree and did not accept it. Correct it here, "
+                "then end your turn. The checks run again."
+            )
+        elif self.member.base_moved:
+            yield (
+                f"\nYour branch now contains newer work from {self.member.work.target}. APMX took it "
+                "as the new base and read contract and checks from it again. If your work is "
+                "complete, just end your turn; the checks run then."
+            )
+        elif self.member.returned:
+            yield (
+                "\nAn earlier run in this worktree ended before its work was accepted. Its files "
+                "and commits are still here: look at `git status` and `git log`, then go on."
+            )
+        for name, text in findings.items():
+            yield f"\nFailed: {name}\n{text[-TAIL:]}\nAll of it is in {FOLDER}/checks/{name}.txt."
         if self.count:
             missing = self.count - len(lines)
-            head = f"\nMail so far, both ways, oldest first; all of it is in {FOLDER}/mail.jsonl."
+            head = "\nNew mail" if self.follows else "\nMail so far, both ways"
+            head += f", oldest first; all mail is in {FOLDER}/mail.jsonl."
             if missing:
                 head += f" {missing} older messages are only in that file."
             yield "\n".join([head, *lines, "End of mail."])
-
-    def extend(self, plugin: Path) -> None:
-        """Add the hooks and `post` to APMX's private plug-in for this attempt."""
-        manifest = plugin / ".github" / "plugin" / "plugin.json"
-        data = json.loads(manifest.read_bytes())
-        data["mcpServers"].update(self.servers)
-        _save(manifest, data)
-        _save(plugin / "hooks.json", {"version": 1, "hooks": self.hooks})
 
     @contextmanager
     def serve(self, seconds: float, subagents: SubagentLog) -> Iterator[None]:
@@ -546,15 +728,15 @@ class Seat:
 
     def started(self, pid: int) -> None:
         """The agent runs: remember it for the case that APMX dies, and report."""
-        member, snapshot, source = self.member, self.snapshot, self.plan.contract
+        member, source = self.member, self.plan.contract
         try:
             born = _born(pid)
         except (ContractError, OSError):
             born = None
         self._remember({"pid": pid, "started": born or UNKNOWN})
         lines = [
-            f"started attempt {self.attempt}. run folder: {self.run}",
-            f"working copy: {snapshot.producer}",
+            f"started attempt {member.attempts}. run folder: {self.run}",
+            f"worktree: {member.root}, branch {member.work.branch}, base {member.work.base}",
             f"factory: {member.factory}",
             f"contract: {source.path.name} sha256:{source.source_digest}",
             f"processes: apmx {os.getpid()} (kill -INT stops the run), agent {pid}",
@@ -566,17 +748,15 @@ class Seat:
         member.report("status", "\n".join(lines), seconds=2)
 
     def _remember(self, agent: dict | None) -> None:
+        work, self.member.returned = self.member.work, True
+        self.member.last = {
+            "work": work.facts(),
+            "contract": self.plan.contract.source_digest,
+            "session": self.session,
+            "agent": agent,
+        }
         try:
-            _save(
-                self.member.folder / LAST_RUN,
-                {
-                    "schema": "apmx-member-run/1",
-                    "run": str(self.run),
-                    "working_copy": str(self.snapshot.producer),
-                    "base_commit": self.snapshot.original_head,
-                    "agent": agent,
-                },
-            )
+            save(self.member.folder / LAST_RUN, self.member.last)
         except OSError as exc:
             self.member.warn(f"The member's folder could not note this run: {exc}")
 
@@ -587,7 +767,45 @@ class Seat:
             "manager": self.page.manager,
             "page_sha256": hashlib.sha256(self.page.raw).hexdigest(),
             "brief": self.member.brief,
+            "checked": "on the member's machine, which is no proof",
         }
+
+    def deliver(self) -> tuple[Artifact | ArtifactSet | None, str]:
+        """Commit what is left and make the patch from that commit, or say why it is refused."""
+        from .workspace import capture_output
+
+        member, work, source = self.member, self.member.work, self.plan.source
+        own = ["checks", "_apmx_source", "_apmx_context"]
+        if source and source.root.is_relative_to(member.base):
+            own.append((source.root / "checks").relative_to(member.base).as_posix())
+        place = self.run / "change"
+        target = place / self.plan.contract.output_label
+        target.parent.mkdir(parents=True)
+        member.left = ""
+        try:
+            member.left = work.head()  # for a refusal before the files can be read
+            member.left = work.content(member.scratch)
+            member.commit = work.commit_rest(member.scratch, member.left)
+            if work.moved(member.commit):
+                member.again = True
+                raise ContractError(
+                    f"The branch contains newer work from {work.target}. APMX starts again from it.",
+                    code="base_moved",
+                )
+            # Read in APMX's own copy: it has all objects, and none of the repository's settings.
+            paths = changed_paths(member.base, work.base, member.commit)
+            if named := control_files(paths, own):
+                return None, (
+                    "The change touches files that decide what is checked or allowed. Take these "
+                    f"back: {', '.join(named)}"
+                )
+            make_patch(member.base, work.base, member.commit, target)
+        except ContractError as exc:
+            if exc.code != "unsupported_change":
+                raise
+            return None, str(exc)
+        snapshot, produces = replace(self.snapshot, producer=place), self.plan.contract.produces
+        return capture_output(snapshot, produces, self.run, self.plan.limits), ""
 
     def finish(self, producer: ProcessObservation | None, completed: bool) -> tuple[dict, str]:
         """What happened to the mail, and a warning if Copilot was not seen to run the hooks."""
@@ -614,7 +832,8 @@ class Seat:
         }
         hooks = {"after_tool": ran["tool"], "at_end": ran["end"]}
         problems = []
-        if completed and not all(hooks.values()):
+        # With a new base the agent may have nothing to do, so no tool and no hook after it.
+        if completed and not all(hooks.values()) and not self.member.base_moved:
             self.member.unheard += 1
             missing = [
                 text
@@ -636,6 +855,6 @@ class Seat:
         return {**self.facts(), "mail": mail, "hooks": hooks}, " ".join(problems)
 
 
-def _save(path: Path, value: dict) -> None:
+def save(path: Path, value: dict) -> None:
     text = json.dumps(value, ensure_ascii=True, indent=2) + "\n"
     atomic_write_text(path, text, new_file_mode=0o600, durable=True)

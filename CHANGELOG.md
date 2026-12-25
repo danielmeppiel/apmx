@@ -13,6 +13,13 @@
   was handed over. The mail goes through APMX's own process, which listens on
   127.0.0.1 while the agent works. Copilot on macOS and Linux only. Contracts, checks, policy and
   definition digests do not change. See [docs/member.md](docs/member.md).
+- **A member works in a lasting Git worktree with a normal shell.** With `--member`,
+  the agent compiles, tests and commits in the worktree you start in, inside Copilot's
+  own sandbox. APMX makes the patch from its commits. After a rejection or a crash the
+  same session goes on with the same files. Contract and checks come from the base
+  commit or the package, and changes to them are rejected by name. Without a `budget`
+  a member has no time limit. Run folders lie in the member's folder. See
+  [docs/member.md](docs/member.md).
 - **Copilot agents can use subagents and search.** `task`, `read_agent`,
   `write_agent`, `list_agents`, `grep` and `glob` are always available; there is
   no field or option. APMX asks Copilot for its highest documented subagent
@@ -36,6 +43,8 @@
 
 ### Changed
 
+- **`COPILOT_GITHUB_TOKEN` goes to Copilot only,** with or without `--member`: not to
+  APM, Git, the checks or any other program APMX starts.
 - **Breaking: `run.yml` contains each check with bubblewrap.** A check can write
   only to its own folder, `/tmp` and an empty `HOME`, and has no `sudo`, no
   Docker and no view of other processes. The network stays.

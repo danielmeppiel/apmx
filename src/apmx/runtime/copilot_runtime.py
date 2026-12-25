@@ -9,13 +9,10 @@ import shutil
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from ..contracts.models import BaselineSnapshot, ContractLimits, LeafPlan, ProcessRequest
+from ..utils.subprocess_env import with_copilot_login
 from .contract_prompt import contract_prompt
-
-if TYPE_CHECKING:
-    from ..contracts.member import Seat
 
 
 def _user_agent_servers(env: Mapping[str, str]) -> set[str]:
@@ -62,6 +59,24 @@ def _user_agent_servers(env: Mapping[str, str]) -> set[str]:
     return names
 
 
+def copilot_environment(given: Mapping[str, str]) -> dict[str, str]:
+    from ..core.tls_trust import build_child_tls_env
+
+    env = with_copilot_login(given)
+    # Remove broad approval by name only; never inspect credential values.
+    for name in tuple(env):
+        if name.startswith("COPILOT_ALLOW_") or name in {
+            "COPILOT_ASSISTED_APPROVAL",
+            "COPILOT_SKIP_PERMISSIONS",
+            "COPILOT_YOLO",
+        }:
+            env.pop(name)
+    env = build_child_tls_env(env)
+    env.setdefault("COPILOT_SUBAGENT_MAX_CONCURRENT", "256")
+    env.setdefault("COPILOT_SUBAGENT_MAX_DEPTH", "128")
+    return env
+
+
 class CopilotRuntime:
     def build_contract_request(
         self,
@@ -70,11 +85,9 @@ class CopilotRuntime:
         run_directory: Path,
         *,
         timeout_seconds: float,
-        seat: "Seat | None" = None,
     ) -> "ProcessRequest":
         """Acquire merged startup names and build a narrow producer request."""
         from ..contracts.models import ContractError, Outcome, ProcessRequest
-        from ..core.tls_trust import build_child_tls_env
         from ..utils.path_security import ensure_path_within
         from .artifact_tools import NATIVE_TOOL_NAMES, SERVER, TOOLS, configure
 
@@ -92,9 +105,7 @@ class CopilotRuntime:
         argv = [
             str(plan.executable),
             "-p",
-            seat.prompt(contract_prompt(plan, snapshot))
-            if seat
-            else contract_prompt(plan, snapshot),
+            contract_prompt(plan, snapshot),
             "--output-format",
             "json",
             "--stream",
@@ -116,7 +127,6 @@ class CopilotRuntime:
             "write_agent",
             "list_agents",
             *NATIVE_TOOL_NAMES,
-            *((seat.tool,) if seat else ()),
             *(("skill",) if any(item.kind == "skill" for item in plan.imported_skills) else ()),
             "--deny-tool",
             "shell",
@@ -126,18 +136,7 @@ class CopilotRuntime:
             "--no-custom-instructions",
             "--disallow-temp-dir",
         ]
-        env = dict(os.environ)
-        # Remove broad approval by name only; never inspect credential values.
-        for name in tuple(env):
-            if name.startswith("COPILOT_ALLOW_") or name in {
-                "COPILOT_ASSISTED_APPROVAL",
-                "COPILOT_SKIP_PERMISSIONS",
-                "COPILOT_YOLO",
-            }:
-                env.pop(name)
-        env = build_child_tls_env(env)
-        env.setdefault("COPILOT_SUBAGENT_MAX_CONCURRENT", "256")
-        env.setdefault("COPILOT_SUBAGENT_MAX_DEPTH", "128")
+        env = copilot_environment(os.environ)
         # Installed plug-ins could bring agents with their own tool servers and hooks.
         env["COPILOT_PLUGIN_DIR_ONLY"] = "true"
         # So could the repository's agent files; the baseline keeps them.
@@ -152,8 +151,7 @@ class CopilotRuntime:
             limits=plan.limits,
         )
         disabled_servers = tuple(sorted({*disabled_servers, *_user_agent_servers(env)}))
-        private = {SERVER, seat.server} if seat else {SERVER}
-        if private & {name.casefold() for name in disabled_servers}:
+        if SERVER in {name.casefold() for name in disabled_servers}:
             raise ContractError(
                 "A configured MCP server collides with the private artifact tool server.",
                 code="native_tool_collision",
@@ -167,9 +165,6 @@ class CopilotRuntime:
             argv.extend(("--allow-tool", f"write({output})"))
         for name in TOOLS:
             argv.extend(("--allow-tool", f"{SERVER}({name})"))
-        if seat:
-            argv.extend(("--allow-tool", seat.permission))
-            argv.extend(("--session-id", seat.session))
         for name in disabled_servers:
             argv.append(f"--disable-mcp-server={name}")
         if plan.model is not None:
@@ -181,14 +176,6 @@ class CopilotRuntime:
             )
         # `-p` otherwise abandons running subagents 600 s after the main agent's last answer.
         env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(remaining))
-        if seat:
-            seat.extend(plugin)
-            env["COPILOT_HOOK_ALLOW_LOCALHOST"] = "1"
-            # A proxy can't reach this machine's own address.
-            upper, lower = env.get("NO_PROXY"), env.get("no_proxy")
-            for name, given in (("NO_PROXY", upper or lower), ("no_proxy", lower or upper)):
-                if given != "*":
-                    env[name] = f"{given},127.0.0.1" if given else "127.0.0.1"
         return ProcessRequest(
             argv=tuple(argv),
             cwd=snapshot.producer,

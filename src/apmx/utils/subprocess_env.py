@@ -102,6 +102,32 @@ def popen_external(*args, **kwargs):
         return subprocess.Popen(*args, **kwargs)
 
 
+_COPILOT_LOGIN = "COPILOT_GITHUB_TOKEN"
+_withheld: dict[str, str] = {}
+
+
+def withhold_copilot_login() -> None:
+    """Take Copilot's login out of this process, so that no other child inherits it."""
+    if _COPILOT_LOGIN in os.environ:
+        _withheld[_COPILOT_LOGIN] = os.environ.pop(_COPILOT_LOGIN)
+
+
+def with_copilot_login(env: Mapping[str, str]) -> dict[str, str]:
+    return {**env, **_withheld}
+
+
+def secret_names(env: Mapping[str, str]) -> list[str]:
+    """Variables that hold a login, as far as their names say so."""
+    words = ("TOKEN", "SECRET", "PASSWORD", "KEY")
+    return sorted(name for name in env if any(word in name.upper() for word in words))
+
+
+def without_git_settings(env: Mapping[str, str]) -> dict[str, str]:
+    """Settings for Git in variables often hold a login, and half of them break every command."""
+    git = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_CONFIG_PARAMETERS")
+    return {name: value for name, value in env.items() if not name.startswith(git)}
+
+
 def external_process_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Return an environment dict safe for spawning external system binaries.
 

@@ -1,9 +1,9 @@
 """Stand-in for Copilot: a script that follows a plan. It is no agent and no proof about Copilot.
 
-It treats APMX's private plug-in as GitHub documents it: hooks from `hooks.json` get their event
-as an HTTP request, `additionalContext` reaches the main agent, and `decision: block` gives it
-another turn, eight times in a row at most. Whether the real Copilot does the same is not shown
-here.
+It treats a member's settings in COPILOT_HOME as GitHub documents them: hooks get their event as an
+HTTP request, `additionalContext` reaches the main agent, and `decision: block` gives it another
+turn, eight times in a row at most. It keeps a session's record where Copilot does. There is no
+sandbox: it only says so. Whether the real Copilot does the same is not shown here.
 
 STAND_IN names a folder outside the project. plan.json is read there: one list of steps for each
 start. What this start was given and told is written to seen-N.json.
@@ -11,6 +11,7 @@ start. What this start was given and told is written to seen-N.json.
 
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.request
@@ -38,19 +39,31 @@ class StandIn:
         self.steps = plan["starts"][self.number - 1]
         seat = "--session-id" in arguments
         self.session = arguments[arguments.index("--session-id") + 1] if seat else "s"
-        self.plugin = Path(arguments[arguments.index("--plugin-dir") + 1])
-        hooks = self.plugin / "hooks.json"
-        use = plan.get("hooks", True) and hooks.exists()
-        self.hooks = json.loads(hooks.read_text())["hooks"] if use else {}
+        settings, goes_on = {"hooks": {}}, False
+        if seat:
+            home = Path(os.environ["COPILOT_HOME"])
+            record = home / "session-state" / self.session / "events.jsonl"
+            goes_on = record.exists()
+            record.parent.mkdir(parents=True, exist_ok=True)
+            with record.open("a") as target:
+                target.write('{"type":"user.message"}\n')
+            settings = json.loads((home / "settings.json").read_text())
+            servers = home / "mcp-config.json"
+        else:
+            plugin = Path(arguments[arguments.index("--plugin-dir") + 1])
+            servers = plugin / ".github/plugin/plugin.json"
+        self.hooks = settings["hooks"] if plan.get("hooks", True) else {}
         self.seen = {
             "arguments": arguments,
             "prompt": arguments[arguments.index("-p") + 1],
-            "servers": json.loads((self.plugin / ".github/plugin/plugin.json").read_text())[
-                "mcpServers"
-            ],
-            "hooks": hooks.exists(),
+            "servers": json.loads(servers.read_text())["mcpServers"],
+            "settings": settings,
+            "home": sorted(path.name for path in home.iterdir()) if seat else None,
+            "session": self.session,
+            "goes on": goes_on,
+            "login": os.environ.get("COPILOT_GITHUB_TOKEN"),
+            "linger": os.environ.get("COPILOT_TASK_WAIT_TIMEOUT_SECONDS"),
             "pid": os.getpid(),
-            "only our plug-in": os.environ.get("COPILOT_PLUGIN_DIR_ONLY"),
             "told": [],
             "subagent": [],
             "turns": [],
@@ -111,6 +124,18 @@ class StandIn:
         call = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         return send(entry["url"], call)["result"]
 
+    def shell(self, command: str, **report) -> None:
+        """What Copilot 1.0.129 reports for a shell call, unless the test says otherwise."""
+        self.calls += 1
+        call = {"toolCallId": str(self.calls)}
+        emit("tool.execution_start", toolName="bash", arguments={"command": command}, **call)
+        done = subprocess.run(["bash", "-c", command], stdout=2, check=False)
+        counts = {"decisionCount": 3, "engagedCount": 1, "outcomeObserved": True}
+        report = {"sandboxed": True, "sandboxEnforcement": counts, **report}
+        ran = {"exitCode": done.returncode}
+        emit("tool.execution_complete", **call, success=True, shellExecution=ran, **report)
+        self.after("bash")
+
     def step(self, name: str, value=None) -> None:
         if name == "tool":
             self.tool()
@@ -133,8 +158,16 @@ class StandIn:
         elif name == "write":
             self.output = Path(value[0])
             self.output.write_text(value[1], "utf-8")
+        elif name == "shell":
+            self.shell(value)
+        elif name == "patch":  # what a plain run gets from APMX's file tools
+            subprocess.run(["git", "add", "result.txt"], check=True)
+            diff = ["git", "diff", "--cached", "--full-index", "--output=changes.diff"]
+            subprocess.run(diff, check=True)
         elif name == "say":
             (RECORDS / value).touch()
+        elif name == "shell that reports":
+            self.shell("true", **value)
         elif name == "fail":
             sys.stderr.write("Not logged in.\n")
             raise SystemExit(1)
@@ -160,6 +193,7 @@ class StandIn:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--version"]:
+        assert "COPILOT_GITHUB_TOKEN" not in os.environ
         print("stand-in 1.0")
     elif sys.argv[-3:] == ["mcp", "list", "--json"]:
         print('{"mcpServers": {}}')

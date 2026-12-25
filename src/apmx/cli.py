@@ -17,6 +17,7 @@ from apmx.core.tls_trust import configure_process_tls_trust
 from apmx.install.contract_source import PREVIEW_SOURCE_UNAVAILABLE, prepare_contract_source
 from apmx.install.contract_source_validation import validate_reference
 from apmx.models.dependency.reference import DependencyReference
+from apmx.utils.subprocess_env import withhold_copilot_login
 from apmx.version import get_version
 
 if TYPE_CHECKING:
@@ -55,6 +56,7 @@ class NativeCommand(click.Command):
             if kwargs.get("standalone_mode", True):
                 raise SystemExit(code)
             return code
+        withhold_copilot_login()
         arguments = list(sys.argv[1:] if args is None else args)
         if arguments[:1] == [AUDIT]:
             from apmx.audit.command import audit_command
@@ -84,6 +86,10 @@ def _finish_result(
     """Delivery failure is separate from the already-finalized execution outcome."""
     from apmx.contracts.evidence import export_completed
 
+    if member and member.again:
+        # The base has moved, so contract and checks may have, too. Everything is read again.
+        member.release()
+        return int(main.main(sys.argv[1:], prog_name="apmx", standalone_mode=False) or 0)
     completion.validate(result)
     logger.render_result(result)
     if result.outcome is not Outcome.COMPLETE:
@@ -199,7 +205,8 @@ def _select_entry(
     metavar="FILE",
     help=(
         "Run the main agent as a member of a team outside APMX: FILE says who it is and whom it "
-        "can write to. Mail reaches it while it works. Copilot on macOS and Linux only."
+        "can write to. It works in the current Git worktree with a sandboxed shell, and mail "
+        "reaches it while it works. Copilot on macOS and Linux only."
     ),
 )
 @click.option(
@@ -258,6 +265,8 @@ def main(
                 factory=" ".join(filter(None, (package_ref, contract))) or ".",
                 warn=logger.warn,
             )
+            contract, package_ref = member.inside(contract), member.inside(package_ref)
+            caller_root = member.base
         contract, package_ref, factory_root = _select_entry(contract, package_ref)
         package_factory = package_ref is not None and not contract.endswith(".contract.md")
         if not planning and factory_root is None and not package_factory:
