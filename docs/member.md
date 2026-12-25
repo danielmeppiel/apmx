@@ -80,9 +80,9 @@ Mail in the prompt becomes `claimed` at the agent's first sign of life.
   by when. It keeps working. If it finishes first, it waits for the answer or the
   deadline, but leaves time for the checks: at most half of what is left of the
   attempt. While a subagent works, also when it got more work after its end,
-  nothing waits for an answer. A later attempt sees old questions but doesn't wait for them. **To
-  answer, use the question's `ref`.** Copilot allows eight extra turns in a row at the end. Mail after that
-  stays `new`.
+  nothing waits for an answer. A later attempt sees old questions but doesn't wait
+  for them. **To answer, use the question's `ref`.** Copilot allows eight extra
+  turns in a row at the end. Mail after that stays `new`.
 - **From APMX.** `apmx:ana` reports to the manager: each start (run folder, working
   copy, processes), each rejected attempt with the end of the checks' output, and
   the end. `done` names the receipt, `bug` the reason and exit code. Both count the
