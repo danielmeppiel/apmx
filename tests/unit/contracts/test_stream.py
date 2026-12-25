@@ -1,5 +1,6 @@
 """Deterministic native framing and safety tests; no model execution."""
 
+import hashlib
 import json
 from dataclasses import replace
 
@@ -115,6 +116,12 @@ def test_line_framing_consumes_only_the_crlf_delimiter() -> None:
 
 def _frame(kind: str, **data: object) -> bytes:
     return (json.dumps({"type": kind, "data": data}, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _agent_frame(agent: str | None, kind: str, **data: object) -> bytes:
+    """One event as Copilot 1.0.129's schema shapes it: a subagent's carries its agentId."""
+    event = {"type": kind, "data": data, **({"agentId": agent} if agent else {})}
+    return (json.dumps(event) + "\n").encode("ascii")
 
 
 def _result_frame(**changes: object) -> bytes:
@@ -811,6 +818,124 @@ def test_message_phase_is_correlated_per_id_and_not_promoted_after_conflict(phas
     assert _text(events).count("Public") == 1
     assert "PRIVATE" not in str(events)
     assert any(event.kind == "diagnostic" for event in events)
+
+
+def test_subagent_events_are_recorded_and_never_taken_for_the_main_agents(tmp_path) -> None:
+    """Replayed events in the schema's shape; not proof of what the real Copilot sends (T5, T6)."""
+    task = {"prompt": "Count the SECRET-BRIEF files.", "agent_type": "explore", "name": "count"}
+    write = "apmx_artifacts-write_file"
+    frames = (
+        _agent_frame(
+            None, "tool.execution_start", toolName="task", toolCallId="t1", arguments=task
+        ),
+        _agent_frame(
+            "count", "subagent.started", toolCallId="t1", agentName="explore", model="small"
+        ),
+        _agent_frame(
+            "count",
+            "assistant.message",
+            messageId="m",
+            content="SUBAGENT TEXT",
+            phase="final_answer",
+            model="small",
+        ),
+        _agent_frame("count", "model.call_failure", model="never-answered"),
+        _agent_frame(
+            "count", "tool.execution_start", toolName="task", toolCallId="t2", arguments=task
+        ),
+        _agent_frame(
+            "deep",
+            "subagent.started",
+            toolCallId="t2",
+            agentName="explore",
+            parentId="count",
+        ),
+        _agent_frame("deep", "tool.execution_start", toolName=write, toolCallId="w1"),
+        _agent_frame("deep", "tool.execution_complete", toolCallId="w1", success=False),
+        _agent_frame("deep", "tool.execution_start", toolName=write, toolCallId="never-ends"),
+        _agent_frame("deep", "session.error", errorType="query", message="deep broke"),
+        _agent_frame(
+            "deep", "subagent.failed", toolCallId="t2", agentName="explore", error="deep gave up"
+        ),
+        _agent_frame(
+            "count",
+            "subagent.completed",
+            toolCallId="t1",
+            agentName="explore",
+            model="small",
+            totalTokens=9,
+        ),
+    )
+    unrecorded, _ = _decoder()
+    unrecorded.feed("stdout", b"".join(frames) + _result_frame())
+    unrecorded.finish()
+    assert unrecorded.protocol_error is None
+
+    from apmx.contracts.subagents import SubagentLog
+
+    decoder, events = _decoder()
+    decoder.subagents = SubagentLog(tmp_path)
+    decoder.feed("stdout", b"".join(frames))
+    path = tmp_path / "subagents/events.jsonl"
+    # Readable now, before the attempt ends or dies.
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    decoder.feed("stdout", _result_frame())
+    decoder.finish()
+    assert decoder.protocol_error is None and decoder.completion_seen
+    assert decoder.subagent_tool_failures == 2
+    assert decoder.observed_models == ("small",)
+    assert "SUBAGENT TEXT" not in str(events) and "SECRET-BRIEF" not in str(events)
+    assert [event.data["text"] for event in events if event.kind == "activity"] == [
+        "Tool started: task"
+    ]
+    assert [(row["event"], row.get("agent"), row.get("by")) for row in rows] == [
+        ("requested", None, None),
+        ("started", "count", None),
+        ("requested", None, "count"),
+        ("started", "deep", "count"),
+        ("error", "deep", None),
+        ("failed", "deep", None),
+        ("completed", "count", None),
+    ]
+    assert rows[1]["model"] == "small" and rows[5]["error"] == "deep gave up"
+    briefs = list((tmp_path / "subagents/briefs").iterdir())
+    assert [item.name for item in briefs] == [rows[0]["brief"]] == [rows[2]["brief"]]
+    assert briefs[0].read_text() == task["prompt"]
+    assert decoder.subagents.summary() == {
+        "events": {"requested": 2, "started": 2, "error": 1, "failed": 1, "completed": 1},
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def test_many_models_and_parallel_file_calls_do_not_stop_a_large_run() -> None:
+    decoder, _ = _decoder()
+    for number in range(100):
+        decoder.feed("stdout", _frame("assistant.usage", model=f"model-{number}"))
+        decoder.feed(
+            "stdout",
+            _frame(
+                "tool.execution_start",
+                toolName="apmx_artifacts-write_file",
+                toolCallId=f"write-{number}",
+            ),
+        )
+    for number in range(100):
+        decoder.feed(
+            "stdout",
+            _frame("tool.execution_complete", toolCallId=f"write-{number}", success=True),
+        )
+    decoder.feed("stdout", _result_frame())
+    decoder.finish()
+    assert decoder.protocol_error is None
+    assert len(decoder.observed_models) == 100
+
+
+def test_final_usage_keeps_numbers_but_no_text_or_file_names() -> None:
+    decoder, _ = _decoder()
+    changes = {"linesAdded": 7, "filesModified": ["PRIVATE.py"], "deeper": {"tokens": 1}}
+    usage = {"premiumRequests": 1.5, "note": "PRIVATE", "broken": float("nan"), "yes": True}
+    decoder.feed("stdout", _result_frame(usage={**usage, "codeChanges": changes}))
+    assert decoder.native_usage == {"premiumRequests": 1.5, "codeChanges": {"linesAdded": 7}}
 
 
 def test_nonzero_result_is_sticky_even_after_idle_and_later_zero() -> None:

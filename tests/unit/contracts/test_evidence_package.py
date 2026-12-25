@@ -9,12 +9,14 @@ from pathlib import Path
 
 import pytest
 from test_chain import caller, producer
-from test_execution_result import _execute
+from test_engine import _fake_adapter
+from test_execution_result import _complete_plan, _execute
 from test_repair import budgeted_contract, run
 
 from apmx.audit import verifier
-from apmx.contracts import evidence, records
-from apmx.contracts.models import ContractError
+from apmx.contracts import engine, evidence, records
+from apmx.contracts.models import ContractError, Outcome
+from apmx.core.contract_logger import ContractLogger
 
 __all__ = ["caller"]
 pytestmark = pytest.mark.component
@@ -127,6 +129,63 @@ def test_run_without_dependencies_exports_bundle_outputs_and_evidence(
     assert json.loads(raw)["resolvedDependencies"] == []
     receipt, failure = verifier.inspect(bundle)
     assert failure is None and receipt.facts["evidence"] == "complete"
+
+
+def _replayed_subagent(brief: str) -> tuple[dict, ...]:
+    """A stand-in's events in the schema's shape; not proof about the real Copilot."""
+    ids = {"toolCallId": "t1", "agentName": "explore"}
+    return (
+        {
+            "type": "tool.execution_start",
+            "data": {"toolName": "task", "toolCallId": "t1", "arguments": {"prompt": brief}},
+        },
+        {"type": "subagent.started", "agentId": "helper", "data": {**ids, "model": "small"}},
+        {"type": "subagent.failed", "agentId": "helper", "data": {**ids, "error": "gave up"}},
+    )
+
+
+def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, monkeypatch) -> None:
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "with").mkdir()
+    _, plain = _execute(tmp_path / "plain", monkeypatch)
+    plan = _complete_plan(tmp_path / "with")
+    brief = "Look for caf\u00e9 prices."
+    _fake_adapter(
+        monkeypatch, plan, replayed=_replayed_subagent(brief), usage={"premiumRequests": 3}
+    )
+    result = engine.run_contract(plan, logger=ContractLogger(), allow_advisory=True)
+    assert result.outcome is Outcome.COMPLETE
+    assert not (plain.run_directory / "subagents").exists()
+    assert evidence._definition((result,), []) == evidence._definition((plain,), [])
+    record = json.loads((result.run_directory / "record.json").read_bytes())
+    counts = {"requested": 1, "started": 1, "failed": 1}
+    assert record["subagents"]["events"] == counts
+    assert record["native_usage"] == {"premiumRequests": 3}
+
+    bundle = evidence.export_package(result.run_directory / "record.json", result.run_directory)
+    byproducts = _statements(bundle)[0]["predicate"]["runDetails"]["byproducts"]
+    found = [item for item in byproducts if verifier.role(item) == "subagents"]
+    assert len(found) == 1 and found[0]["annotations"]["events"] == counts
+    store = result.run_directory / "evidence/sha256"
+    rows = (store / found[0]["digest"]["sha256"]).read_bytes().splitlines()
+    named = json.loads(rows[0])["brief"]
+    assert (store / named).read_bytes() == brief.encode("utf-8")
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and receipt.facts["evidence"] == "complete"
+
+    with (result.run_directory / "subagents/events.jsonl").open("ab") as stream:
+        stream.write(b'{"event":"invented"}\n')
+    with pytest.raises(ContractError, match="subagent events changed"):
+        evidence.export_package(result.run_directory / "record.json", tmp_path / "second")
+
+
+def test_a_failed_attempt_keeps_the_subagents_it_recorded(tmp_path, monkeypatch) -> None:
+    plan = _complete_plan(tmp_path)
+    _fake_adapter(monkeypatch, plan, exit_code=1, replayed=_replayed_subagent("Try."))
+    result = engine.run_contract(plan, logger=ContractLogger(), allow_advisory=True)
+    assert result.outcome is Outcome.HALTED
+    lines = (result.run_directory / "subagents/events.jsonl").read_bytes().splitlines()
+    assert [json.loads(line)["event"] for line in lines] == ["requested", "started", "failed"]
 
 
 def test_harness_and_models_are_recorded_per_stage(tmp_path, monkeypatch) -> None:

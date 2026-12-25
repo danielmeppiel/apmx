@@ -102,6 +102,8 @@ def _fake_adapter(
     produce: bool = True,
     exit_code: int = 0,
     reported_exit_code: int | None = None,
+    replayed: tuple[dict, ...] = (),
+    usage: dict | None = None,
 ) -> None:
     event = json.dumps(
         {
@@ -114,12 +116,13 @@ def _fake_adapter(
             "type": "result",
             "exitCode": exit_code if reported_exit_code is None else reported_exit_code,
             "sessionId": "fake-native",
-            "usage": {},
+            "usage": usage or {},
         }
     )
     code = (
         "from pathlib import Path\n"
         + ("Path('result.txt').write_bytes(Path('input.txt').read_bytes())\n" if produce else "")
+        + "".join(f"print({json.dumps(item)!r}, flush=True)\n" for item in replayed)
         + f"print({event!r}, flush=True)\nprint({completed!r}, flush=True)\n"
         + f"raise SystemExit({exit_code})\n"
     )

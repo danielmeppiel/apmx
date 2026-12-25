@@ -27,6 +27,7 @@ from .models import (
     RunResult,
 )
 from .stream import ContractStreamDecoder
+from .subagents import SubagentLog
 
 
 def _remaining(deadline: float) -> float:
@@ -306,6 +307,7 @@ def run_attempt(
         )
         store.update("execution", native_controls=request.control_observations)
         decoder = RuntimeFactory.get_contract_decoder(plan.harness, events, limits=plan.limits)
+        decoder.subagents = SubagentLog(store.directory)
         producer = process.supervise_process(
             request,
             on_bytes=decoder.feed,
@@ -321,6 +323,8 @@ def run_attempt(
             observed_models=observed_models,
             native_reported_exit_code=decoder.native_exit_code,
             native_completion_observed=decoder.completion_seen,
+            native_usage=decoder.native_usage,
+            subagents=decoder.subagents.summary(),
         )
         stop_reason = _producer_failure(producer)
         if decoder.native_exit_code not in (None, 0):
@@ -354,7 +358,13 @@ def run_attempt(
         if not stop_reason and "artifact_tools" in request.control_observations:
             from ..runtime.artifact_tools import capture_exports
 
-            native_exports = capture_exports(store.directory, artifact, snapshot, plan.limits)
+            native_exports = capture_exports(
+                store.directory,
+                artifact,
+                snapshot,
+                plan.limits,
+                subagent_failures=decoder.subagent_tool_failures,
+            )
         if not stop_reason:
             if artifact is not None:
                 events.emit("phase", name="checks")

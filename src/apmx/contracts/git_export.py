@@ -193,6 +193,15 @@ def _working(context: ExportContext) -> dict[str, tuple[bytes, FileEntry]]:
     return values
 
 
+def _identity(values: dict[str, tuple[bytes, FileEntry]]) -> str:
+    return workspace._digest(tuple(entry for _, (_, entry) in sorted(values.items())))
+
+
+def working_digest(context: ExportContext) -> str:
+    """Compare with an export's result_digest: any later source edit changes it."""
+    return _identity(_working(context))
+
+
 def export_changes(context: ExportContext, output: object) -> dict:
     """Export real files from a fresh trusted index, never the producer's Git state."""
     name, _ = context.path(output)
@@ -269,8 +278,8 @@ def export_changes(context: ExportContext, output: object) -> dict:
         "patch_sha256": hashlib.sha256(patch).hexdigest(),
         "patch_size": len(patch),
         "baseline_digest": workspace._digest(context.files),
-        "base_digest": workspace._digest(tuple(value[1] for _, value in sorted(base.items()))),
-        "result_digest": workspace._digest(tuple(value[1] for _, value in sorted(current.items()))),
+        "base_digest": _identity(base),
+        "result_digest": _identity(current),
         "base_tree": base_tree,
         "result_tree": result_tree,
         "changed_files": changed,

@@ -1,14 +1,61 @@
 """Native Copilot contract protocol; no APM runtime installation."""
 
+import glob
 import json
+import math
 import os
 import re
+import shutil
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
 from ..contracts.models import BaselineSnapshot, ContractLimits, LeafPlan, ProcessRequest
 from .contract_prompt import contract_prompt
+
+
+def _user_agent_servers(env: Mapping[str, str]) -> set[str]:
+    """MCP server names in the user's agent files; refuse files that could widen rights.
+
+    `mcp list` doesn't show these servers, but a subagent of that type would start
+    them. An agent file's permissionRequest hook could approve what APMX denies,
+    and Copilot has no switch that hides one agent file or its hooks.
+    """
+    from yaml import YAMLError
+
+    from ..contracts.models import ContractError, Outcome
+    from ..utils.yaml_io import loads_frontmatter
+
+    folder = Path(env.get("COPILOT_HOME") or Path.home() / ".copilot") / "agents"
+    names: set[str] = set()
+    # Unlike rglob, glob follows linked folders, as Copilot may.
+    for name in glob.glob("**/*.md", root_dir=folder, recursive=True, include_hidden=True):
+        try:
+            text = (folder / name).read_text(encoding="utf-8-sig", errors="replace")
+            fields = loads_frontmatter(text).metadata
+        except OSError:
+            continue
+        except YAMLError:
+            header = text.split("\n---", 1)[0]
+            keys = re.findall(r"(?m)^[\"']?(mcp-servers|hooks)[\"']?\s*:", header)
+            fields = dict.fromkeys(keys, "unreadable")
+        if fields.get("disable-model-invocation") is True:
+            continue
+        servers = fields.get("mcp-servers") or {}
+        if fields.get("hooks") or not (
+            isinstance(servers, dict)
+            and all(isinstance(key, str) and key and "\0" not in key for key in servers)
+        ):
+            raise ContractError(
+                f"This Copilot agent file has hooks or unreadable tool servers: {folder / name}. "
+                "A subagent could use them to get around this run's restrictions. Set "
+                "'disable-model-invocation: true' in it, correct it, or move it away. "
+                "No producer was launched.",
+                code="native_agent_file",
+                outcome=Outcome.UNPROVEN,
+            )
+        names.update(servers)
+    return names
 
 
 class CopilotRuntime:
@@ -51,10 +98,16 @@ class CopilotRuntime:
             "--no-ask-user",
             "--no-bash-env",
             "--log-level",
-            "all",
+            "info",
             "--available-tools",
             "view",
             "apply_patch",
+            "grep",
+            "glob",
+            "task",
+            "read_agent",
+            "write_agent",
+            "list_agents",
             *NATIVE_TOOL_NAMES,
             *(("skill",) if any(item.kind == "skill" for item in plan.imported_skills) else ()),
             "--deny-tool",
@@ -75,6 +128,14 @@ class CopilotRuntime:
             }:
                 env.pop(name)
         env = build_child_tls_env(env)
+        env.setdefault("COPILOT_SUBAGENT_MAX_CONCURRENT", "256")
+        env.setdefault("COPILOT_SUBAGENT_MAX_DEPTH", "128")
+        # Installed plug-ins could bring agents with their own tool servers and hooks.
+        env["COPILOT_PLUGIN_DIR_ONLY"] = "true"
+        # So could the repository's agent files; the baseline keeps them.
+        for name in (".github/agents", ".claude/agents"):
+            if (snapshot.producer / name).exists():
+                shutil.rmtree(snapshot.producer / name)
         disabled_servers = self.get_contract_mcp_server_names(
             plan.executable,
             snapshot.producer,
@@ -82,7 +143,8 @@ class CopilotRuntime:
             env=env,
             limits=plan.limits,
         )
-        if SERVER in disabled_servers:
+        disabled_servers = tuple(sorted({*disabled_servers, *_user_agent_servers(env)}))
+        if SERVER in {name.casefold() for name in disabled_servers}:
             raise ContractError(
                 "A configured MCP server collides with the private artifact tool server.",
                 code="native_tool_collision",
@@ -97,7 +159,7 @@ class CopilotRuntime:
         for name in TOOLS:
             argv.extend(("--allow-tool", f"{SERVER}({name})"))
         for name in disabled_servers:
-            argv.extend(("--disable-mcp-server", name))
+            argv.append(f"--disable-mcp-server={name}")
         if plan.model is not None:
             argv.extend(("--model", plan.model))
         remaining = timeout_seconds - (time.monotonic() - started)
@@ -105,6 +167,8 @@ class CopilotRuntime:
             raise ContractError(
                 "The attempt watchdog expired during native MCP inventory.", code="attempt_deadline"
             )
+        # `-p` otherwise abandons running subagents 600 s after the main agent's last answer.
+        env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(remaining))
         return ProcessRequest(
             argv=tuple(argv),
             cwd=snapshot.producer,

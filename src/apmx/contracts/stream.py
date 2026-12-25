@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -17,11 +18,23 @@ from apmx.utils.git_env import redact_git_diagnostic
 
 from .events import ApmOutputEvent, EventEmitter, PreparationSink
 from .models import ContractLimits
+from .subagents import SubagentLog
 
 TEXT_LINE_BYTES = 16 * 1024
 _DISPLAY_CHARS = 4096
 _CORRELATED_MESSAGES = 64
 _PUBLIC_PHASES = frozenset({"commentary", "final_answer"})
+
+
+def _numbers(usage: dict, *, nested: bool = True) -> dict:
+    """Finite numbers of a native usage object and its direct parts; no text, no file lists."""
+    kept: dict = {}
+    for key, value in usage.items():
+        if type(value) is int or (type(value) is float and math.isfinite(value)):
+            kept[key] = value
+        elif nested and isinstance(value, dict) and (part := _numbers(value, nested=False)):
+            kept[key] = part
+    return kept
 
 
 def safe_text(text: str, *, limit: int = _DISPLAY_CHARS) -> str:
@@ -182,6 +195,10 @@ class ContractStreamDecoder:
         self.protocol_error: str | None = None
         self.completion_seen = False
         self._native_exit_code: int | None = None
+        self.native_usage: dict | None = None
+        self.subagents: SubagentLog | None = None
+        self.subagent_tool_failures = 0
+        self._subagent_calls: set[tuple[str | None, str]] = set()
         self._models: list[str] = []
         self._messages: dict[str, _Message] = {}
         self._skill_calls: dict[str, str] = {}
@@ -230,6 +247,7 @@ class ContractStreamDecoder:
         self._stderr.finish()
         if self._artifact_calls:
             self._protocol_failure("A native artifact tool did not report completion.")
+        self.subagent_tool_failures += len(self._subagent_calls)
         for message in self._messages.values():
             if message.phase in _PUBLIC_PHASES and not message.suppressed:
                 message.lines.finish()
@@ -333,7 +351,78 @@ class ContractStreamDecoder:
         if not isinstance(data, dict):
             self._protocol_failure("Native JSONL event data must be an object.")
             return
-        self._dispatch(kind, data)
+        agent = event.get("agentId")
+        if agent is not None and (not isinstance(agent, str) or not agent):
+            self._protocol_failure("Native JSONL event has an invalid agentId.")
+        elif agent is None and not kind.startswith("subagent."):
+            self._dispatch(kind, data)
+        else:
+            self._subagent_event(kind, agent, data)
+
+    def _subagent_event(self, kind: str, agent: str | None, data: dict) -> None:
+        """Record a subagent's life; its text, errors and failed calls are not the main agent's."""
+        from ..runtime.artifact_tools import NATIVE_TOOL_NAMES
+
+        call = data.get("toolCallId")
+        call = call if isinstance(call, str) else None
+        model = data.get("model")
+        if kind == "tool.execution_start":
+            if data.get("toolName") == "task":
+                self._subagent_requested(data, by=agent)
+            elif data.get("toolName") in NATIVE_TOOL_NAMES and call is not None:
+                self._subagent_calls.add((agent, call))
+        elif kind == "tool.execution_complete":
+            if (agent, call) in self._subagent_calls:
+                self._subagent_calls.remove((agent, call))
+                self.subagent_tool_failures += data.get("success") is not True
+        elif kind == "subagent.started":
+            self._subagent_record(
+                "started",
+                call=call,
+                agent=agent,
+                by=data.get("parentId"),
+                type=data.get("agentName"),
+                model=model,
+            )
+        elif kind in ("subagent.completed", "subagent.failed"):
+            ended = "cancelled" if data.get("cancelled") is True else kind.removeprefix("subagent.")
+            error = data.get("error")
+            self._subagent_record(
+                ended,
+                call=call,
+                agent=agent,
+                model=model,
+                **({"error": safe_text(error)} if isinstance(error, str) else {}),
+            )
+        elif kind == "session.error":
+            self._subagent_record("error", agent=agent, error=safe_text(str(data.get("message"))))
+        elif kind in ("assistant.message", "assistant.usage") and isinstance(model, str) and model:
+            self._observe_model({"model": model[:256]})
+
+    def _subagent_requested(self, data: dict, *, by: str | None) -> None:
+        arguments = data.get("arguments")
+        arguments = arguments if isinstance(arguments, dict) else {}
+        prompt = arguments.get("prompt")
+        brief = (
+            self.subagents.brief(prompt)
+            if self.subagents is not None and isinstance(prompt, str)
+            else None
+        )
+        self._subagent_record(
+            "requested",
+            call=data.get("toolCallId"),
+            by=by,
+            name=arguments.get("name"),
+            type=arguments.get("agent_type"),
+            model=arguments.get("model"),
+            brief=brief,
+        )
+
+    def _subagent_record(self, event: str, **facts: object) -> None:
+        if self.subagents is not None:
+            self.subagents.record(event, **facts)
+        who = facts.get("agent") or facts.get("name") or "unnamed"
+        self._emit("metadata", text=f"Subagent {event}: {who}")
 
     def _dispatch(self, kind: str, data: dict) -> None:
         handlers = {
@@ -371,8 +460,8 @@ class ContractStreamDecoder:
     def _native_result(self, envelope: dict) -> None:
         """Accept the top-level result observed with Copilot 1.0.83-5.
 
-        Only exitCode is retained. Session identity validates the envelope;
-        usage/timestamp and all extra fields are deliberately not forwarded.
+        Only exitCode and the numbers in usage are retained. Session identity
+        validates the envelope; all other fields are deliberately not forwarded.
         In particular, no reasoning, encrypted content or raw JSON is logged.
         """
         code = envelope.get("exitCode")
@@ -392,6 +481,7 @@ class ContractStreamDecoder:
                 self._protocol_failure("Native result envelopes report conflicting exit codes.")
             return
         self._native_exit_code = code
+        self.native_usage = _numbers(envelope["usage"])
         # This flag records envelope observation, not successful execution.
         # The conductor must also check protocol_error and the OS observation.
         self.completion_seen = True
@@ -525,11 +615,12 @@ class ContractStreamDecoder:
                 not isinstance(identifier, str)
                 or not 0 < len(identifier) <= 256
                 or identifier in self._artifact_calls
-                or len(self._artifact_calls) >= 64
             ):
                 self._protocol_failure("Native artifact tool identity is missing or inconsistent.")
             else:
                 self._artifact_calls.add(identifier)
+        if name == "task":
+            self._subagent_requested(data, by=None)
         if name == "skill":
             identifier = data.get("toolCallId")
             arguments = data.get("arguments")
@@ -618,8 +709,5 @@ class ContractStreamDecoder:
         if not isinstance(model, str) or not model or len(model) > 256:
             self._protocol_failure("Native execution model metadata is invalid.")
         elif model not in self._models:
-            if len(self._models) >= 16:
-                self._protocol_failure("Native execution model count exceeded the metadata limit.")
-                return
             self._models.append(model)
             self._emit("metadata", text=f"Observed execution model: {model}", model=model)
