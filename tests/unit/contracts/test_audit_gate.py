@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -407,6 +408,89 @@ def test_unrelated_base_progress_is_fresh(pull, receipt) -> None:
     pull(base={"README.md": "unrelated\n"})
     result = _audit(receipt)
     assert result.exit_code == 0, result.output
+
+
+# ------------------------------------------------------------------ what a merge brings
+
+
+def _commit(repo: Path, files: dict[str, str | None]) -> None:
+    _write(repo, files)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "work")
+
+
+def _merge(repo: Path, branch: str, other: str, *options: str) -> None:
+    _git(repo, "switch", "-q", branch)
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", *options, other)
+
+
+def _gate_branch(repo: Path, receipt: Path):
+    """The gate's answer for the branch ``factory``, as it is now, into ``main``."""
+    path = Path(os.environ["GITHUB_EVENT_PATH"])
+    event = json.loads(path.read_text())
+    for side, branch in (("base", "main"), ("head", "factory")):
+        event["pull_request"][side]["sha"] = _git(repo, "rev-parse", branch)
+    path.write_text(json.dumps(event))
+    return _audit(receipt)
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["same-as-main", "unlike-main"])
+def test_several_common_ancestors_are_refused_until_main_is_merged(
+    pull, receipt, monkeypatch, same
+) -> None:
+    repo = pull(base={"limit.txt": "1\n"}).root
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z")
+    _git(repo, "switch", "-qc", "side", "main")
+    _commit(repo, {"limit.txt": "2\n"})
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2030-01-02T00:00:00Z")
+    _git(repo, "switch", "-q", "main")
+    _commit(repo, {"README.md": "news\n"})
+    _merge(repo, "factory", "main")
+    _merge(repo, "factory", "side", *(() if same else ("-s", "ours")))
+    _merge(repo, "main", "side")
+    assert len(_git(repo, "merge-base", "--all", "main", "factory").split()) == 2
+    result = _gate_branch(repo, receipt)
+    assert result.exit_code == 2, result.output
+    assert "several common ancestors" in result.output
+    assert "merge the newest main into the branch and push it" in result.output
+
+    _merge(repo, "factory", "main")
+    assert len(_git(repo, "merge-base", "--all", "main", "factory").split()) == 1
+    result = _gate_branch(repo, receipt)
+    assert result.exit_code == (0 if same else 1), result.output
+    assert same or "PR #7 changes limit.txt, which is not a delivered file" in result.output
+
+
+def test_a_branch_that_merged_main_is_accepted(pull, receipt) -> None:
+    repo = pull(base={"README.md": "unrelated\n"}).root
+    _merge(repo, "factory", "main")
+    result = _gate_branch(repo, receipt)
+    assert result.exit_code == 0, result.output
+
+
+def test_a_file_that_both_sides_changed_is_refused(pull, receipt) -> None:
+    """The merged file would be neither the base's nor the delivered one."""
+    repo = pull(base={"src/app.py": APP.replace("line 2\n", "line two\n")}).root
+    _git(repo, "switch", "-qC", "factory", "main")
+    _commit(repo, {**CHANGED, **DOCUMENTED})
+    _git(repo, "switch", "-q", "main")
+    _commit(repo, {"src/app.py": APP})
+    result = _gate_branch(repo, receipt)
+    assert result.exit_code == 1, result.output
+    assert "PR #7 changes src/app.py, which its base changed too; merge the newest main" in (
+        result.output
+    )
+    _merge(repo, "main", "factory")
+    assert (repo / "src/app.py").read_text() not in (APP, CHANGED["src/app.py"])
+
+
+def test_a_shallow_checkout_is_not_read(pull, receipt, tmp_path) -> None:
+    change = pull(base={"README.md": "unrelated\n"})
+    shallow = tmp_path / "shallow"
+    source = change.root.as_uri()
+    _git(tmp_path, "clone", "-q", "--depth=2", "--no-single-branch", source, str(shallow))
+    with pytest.raises(ChangeUnavailable, match="shallow"):
+        Change.load(shallow, change.pull)
 
 
 # ------------------------------------------------------------------ the signer's own list from Git

@@ -30,7 +30,7 @@ on:
 permissions: {}
 jobs:
   run:
-    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.8.0
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
     permissions: { contents: read, id-token: write, attestations: write }
     with:
       factory: danielmeppiel/apmx-demo-factory#v1.0.0
@@ -50,11 +50,15 @@ jobs:
 
 Every input is in the [run.yml reference](/apmx/docs/reference/run-yml/#inputs).
 
+Is the work already on a branch? `run.yml` can
+[check that branch](/apmx/docs/reference/run-yml/#check-a-branch) without an agent.
+
 ## Write the intent
 
 The `request` input is your intent. `run.yml` writes it to `request-file`
 (default `request.md`) in the run root before the `produce` and `check` jobs
-run. Treat it as untrusted prompt input: whoever can start the workflow
+run. A contract must list that file in its `needs`, so that the receipt records
+it. Treat it as untrusted prompt input: whoever can start the workflow
 writes into the agent's prompt.
 
 ## Choose how it is delivered
@@ -124,8 +128,9 @@ for a dispatch workflow, a weekly schedule and an organization gate.
 | `apmx-target` | the target tree (platform mode) | 1 day |
 
 :::caution[Limits]
-- The `check` job runs your checks on agent-written bytes with host access.
-  It has no write token and no signing identity.
+- The `check` job runs your checks on agent-written bytes. Each check is
+  [contained](/apmx/docs/reference/run-yml/#what-a-check-can-reach); the job has
+  no write token and no signing identity.
 - The model token is visible to the agent's job.
 - The trusted signer audits offline; your gate re-audits dependencies online
   and applies your policy.

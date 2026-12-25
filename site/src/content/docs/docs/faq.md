@@ -62,7 +62,9 @@ them. See [choose your harness and model](/apmx/docs/any-harness/).
 
 No. A run is not sandboxed: the agent and your checks can use your host
 files, network and logins. Run only contracts you trust. In CI, `run.yml`
-separates the agent, the checks and the signer into jobs on fresh runners.
+separates the agent, the checks and the signer into jobs on fresh runners, and
+contains each check. With `--member`, the agent's shell runs in Copilot's own
+sandbox; the checks don't.
 See the [trust model](/apmx/docs/trust-model/).
 
 ## Does the budget cap cost?
@@ -88,8 +90,8 @@ passes. See [audit verdicts](/apmx/docs/verdicts/#what-valid-does-not-mean).
 
 ## Why does apmx refuse to run in my repository?
 
-APMX refuses to run inside a Git repository that has a remote; run from a
-copy outside it. It also refuses when `apm.yml` has a `policy` key or when
+Without `--member`, APMX refuses to run inside a Git repository that has a
+remote; run from a copy outside it. It also refuses when `apm.yml` has a `policy` key or when
 `APM_POLICY_DISABLE=1` or `APM_NO_SCRIPTS` is set. `run.yml` stages a copy
 for you. See the [`apmx` reference](/apmx/docs/reference/apmx/#where-it-refuses-to-run).
 

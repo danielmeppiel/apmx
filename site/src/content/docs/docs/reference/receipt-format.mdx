@@ -5,7 +5,8 @@ description: Layout, encoding and predicates of receipt.intoto.jsonl, the factor
 
 import { Badge, FileTree } from '@astrojs/starlight/components';
 
-The format is the same in v0.7.1 and v0.8.0. For what a receipt
+The format is the same since v0.7.1; v0.9.0 adds `subagents`, `member` and a
+`harness` that can be null. For what a receipt
 means, see [the receipt](/apmx/docs/receipt/).
 
 ## Files and location
@@ -83,11 +84,11 @@ Predicate type `https://slsa.dev/provenance/v1`.
 | --- | --- |
 | `buildDefinition.buildType` | `https://github.com/danielmeppiel/apmx/build/factory/v2` |
 | `buildDefinition.externalParameters.factory` | `package` (the package ref, or null for a local factory), `commit` (resolved, or null), `definition.sha256` (the definition digest) |
-| `buildDefinition.internalParameters.stages[]` | per contract: `contract`, `contractSha256`, `harness`, `harnessVersion` (null when unknown), `requestedModel` (null for the default), `observedModels[]` (across all attempts), `attempts`, `budget` (`max_attempts` and `max_seconds`, or null), `checks[]` (`name`, `command`), `outputs[]` (`name`, `digest`). `apmx check` adds `reportedBy: "producer"` and `checkedBy: "apmx check (replay)"`. |
+| `buildDefinition.internalParameters.stages[]` | per contract: `contract`, `contractSha256`, `harness` (null after `apmx check --change`), `harnessVersion` (null when unknown), `requestedModel` (null for the default), `observedModels[]` (across all attempts), `attempts`, `budget` (`max_attempts` and `max_seconds`, or null), `checks[]` (`name`, `command`), `outputs[]` (`name`, `digest`). `apmx check` adds `reportedBy: "producer"` and `checkedBy: "apmx check (replay)"`, or, with `--change`, `checkedBy: "apmx check (change)"` and no producer. A run with `--member` adds `member`. |
 | `buildDefinition.resolvedDependencies[]` | each tagged with an `apmx.role` annotation: `base` (a `gitTree` digest; in CI also `gitCommit` and a `git+https://github.com/<repo>@<commit>` uri; created and deleted files); `before-image` per touched existing file; `input` (caller inputs no stage produced, such as `request.md`); `capability` (a selected skill or instruction: name, package purl, the SHA-256 of its body, lock identity, commit, package hashes, `bomRef`, resources); `apm-manifest` (`apm.yml`), `apm-lock` (`apm.lock.yaml`) and `apm-imports-manifest` (`imports-apm.yml`), inline as base64 `content`; `producer-receipt` (only from `apmx check`) |
 | `runDetails.builder` | `id` `https://github.com/danielmeppiel/apmx`, `version` with `apmx` and `apm` |
 | `runDetails.metadata` | `invocationId` (the run id), `startedOn`, `finishedOn` |
-| `runDetails.byproducts[]` | `definition.json`, `transcripts/<run>.log`, `attempts/<run>.json`, each with its `evidence` path |
+| `runDetails.byproducts[]` | `definition.json`, `transcripts/<run>.log`, `attempts/<run>.json`, `subagents/<run>.jsonl` (when Copilot used subagents), each with its `evidence` path |
 
 ## Factory definition
 

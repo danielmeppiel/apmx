@@ -23,7 +23,7 @@ Receipt   .apm/chains/20261021T184925Z-67361d3ba1d4/receipt.intoto.jsonl   (newe
 [+] VALID   (content-bound; not authenticated)
 ```
 
-That is apmx 0.8.0 auditing the checked-in five-stage receipt
+That is `apmx audit` on the checked-in five-stage receipt
 ([`receipt-v2`](../tests/unit/contracts/golden/receipt-v2/receipt.intoto.jsonl)),
 placed under `.apm/chains/<id>/` without its `outputs/` or `evidence/`.
 
@@ -79,6 +79,15 @@ attested file, and more than 1000 lookups is INCOMPLETE too.
 A factory PR (opened from `run.yml`'s `apmx-delivery`) contains only the
 delivered files, no receipt folder. In a PR, apmx reads the event's base and
 head commits, diffs `merge-base..head`, and:
+
+- refuses to guess if the two have several common ancestors: exit 2. Merge the
+  newest base branch into yours and push. A checkout too shallow to tell is exit 2
+  too: use `fetch-depth: 0`;
+- refuses a file that both sides changed since their common ancestor, because a
+  merge would mix the two versions: exit 1. The way out is the same, then start the
+  check again: after the merge the old signature may no longer fit.
+
+Then it:
 
 1. hashes every added or modified file at head. A modified file must keep the
    mode it has at the base, and an added file can't be executable;
@@ -146,7 +155,7 @@ jobs:
           allow-unsafe-pr-checkout: true   # checkout asks for this for forks
           fetch-depth: 0
           persist-credentials: false
-      - uses: danielmeppiel/apmx/.github/actions/setup@v0.8.0   # installs apmx 0.8.0
+      - uses: danielmeppiel/apmx/.github/actions/setup@v0.9.0   # installs apmx 0.9.0
       - run: apmx audit
         env:
           GH_TOKEN: ${{ github.token }}   # gh attestation verify
@@ -196,14 +205,22 @@ Private and internal repositories aren't affected.
    JSON
    ```
 
-   An organization owner can create the same policy for many repositories.
+   An organization owner can create the same policy for many repositories. The
+   policy goes by the file's name: on every branch, a workflow file with this name
+   can start only on the events the policy lists.
 3. Open a test pull request that changes any file. `audit` must run and fail with
    `Not a factory delivery`. If nothing runs, see above.
 4. Create a branch ruleset for the default branch, with two rules:
    - **Require a pull request before merging.** No approval is needed. Without
-     this rule, a commit whose own checks pass can be pushed directly.
+     this rule, a commit whose own checks pass can be pushed directly. Under
+     *Allowed merge methods* leave only **Merge** or **Squash**, not **Rebase**:
+     that replays the commits one by one, and the gate checks only their result.
    - **Require status checks to pass:** `audit`, with **GitHub Actions** as its
-     source.
+     source. Turn on **Require branches to be up to date before merging**: the gate
+     doesn't run again when the default branch moves on, and its answer holds only
+     for the base it saw.
+
+   Don't use a merge queue: the gate doesn't know its event, `merge_group`.
 
    For a private repository GitHub offers rulesets from the Pro and Team plans on.
 5. Go back to the test pull request. GitHub must now mark `audit` as *Required*
@@ -301,6 +318,10 @@ name, so a job of the same name doesn't count.
   the gate into a public repository.
 - Target only the default branch. A pass for one branch may still count after
   the pull request is switched to another.
+- In the same ruleset, set the two rules of [step 4
+  above](#your-own-gate-file-allowed-by-an-actions-policy) too: a pull request, merged
+  with **Merge** or **Squash** only, and the check `audit` with **Require branches to
+  be up to date before merging**. The workflow rule itself has no such option.
 - GitHub ignores `types` and `branches` here. A new base branch doesn't start the
   gate again: push, or close and reopen the pull request.
 - If the ruleset is missing, nothing says so: pull requests merge without a gate.
@@ -360,7 +381,7 @@ Don't put an `if:` on the job: a skipped required job counts as passed.
 The setup action downloads the native release archive for the runner and
 installs it only if its SHA-256 matches the release's `.sha256` file, the
 release manifest and, if you give one, the `sha256` input. Reference the
-actions and `run.yml` by an immutable release tag such as `@v0.8.0`, or by
+actions and `run.yml` by an immutable release tag such as `@v0.9.0`, or by
 that tag's commit SHA. apmx publishes no moving major tag (`@v1`).
 
 **Offline route.** Off GitHub, ship the bundle with the files and run
@@ -442,7 +463,7 @@ factories:                               # apmx's section
   require_signed: true                   # reject deliveries that are not signed (see Identity)
   signers:                               # who may sign; null = no opinion, [] = none
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml   # optional @<ref>
-      workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # git rev-parse v0.8.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.0^{commit}`
       repo: acme/factories                 # where the factory ran (default: this repository)
       ref: refs/heads/main                 # the branch there that may call the workflow
   revoked:                               # capability content revoked by incident response
@@ -464,11 +485,11 @@ is `factories` as `empty`; apmx still applies its rules and runs
   entry's package is a label; an unpinned pattern such as `acme/*` allows
   nothing yet, and the Factory row says so.
 - `signers`: `workflow: owner/repo/.github/workflows/<file>.yml`, optionally
-  pinned to the signer's ref with `@<ref>` (for example `@refs/tags/v0.8.0`), an
+  pinned to the signer's ref with `@<ref>` (for example `@refs/tags/v0.9.0`), an
   optional `workflow_sha`, and an optional `repo: owner/repo`: the repository
   the factory ran in, where its attestations are stored. `repo` defaults to the
   repository being audited.
-- `ref` (after 0.8.0): the branch or tag of `repo` that must have called the
+- `ref` (since 0.9.0): the branch or tag of `repo` that must have called the
   workflow, as a full ref. In a PR of `repo` itself the default is the PR's
   **base branch**. For a signer in another repository, and outside a PR, there
   is no default: without `ref` nothing it signed is accepted, and the Identity
@@ -478,8 +499,9 @@ is `factories` as `empty`; apmx still applies its rules and runs
 - `workflow_sha` (40 hex) pins the signer workflow's code. Whoever controls the
   workflow's repository can move a tag or a branch, so `@<ref>` alone does not
   pin the reviewed `run.yml`; `workflow_sha` does. Pin the **commit**: `git
-  rev-parse v0.8.0^{commit}`; for apmx's `run.yml@v0.8.0` that is
-  `fae2067a0dc6ff07beda714015ff9e648f41ce63`. `workflow: <file>.yml@<40-hex sha>` is the
+  rev-parse v0.9.0^{commit}` for apmx's `run.yml@v0.9.0` (the all-zero SHA in
+  the examples is a placeholder for it; for `run.yml@v0.8.0` it was
+  `fae2067a0dc6ff07beda714015ff9e648f41ce63`). `workflow: <file>.yml@<40-hex sha>` is the
   same pin. apmx compares it with the signing certificate's Build Signer Digest
   (Fulcio extension OID `1.3.6.1.4.1.57264.1.10`, the OIDC `job_workflow_sha`
   claim; `gh attestation verify --format json` shows it as
@@ -489,7 +511,7 @@ is `factories` as `empty`; apmx still applies its rules and runs
   resolves that tag object read-only with `gh api
   repos/<owner>/<repo>/git/tags/<sha>`, and the pin matches if the tag names
   that commit; the row says `at <commit12> (tag object <sha12>)`. Pinning the
-  tag object itself (`git rev-parse v0.8.0`) also works, without the lookup;
+  tag object itself (`git rev-parse v0.9.0`) also works, without the lookup;
   it hashes its target commit, so it is just as immutable. If the lookup
   fails, the audit is INCOMPLETE (exit 2), never a pass. Re-pin when you upgrade
   the `run.yml` you call.
@@ -544,6 +566,7 @@ apmx audit [RECEIPT] --export abom [-o FILE]
 | `RECEIPT` | A `receipt.intoto.jsonl` (or its run directory). In a PR, the PR's change is bound to it, relative to its `<root>/.apm/` workspace or the repository root. |
 | `--policy SOURCE` | Nothing: it adds a policy to the organization's and the repository's. A relative file is resolved from your current directory. In a PR, a file inside the checkout is refused (exit 2): it is the PR's own copy. |
 | `--outputs DIR` | Re-hash the delivered files in `DIR` against the subjects (instead of the PR binding). |
+| `--change REPOSITORY BASE HEAD PREFIX` | For a signer: `RECEIPT` must list exactly the files that differ between two commits, and no [control file](#check-a-branch). `run.yml` uses it before it signs a branch. |
 | `--offline` | Network use. APM is not launched and nothing is fetched: Dependencies reads `not audited (offline)`, signatures and the organization's policy `not checked (offline)`. Only local policy files are read. |
 | `--format json` | Machine output (`apmx-audit/1` on v0.7.1): `{"schema": "apmx-audit/2", "receipt", "selection", "result", "exitCode", "reason", "assurance", "signed", "rows", "facts"}`; `assurance` is the text in the final line's parentheses, such as `content-bound; not authenticated`, plus `; organization policy not seen` when none was found or `--offline` didn't look. `facts.stages` lists each stage's harness, version and models. |
 | `--format sarif` | SARIF 2.1.0 for GitHub code scanning: one result per `[x]` (error) or `[!]` (warning) row. |
@@ -643,8 +666,8 @@ https://slsa.dev/verification_summary/v1`.
 **Assumptions.** Verification trusts `gh attestation verify` and the Sigstore
 public-good instance it uses, GitHub's OIDC issuer for workflow identity, and
 the GitHub REST API to name the commit of a tag-object signer digest. A
-`signers` entry trusts every run of that workflow file unless `workflow_sha`
-pins its code. The summary says which workflow vouched for a structurally VALID
+`signers` entry trusts every version of that workflow file unless `workflow_sha`
+pins its code, and every run of it that was called from the trusted branch. The summary says which workflow vouched for a structurally VALID
 receipt with complete evidence; it does not make the producing agent
 trustworthy. Harness and model names are what the harness reported in the
 producer job (`reportedBy: producer`): as trustworthy as the harness version
@@ -666,7 +689,7 @@ keeps the agent away from both:
 ```yaml
 jobs:
   factory:
-    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.8.0
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
     with:
       factory: path/to/factory
       checks-requirements: checks/requirements.txt   # optional, inside the factory
@@ -851,7 +874,7 @@ the target. Each target's gate pins the platform as the signer:
 ```yaml
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # or the tag object SHA
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.0^{commit}`
       repo: acme/factory-platform
       ref: refs/heads/main
 ```

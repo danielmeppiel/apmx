@@ -2,128 +2,136 @@
 
 ## [Unreleased]
 
+## 0.9.0
+
+**0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent
+can work as a member of your team, and GitHub can check and sign a branch that
+already holds the work.
+
+### Security
+
+- **Breaking: the gate checks which branch called the signing workflow.** Before, a
+  signature from any branch counted. Whoever could push a branch in the repository
+  that holds the attestations could get other files accepted. An approved
+  fingerprint and a pinned `workflow_sha` didn't prevent it. Now the call must come
+  from the pull request's base branch. For a signer in another repository, name the
+  branch in the policy: `ref: refs/heads/main`. Deliveries that earlier versions
+  signed follow the same rule.
+- **Breaking: the gate refuses a branch when it isn't clear what a merge would
+  change:** several common ancestors with the base, a file that both sides changed, or
+  a checkout too shallow to tell. Merge the newest base branch into yours and push. The
+  guide's ruleset now also requires branches to be up to date, and allows no rebase
+  merges.
+- **`run.yml` and the release workflows use a fixed `actions/download-artifact`.** The
+  old version had a known path traversal
+  ([GHSA-6jrj-vc65-c983](https://github.com/advisories/GHSA-6jrj-vc65-c983)). `run.yml`
+  also downloads artifacts before it fetches apmx, and compares them with the
+  digests that the jobs put out. Only the agent job's receipt has no such digest: it
+  is untrusted, and its files are checked again.
+- **Breaking: a change to control files gets no receipt of record.** These are
+  contracts, checks, `apm-policy.yml`, `apm.yml` and its lock, `.github/`, and the
+  folders of agent tools and editors. Before, an ordinary run could get such a
+  change signed. A contract may still name such a file in `produces`.
+- **Breaking: `run.yml` has no inputs `apmx-version` and `apmx-ref` any more.** Every
+  job runs apmx from the commit of `run.yml` itself, with its lock file.
+- **Breaking: the check job of `run.yml` contains each check with bubblewrap.** A check
+  can write only to its own folder, `/tmp` and an empty `HOME`. It has no `sudo`, no
+  Docker and no view of other processes. The network stays. Packages from
+  `checks-requirements` are installed the same way, and only the checks see them.
+- **Breaking: checks no longer see secret variables,** on any machine: names with
+  `TOKEN`, `SECRET`, `PASSWORD` or `KEY`, and Git settings given by variable.
+- **`COPILOT_GITHUB_TOKEN` goes to Copilot only:** not to APM, Git, the checks or any
+  other program APMX starts.
+- **Breaking: an organization's policy always applies in `apmx audit`.** Before, a
+  repository's own `apm-policy.yml` replaced it unless it said `extends: org`, and even then
+  `enforcement: off` could switch off the factory rules. Now the repository's file and
+  `--policy` can only make it stricter. `enforcement: off` counts only if every policy in
+  force that has a `factories` section or sets `enforcement` says it.
+  - The Policy row names every policy in force. APM checks dependencies against each.
+  - Only "not found" from GitHub means that there is no policy. Then the row warns that a
+    private policy would look the same, and the last line says `organization policy not
+    seen`. Any other failure is INCOMPLETE. `--policy org` requires an organization policy.
+  - In a pull request, the organization is the owner of the base repository. `--offline`
+    never passes a pull request, and `APM_POLICY_DISABLE` has no effect. In JSON,
+    `facts.policy` and `facts.apmAudit` list the policies. See
+    [docs/audit.md](docs/audit.md#policy-one-apm-policyyml-one-apmx-section).
+- **The gate in our guide didn't start in public repositories.** Since 2 December 2026
+  GitHub blocks `pull_request_target` there unless an Actions policy allows it. While a gate
+  can't start, any other job of the same name satisfies the required check. The guide now
+  has one way for organizations and one for everyone else, and says plainly that a gate
+  file of your own doesn't hold against someone who can push. The central gate template
+  runs on `pull_request`, because a ruleset takes it from the central repository. See
+  [the guide](docs/audit.md#a-pr-cannot-rewrite-its-own-gate).
+- **`run.yml` fixes the Copilot CLI's version, 1.0.129,** instead of installing the newest
+  one. Newer models may need a newer `run.yml`.
+
 ### Added
 
-- **`apmx --member FILE`: the main agent works as a member of a team outside
-  APMX.** FILE says who it is, whom it reports to and whose inboxes it can write
-  to. It gets this page, the files in `brief/` and all mail so far at the start,
-  new mail while it works, and one tool, `post`, to write back. A question with a
-  default holds the end of its work until the answer or the deadline. APMX itself
-  reports start, rejections and end to the manager, and the receipt records what
-  was handed over. The mail goes through APMX's own process, which listens on
-  127.0.0.1 while the agent works. Copilot on macOS and Linux only. Contracts, checks, policy and
-  definition digests do not change. See [docs/member.md](docs/member.md).
-- **A member works in a lasting Git worktree with a normal shell.** With `--member`,
-  the agent compiles, tests and commits in the worktree you start in, inside Copilot's
-  own sandbox. APMX makes the patch from its commits. After a rejection or a crash the
-  same session goes on with the same files. Contract and checks come from the base
-  commit or the package, and changes to them are rejected by name. Without a `budget`
-  a member has no time limit. Run folders lie in the member's folder. Copilot's tools
-  for past sessions, code search on GitHub and memories are taken away, because they
-  reach the account of the person whose login is used. So are image generation and
-  dynamic workflows. See
-  [docs/member.md](docs/member.md).
-- **Copilot agents can use subagents and search.** `task`, `read_agent`,
-  `write_agent`, `list_agents`, `grep` and `glob` are always available; there is
-  no field or option. APMX asks Copilot for its highest documented subagent
-  limits unless you set them, and for waiting as long as the attempt has time
-  left. A subagent's error or failed file call no longer counts as the main
-  agent's. Each attempt records who was started, by whom, with which brief and
-  model, and how it ended (`.apm/runs/<id>/subagents/`, and a `subagents`
-  byproduct in receipts). This is what Copilot reported: with automatic model choice,
-  requests and their briefs can be missing, except with `--member`. Definition digests and existing receipts don't change.
-  For now, all agents of an attempt share two limits of APMX's file tools: 64
-  file operations and 256 messages to their server.
-- **Every tool call of a member that Copilot's hooks report is recorded.** Copilot's
-  live output leaves calls out when it chooses the model itself. APMX writes each
-  reported call with its arguments to `member/tool-calls.jsonl` in the run folder. The receipt has their number
-  and the file's SHA-256. See [docs/evidence.md](docs/evidence.md#tool-calls).
-- `record.json` keeps the numbers of Copilot's final usage message as
-  `native_usage`.
-- **GitHub can check a branch.** `run.yml` has a new input `branch`: no agent
-  runs, apmx makes the patch from the branch's commits, repeats the factory's
-  checks and signs. The gate then accepts that branch's pull request. Changes to
-  contracts, checks, policy, workflows, actions and agent settings are refused.
-  `apmx check --change DIRECTORY BASE HEAD [FACTORY]` does the checking; its
-  receipt says that no producer was observed. For now, text files only and
-  factories with one contract that produces the patch. See
+- **`apmx --member FILE`: the agent works as a member of a team outside APMX.** FILE
+  says who it is, whom it reports to and to whom it can write.
+  - It works in the Git worktree you start in, with a shell in Copilot's own sandbox.
+    It compiles, tests and commits there. APMX makes the patch from the commits.
+  - New mail reaches it while it works, and it answers with one tool, `post`. A
+    question with a default holds the end of its work until the answer or the
+    deadline. APMX itself reports starts, rejections and the end to the manager.
+  - After a rejection or a crash, the same session goes on with the same files.
+    Without a `budget` there is no time limit.
+  - Contract and checks come from the base commit or the package. The contract and its
+    fingerprint don't change. The receipt records what was handed over.
+  - Every tool call that Copilot's hooks report is written to `member/tool-calls.jsonl` in
+    the run folder, with its arguments. Copilot's live output can leave calls out. The
+    receipt has their number and the file's SHA-256.
+  - Copilot's tools for past sessions, code search on GitHub and memories are taken away,
+    because they reach the account whose login is used. So are image generation and
+    dynamic workflows.
+  - Copilot on macOS and Linux only, and one contract that produces one patch. See
+    [docs/member.md](docs/member.md).
+- **GitHub can check a branch.** With the new input `branch`, `run.yml` runs no agent.
+  apmx makes the patch from the branch's commits, repeats the factory's checks and
+  signs. The gate then accepts that branch's pull request. `apmx check --change
+  DIRECTORY BASE HEAD [FACTORY]` does the checking; its receipt says that no producer was
+  observed. The signing job reads the list of files from Git itself and signs only if the
+  check job's list is the same and holds no control file (`apmx audit RECEIPT --change
+  REPOSITORY BASE HEAD PREFIX`). Text files only, at most 1,024 of them, and one contract
+  that produces the patch. See
   [Check a branch](docs/audit.md#check-a-branch).
-- **The signing job reads a checked branch from Git itself.** It signs only if the
-  check job's list of files and digests is exactly what the two commits say.
-  `apmx audit RECEIPT --change REPOSITORY BASE HEAD PREFIX` does the same.
+- **Copilot agents can use subagents and search.** There is no field or option. APMX
+  asks Copilot for its highest documented subagent limits unless you set them. Each
+  attempt records the subagents that Copilot reported: who asked, the brief, the model
+  and how it ended (`.apm/runs/<id>/subagents/`, and `subagents` in the receipt). A
+  subagent's error or failed file call doesn't end the attempt; the main agent's does.
+  Without `--member`, and with automatic model choice, requests can be missing.
+- The guide for contract authors says
+  [what checks don't tell you](https://danielmeppiel.github.io/apmx/docs/agent-contracts/#what-checks-dont-tell-you):
+  list what changes for users, and turn each decision into a check.
+- `record.json` keeps the numbers of Copilot's final usage message as `native_usage`.
 
 ### Changed
 
-- **Breaking: an organization's policy always applies in `apmx audit`.** It is
-  looked up every time. The repository's `apm-policy.yml` and `--policy` can only
-  make it stricter, with or without `extends: org`, and the Policy row names all
-  policies in force. APM checks dependencies against each of them. In a pull
-  request, the organization is the one that owns the base repository. Only a "not
-  found" from GitHub means that there is no policy; any other failure is INCOMPLETE.
-  The row warns when a private policy would look the same, and the last line says
-  `organization policy not seen` if none was found. `--policy org`
-  requires an organization policy. `--offline` never passes a pull request, and
-  `APM_POLICY_DISABLE` has no effect. In JSON, `facts.policy` and `facts.apmAudit`
-  list the policies. See [docs/audit.md](docs/audit.md#policy-one-apm-policyyml-one-apmx-section).
-- **Breaking: `run.yml` has no input `harness` any more.** `opencode` never worked there:
-  OpenCode wasn't installed. The agent is always Copilot. The Copilot CLI's version is now
-  fixed, 1.0.129, instead of the newest one.
-- **`COPILOT_GITHUB_TOKEN` goes to Copilot only,** with or without `--member`: not to
-  APM, Git, the checks or any other program APMX starts.
-- **Breaking: `run.yml` contains each check with bubblewrap.** A check can write
-  only to its own folder, `/tmp` and an empty `HOME`, and has no `sudo`, no
-  Docker and no view of other processes. The network stays.
-- **Breaking: checks no longer see secret variables**, on any machine: names
-  with `TOKEN`, `SECRET`, `PASSWORD` or `KEY`, and Git settings given by variable.
-- **Breaking: a pull request that leaves out a delivered change fails**
-  `apmx audit`. Before, this was only noted. A file mode that wasn't checked
-  fails too.
-- **Breaking: the gate now also checks the branch that called the signing
-  workflow.** In the pull request's own repository it must be the base branch.
-  For a signer in another repository, name it in the policy:
-  `ref: refs/heads/main`. Receipts signed by earlier versions aren't accepted
-  for other branches.
-- **Breaking: `run.yml` has no inputs `apmx-version` and `apmx-ref` any more.**
-  Every job runs apmx from the commit of `run.yml` itself, with its lock file.
-  Jobs compare the artifacts they take from each other with job outputs.
-- **Breaking: `apmx check` refuses a patch that changes control files,** in every
-  run and not only for a branch: contracts, checks, policy, `.github/`, agent
-  settings.
-- **Breaking: with `request`, a contract must list `request-file` in `needs`,**
-  so that the receipt records it. Packages from `checks-requirements` are
-  installed inside the containment, and only the checks see them.
-- **During a Copilot run, your installed plug-ins are off** and the repository's
-  agent files are left out of the working copy. Tool servers named by your own
-  agent files are disabled. An own agent file with hooks stops the run before it
-  starts, unless it says `disable-model-invocation: true`. All of these could
-  give a subagent rights the main agent lacks.
-- A source edit after `export_changes` ends the attempt (`export_stale`).
-  Before, a COMPLETE run could miss that edit.
-- More than 16 models, or 64 file-tool calls at the same moment, no longer stop
-  an attempt.
+- **Breaking: a pull request that leaves out a delivered change fails** `apmx audit`.
+  So does a file mode that wasn't checked. Before, a left-out change was only noted.
+- **Breaking: gate workflows need the event type `edited`,** so that a pull request with
+  a new base branch is checked again. The examples have it.
+- **Breaking: `run.yml` has no input `harness` any more.** `opencode` never worked there.
+  The agent is always Copilot.
+- **Breaking: with `request`, a contract must list `request-file` in `needs`,** so that
+  the receipt records it.
+- **Without `--member`, a Copilot run leaves out what could give a subagent more
+  rights.** Your installed plug-ins are off, and the repository's agent files are not
+  in the working copy. Tool servers named by your own agent files are disabled. If one of
+  those files has hooks, the run stops before it starts, unless the file says
+  `disable-model-invocation: true`.
+- **Without `--member`, a source edit after `export_changes` ends the attempt**
+  (`export_stale`). Before, a COMPLETE run could miss that edit. All agents of such an
+  attempt share 64 file operations and 256 messages to APMX's file tools.
+- More than 16 models, or more than 64 open calls to the file tools, no longer stop an
+  attempt.
 - Copilot logs at level `info` instead of `all`.
 
 ### Fixed
 
-- **The gate in our guide didn't start in public repositories.** Since 2 December
-  2026 GitHub blocks `pull_request_target` there unless an Actions policy allows
-  it. The guide now has one way for an organization and one for any other
-  repository, with exact steps and GitHub's message, and says plainly that a gate
-  file of your own doesn't hold against someone who can push. The central gate template
-  runs on `pull_request`, because a ruleset takes it from the central repository.
-- Workflows use a version of `actions/download-artifact` without a known path
-  traversal, and `run.yml` downloads artifacts before it fetches apmx.
-- **The gate could refuse a valid delivery** when the same files had been signed
-  twice on different bases: it looked at one signed summary only. It now tries
-  each one, always with its own receipt.
-- **A repository could switch off its organization's factory rules.** With
-  `extends: org`, a top-level `enforcement: off` in the repository's
-  `apm-policy.yml` disabled the organization's `factories` rules unless the
-  organization's file set `enforcement` itself. `off` now applies only if every
-  policy in the chain that has a `factories` section or sets `enforcement` says
-  `off`, and the Policy row notes an ignored `off`. Gates that relied on this
-  to skip organization rules will start enforcing them. Contracts, definition
-  digests and receipts do not change.
+- The gate could refuse a valid delivery when the same files had been signed twice on
+  different bases. It now tries each signed summary, always with its own receipt.
 
 ## 0.8.0 - 2026-11-01
 

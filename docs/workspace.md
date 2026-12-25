@@ -5,6 +5,9 @@ directory or enumerate its source files. `needs` names required inputs and
 validated upstream handoffs; `produces` names delivery artifacts. Selecting a
 package never makes that package's checkout or cache the consumer project.
 
+This page describes runs without `--member`. A [member](member.md) works in a Git
+worktree that stays, and APMX reads the base commit's files.
+
 ## Selection profile
 
 The versioned profile `apmx-project-selection/1` captures tracked working-tree

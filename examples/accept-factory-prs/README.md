@@ -6,7 +6,7 @@ section and one workflow step.
 
 1. **Produce in CI.** The factory repository (here `acme/factories`) calls
    [`run.yml`](../../.github/workflows/run.yml)
-   (`danielmeppiel/apmx/.github/workflows/run.yml@v0.8.0`): the agent runs in one job,
+   (`danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0`): the agent runs in one job,
    `apmx check` reruns the checks in a fresh job without the agent, and a
    trusted signer, the attest job, signs a SLSA Verification Summary over the
    delivered files, and the receipt bundle it binds, with the workflow's
@@ -17,7 +17,9 @@ section and one workflow step.
    `.apmx-deleted` list of files to delete. Never commit a receipt.
 2. **Pin what you accept.** Copy [`apm-policy.yml`](apm-policy.yml) to the
    receiving repository's root: the approved factory definition digest, the
-   signer workflow at its commit, and any revoked capability content.
+   signer workflow at its commit, the branch that may call it (`ref`), and any
+   revoked capability content. Whoever can push to that branch can have anything
+   signed, so protect it.
 3. **Gate the PR.** Add [`audit.yml`](audit.yml). For the default branch, require
    a pull request before merging and the check `audit`, with GitHub Actions as
    the expected source. It runs on
@@ -72,11 +74,12 @@ Since v0.8.0, Standards is part of the Integrity row and Ingredients is
 named Dependencies.
 
 A factory PR that also edits anything else, changes `apm-policy.yml`, was not signed
-by the allowed signer at its commit, was built on a base that has since
+by the allowed signer at its commit, called from the allowed branch, was built on a base that has since
 changed the same files, or uses a factory definition you did not approve fails
 with exit 1. A policy or attestation store that cannot be read is exit 2,
 never a pass. See [docs/audit.md](../../docs/audit.md#a-pr-cannot-rewrite-its-own-gate)
-for the two ways to set up the gate. In an organization with GitHub Enterprise
+for the two ways to set up the gate. Both require branches to be up to date before
+merging, and allow *Merge* or *Squash*, not *Rebase*. In an organization with GitHub Enterprise
 Cloud, prefer a ruleset that requires the gate workflow from a central
 repository ([`../factory-platform`](../factory-platform)).
 

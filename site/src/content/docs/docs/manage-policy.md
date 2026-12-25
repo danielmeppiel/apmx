@@ -99,8 +99,9 @@ The signer entry pins APMX's `run.yml` by commit:
 factories:
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # git rev-parse v0.8.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.0^{commit}`
       repo: acme/factories   # where the factory ran: its attestations are stored there
+      ref: refs/heads/main   # the branch there that may call run.yml (needs apmx 0.9.0)
 ```
 
 When your factories move to a new APMX release:
@@ -109,12 +110,15 @@ When your factories move to a new APMX release:
 2. In a clone of `danielmeppiel/apmx`, run `git rev-parse <tag>^{commit}` and
    put the result in `workflow_sha`. The annotated tag object's SHA is also
    accepted.
-3. While both releases still deliver, list two signer entries, one per
+3. Coming from v0.8.0 or earlier, move the gate's `setup` action to the new
+   release in the same change. v0.8.0 cannot load a policy with `ref`, and a
+   newer gate accepts no signer in another repository without it.
+4. While both releases still deliver, list two signer entries, one per
    commit, and remove the old one when its deliveries are merged.
 
 A delivery signed at another commit fails Identity with
 `signed by <workflow> at <commit>, policy requires <workflow_sha>`. A signer
-without `workflow_sha` trusts every run of that workflow file: Identity still
+without `workflow_sha` trusts every version of that workflow file: Identity still
 passes, with the note `signer not pinned (any ref); pin workflow_sha` (or
 `signer pinned by mutable ref <ref>; pin workflow_sha` when the entry ends in
 `@<ref>`).

@@ -60,7 +60,7 @@ Any other key is an error: `Unknown contract field: <key>.`
 ## Budget
 
 Without `budget`: one attempt, at most 1200 seconds per attempt and 180
-seconds per check.
+seconds per check. With `--member` neither the attempts nor their time are limited.
 
 With `budget`:
 

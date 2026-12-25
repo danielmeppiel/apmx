@@ -45,7 +45,7 @@ name: apmx run
 # Caller:
 #   jobs:
 #     factory:
-#       uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.8.0
+#       uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
 #       with: { factory: path/to/factory, checks-requirements: checks/requirements.txt }
 #   or, for a factory package run against the caller's repository:
 #       with: { factory: "owner/factory#v1", checks-requirements: checks/requirements.txt }

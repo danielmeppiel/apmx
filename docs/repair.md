@@ -10,6 +10,8 @@ budget:
 
 `max_attempts` is an integer from 1 to 16. `max_seconds` is a finite positive
 number up to 86400. There are no inferred retry defaults or model-spend caps.
+With [`--member`](member.md) this differs: without a budget there is no limit, and the
+same agent goes on in its worktree after a rejection instead of starting afresh.
 The seconds allowance is shared across attempts and checks; existing per-run
 and per-check limits still apply. Process cleanup and durable record retention
 can extend beyond that allowance.

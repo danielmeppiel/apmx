@@ -80,7 +80,7 @@ APM 0.33.0 is bundled with APMX; you do not install it.
 | | On your machine (`apmx`) | In CI (`run.yml`) |
 | --- | --- | --- |
 | Agent, checks, signer | one machine, no separation | three isolated jobs, each on a fresh runner |
-| Sandbox | no | no; each job gets a fresh runner |
+| Sandbox | no | each check is contained; the agent isn't, but each job gets a fresh runner |
 | Receipt | unsigned | unsigned receipt of record, plus GitHub attestations from a trusted signer: a verification summary binds every receipt line and delivered file by digest |
 
 :::caution[What a factory run is not]
