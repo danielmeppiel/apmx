@@ -166,12 +166,12 @@ input when given. It extracts to the tool cache and adds APMX to `PATH`; it
 does not use pip.
 
 Targets: `linux-x86_64`, `linux-arm64`, `macos-x86_64`, `macos-arm64`,
-`windows-x86_64`. Published v0.8.0 digests:
+`windows-x86_64`. Published v0.9.0 digests:
 
 | Archive | SHA-256 |
 | --- | --- |
-| `apmx-0.8.0-linux-x86_64.tar.gz` | `524027362fe88728836ec6476d2c828d26b750d2067809c5741f27d950b93778` |
-| `apmx-0.8.0-macos-arm64.tar.gz` | `c474c492dfaeeb40a58a571b91fa97af64d5ae519e9d8d9bd23e337098dfe658` |
+| `apmx-0.9.0-linux-x86_64.tar.gz` | `36ab025d8607af08282a4478e1968b495529eb1ccd7d4ecde5572d90b1e162a3` |
+| `apmx-0.9.0-macos-arm64.tar.gz` | `1e62ccd6977f2d00e7473b53b2a80207bf83d619435da6a88425dc560272dd68` |
 
 ## attest action
 

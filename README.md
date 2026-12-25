@@ -227,7 +227,7 @@ factories:
   require_signed: true
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.0^{commit}`
+      workflow_sha: c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928   # git rev-parse v0.9.0^{commit}
       repo: acme/factories
       ref: refs/heads/main   # the branch there that may call it (since 0.9.0)
 ```

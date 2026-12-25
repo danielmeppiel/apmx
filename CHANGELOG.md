@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## 0.9.0
+## 0.9.0 - 2026-12-25
 
 **0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent
 can work as a member of your team, and GitHub can check and sign a branch that

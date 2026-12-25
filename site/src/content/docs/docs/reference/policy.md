@@ -38,7 +38,7 @@ factories:
   require_signed: true
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml@refs/tags/v0.9.0   # optional @ref
-      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.0^{commit}`
+      workflow_sha: c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928   # git rev-parse v0.9.0^{commit}
       repo: acme/factories            # repository where run.yml ran (attestations stored there)
       ref: refs/heads/main            # the branch there that may call it (since v0.9.0)
   revoked: []
