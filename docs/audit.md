@@ -274,7 +274,10 @@ is `factories` as `empty`; apmx still applies its rules and runs
   [microsoft/apm#3195](https://github.com/microsoft/apm/issues/3195) lesson).
   `factories.enforcement: warn` makes violations `[!]` for a staged rollout.
   Only a top-level `enforcement: off` disables them, and the Policy row says
-  `factories off`.
+  `factories off`. In an `extends` chain it disables them only if every policy
+  that has a `factories` section or sets `enforcement` says `off`. A repository
+  that extends the org policy therefore cannot switch off the org's rules; the
+  Policy row notes that its `off` is ignored.
 - **`extends`:** apmx merges its own section across the chain, tighten-only and
   in any order. `allow` and `signers` keep only the entries every level that
   sets them allows, `require_signed` is true if any level sets it, `revoked`

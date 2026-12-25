@@ -223,6 +223,22 @@ def test_top_level_enforcement_warn_never_softens_factories_rules() -> None:
     assert policies.merge(tighter, source="s").enforcement == "block"
 
 
+@pytest.mark.parametrize(
+    ("silent", "off", "expected"),
+    [
+        ({"present": True, "require_signed": True}, {}, "block"),
+        ({"present": True, "require_signed": True}, {"present": True}, "block"),
+        ({"present": True, "enforcement": "warn"}, {}, "warn"),
+        # A level without a factories section has no factories rules to protect.
+        ({}, {"present": True, "require_signed": True}, "off"),
+    ],
+)
+def test_off_never_disables_another_levels_factories_rules(silent, off, expected) -> None:
+    levels = [silent, {**off, "top_enforcement": "off"}]
+    for order in (levels, levels[::-1]):
+        assert policies.merge(order, source="s").enforcement == expected
+
+
 # ------------------------------------------------------------------ discovery
 
 
@@ -343,6 +359,22 @@ def test_repository_policy_extends_org_merges_tighten_only(tmp_path) -> None:
     assert resolution.status == "found"
     assert resolution.policy.allow == ((None, DIGEST),) and resolution.policy.require_signed
     assert resolution.facts["policy"]["chain"] == ["apm-policy.yml", "org:acme/.github"]
+
+
+def test_repository_policy_cannot_switch_off_the_org_factories_rules(tmp_path) -> None:
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
+    path = tmp_path / "apm-policy.yml"
+    path.write_text("extends: org\nenforcement: off\n")
+    source = str(path.resolve())
+    reader = Reader(
+        {source: _found(f"file:{source}"), None: _found("org:acme/.github")},
+        {"org:acme/.github": "factories:\n  require_signed: true\n"},
+    )
+    resolution = policies.resolve(tmp_path, reader=reader)
+    assert resolution.applies and resolution.policy.require_signed
+    assert resolution.detail == "apm-policy.yml (repository)   factories enforcement block"
+    assert any("enforcement: off is ignored" in note for note in resolution.notes)
 
 
 def test_cyclic_extends_is_unloadable(tmp_path) -> None:

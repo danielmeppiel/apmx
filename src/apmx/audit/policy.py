@@ -21,8 +21,8 @@ whose only section is ``factories`` as ``empty``, so ``empty`` never means
 
 ``factories`` rules are gate rules: a violation is exit 1 unless
 ``factories.enforcement: warn`` stages a rollout. APM's top-level
-``enforcement: warn`` does not soften them; only ``enforcement: off`` disables
-them, and the audit says so.
+``enforcement: warn`` does not soften them. ``enforcement: off`` disables them,
+and the audit says so, but never for another policy in an ``extends`` chain.
 """
 
 from __future__ import annotations
@@ -272,8 +272,8 @@ def merge(documents: Iterable[dict], *, source: str) -> FactoryPolicy:
     is kept only if every level has an entry that allows it (same workflow and
     repo, and no ref or ``workflow_sha`` it lacks), so a child can pin a signer
     its parent lists unpinned but never unpin one. Top-level
-    ``enforcement: off`` (APM's switch) disables the rules only when no level
-    sets a stricter top-level enforcement.
+    ``enforcement: off`` (APM's switch) disables the rules only when every level
+    that has a ``factories`` section or sets the switch says ``off``.
     """
     allow: dict[str, str | None] | None = None
     unpinned: list[str] = []
@@ -286,6 +286,8 @@ def merge(documents: Iterable[dict], *, source: str) -> FactoryPolicy:
         present = present or bool(document.get("present"))
         if "top_enforcement" in document:
             top.append(str(document["top_enforcement"]))
+        elif document.get("present"):
+            top.append("block")  # silence must not let another level switch these rules off
         if document.get("present"):
             levels.append(str(document.get("enforcement", "block")))
         if "allow" in document:
@@ -600,6 +602,13 @@ def _resolve(
     resolution = _found(policy, label, apm_source, [_label(ref, root) for ref in chain])
     if len(chain) > 1:
         resolution.notes.append("extends " + " <- ".join(_label(r, root) for r in chain))
+    if policy.present and policy.enforcement != "off":
+        for ref, document in zip(chain, documents, strict=True):
+            if document.get("top_enforcement") == "off":
+                resolution.notes.append(
+                    f"enforcement: off is ignored for factories in {_label(ref, root)}: "
+                    "another policy in the chain keeps them on"
+                )
     return resolution
 
 
