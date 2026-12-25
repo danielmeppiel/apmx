@@ -62,6 +62,13 @@ sqlite3 ~/team/lead.db "UPDATE messages SET state='claimed' WHERE state='new'"
 `plan_change`. `state` only moves forward: `new`, `claimed`, then `done` or
 `expired`. Several programs may write at once.
 
+APMX's own process carries the mail. While the agent works, APMX listens on
+`127.0.0.1`, at a port and a secret path made for this attempt. Copilot calls it after
+each tool call, at the end of a turn and for `post`. Only APMX opens inboxes. A
+message becomes `claimed` when Copilot has taken the answer that holds it. If
+Copilot left before that, the message stays `new` and comes with the next answer.
+Mail in the prompt becomes `claimed` at the agent's first sign of life.
+
 - **To the agent.** New mail appears after its next successful tool call; a failed
   call brings none. Subagents don't get it, and while the agent waits for one, its
   mail waits too. A long text also becomes a file that the message names.
@@ -72,15 +79,14 @@ sqlite3 ~/team/lead.db "UPDATE messages SET state='claimed' WHERE state='new'"
 - **Questions.** A `ruling_req` says what the agent will do if nobody answers, and
   by when. It keeps working. If it finishes first, it waits for the answer or the
   deadline, but leaves time for the checks: at most half of what is left of the
-  attempt. While a subagent still works, nothing waits for an answer. A later
-  attempt sees old questions but doesn't wait for them. **To
+  attempt. While a subagent works, also when it got more work after its end,
+  nothing waits for an answer. A later attempt sees old questions but doesn't wait for them. **To
   answer, use the question's `ref`.** Copilot allows eight extra turns in a row at the end. Mail after that
   stays `new`.
 - **From APMX.** `apmx:ana` reports to the manager: each start (run folder, working
   copy, processes), each rejected attempt with the end of the checks' output, and
   the end. `done` names the receipt, `bug` the reason and exit code. Both count the
-  mail that never arrived, and mail handed over without a sign of arrival, for
-  example because Copilot could not log in.
+  mail that never arrived, for example because Copilot could not log in.
 
 Later attempts, every contract of a factory, and a new run with the same page all
 get the same page and all mail so far, whatever its state.
@@ -101,8 +107,8 @@ questions.
 
 For each contract: name, manager, the SHA-256 of `member.md`, of every `.md` file
 in the prompt and of the list of all brief files (`member/brief.sha256`). For each
-attempt: messages received, sent, never handed over and unconfirmed, the SHA-256 of
-APMX's copy of the mail, and whether the hooks were seen to run. `apmx audit --explain stages`
+attempt: messages received, sent, and never handed over, the SHA-256 of APMX's
+copy of the mail, and whether the hooks were seen to run. `apmx audit --explain stages`
 shows it. After `apmx check` it is marked as reported by the producer.
 
 It does **not** prove who wrote a message, or that the agent read or followed it.
