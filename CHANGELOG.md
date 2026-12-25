@@ -51,6 +51,9 @@
 - **Breaking: `run.yml` has no inputs `apmx-version` and `apmx-ref` any more.**
   Every job runs apmx from the commit of `run.yml` itself, with its lock file.
   Jobs compare the artifacts they take from each other with job outputs.
+- **Breaking: `apmx check` refuses a patch that changes control files,** in every
+  run and not only for a branch: contracts, checks, policy, `.github/`, agent
+  settings.
 - **Breaking: with `request`, a contract must list `request-file` in `needs`,**
   so that the receipt records it. Packages from `checks-requirements` are
   installed inside the containment, and only the checks see them.
@@ -67,6 +70,8 @@
 
 ### Fixed
 
+- Workflows use a version of `actions/download-artifact` without a known path
+  traversal, and `run.yml` downloads artifacts before it fetches apmx.
 - **The gate could refuse a valid delivery** when the same files had been signed
   twice on different bases: it looked at one signed summary only. It now tries
   each one, always with its own receipt.

@@ -37,7 +37,8 @@ name: apmx run
 #
 # Every job runs apmx from the very commit of this file (job.workflow_sha), with
 # the dependencies in its lock file, so pinning this workflow pins everything.
-# A job uses another job's artifact only if its SHA-256 is the one that job put out.
+# A job uses another job's artifact only if its SHA-256 is the one that job put
+# out, and downloads it before it fetches apmx.
 #
 # Caller:
 #   jobs:
@@ -259,6 +260,10 @@ jobs:
             echo "::error::Give either branch or target-repository, not both."
             exit 1
           elif [[ -n "$BRANCH" ]]; then
+            if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+              echo "::error::Start a new run: a rerun would check against the old commit of $GITHUB_REF_NAME."
+              exit 1
+            fi
             TARGET=$GITHUB_REPOSITORY
             commit=$GITHUB_SHA
             if ! head=$(git -C target rev-parse --verify --quiet "refs/remotes/origin/$BRANCH^{commit}"); then
@@ -305,7 +310,7 @@ jobs:
           path: caller
           persist-credentials: false
       - if: inputs.target-repository != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: apmx-target
           path: ${{ runner.temp }}/target
@@ -430,6 +435,12 @@ jobs:
     env:
       APMX_CONTAIN_CHECKS: "1"
     steps:
+      # Untrusted by design: only the output bytes are used, and checked again here.
+      - if: inputs.branch == ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: apmx-producer-receipt
+          path: ${{ runner.temp }}/producer-receipt
       - if: inputs.target-repository == ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -443,7 +454,7 @@ jobs:
           git -C caller read-tree --empty
           git -C caller reset --quiet --hard
       - if: inputs.target-repository != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: apmx-target
           path: ${{ runner.temp }}/target
@@ -463,12 +474,6 @@ jobs:
       - uses: ./apmx/.github/actions/setup-from-source
         with:
           path: apmx
-      # Untrusted by design: only the output bytes are used, and checked again here.
-      - if: inputs.branch == ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: apmx-producer-receipt
-          path: ${{ runner.temp }}/producer-receipt
       - name: Stage the factory out of the Git checkout
         # apmx refuses native runs inside a Git repository with remotes (fail-closed
         # no-policy prerequisite), so it runs from a copy without one: the factory
@@ -554,6 +559,17 @@ jobs:
     outputs:
       url: ${{ steps.attest.outputs.attestation-url }}
     steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: apmx-receipt
+          path: ${{ runner.temp }}/receipt
+      - name: The receipt is the one the check job wrote
+        env:
+          RECEIPT: ${{ needs.check.outputs.receipt }}
+          PREFIX: ${{ needs.check.outputs.prefix }}
+        run: |
+          echo "$RECEIPT  $RUNNER_TEMP/receipt/receipt.intoto.jsonl" | sha256sum --check --strict
+          if [[ -z "$PREFIX" ]]; then echo "::error::The check job named no folder."; exit 1; fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ job.workflow_repository }}
@@ -563,14 +579,6 @@ jobs:
       - uses: ./apmx/.github/actions/setup-from-source
         with:
           path: apmx
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: apmx-receipt
-          path: ${{ runner.temp }}/receipt
-      - name: The receipt is the one the check job wrote
-        env:
-          RECEIPT: ${{ needs.check.outputs.receipt }}
-        run: echo "$RECEIPT  $RUNNER_TEMP/receipt/receipt.intoto.jsonl" | sha256sum --check --strict
       - id: attest
         uses: ./apmx/.github/actions/attest
         with:
@@ -593,6 +601,17 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: apmx-delivery
+          path: ${{ runner.temp }}/delivery
+      - name: The delivery is the one the check job wrote
+        env:
+          DELIVERY: ${{ needs.check.outputs.delivery }}
+        run: |
+          cd "$RUNNER_TEMP/delivery"
+          digest=$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          if [[ "$digest" != "$DELIVERY" ]]; then echo "::error::apmx-delivery was replaced."; exit 1; fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ job.workflow_repository }}
@@ -616,17 +635,6 @@ jobs:
           repositories: ${{ steps.split.outputs.name }}
           permission-contents: write
           permission-pull-requests: write
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: apmx-delivery
-          path: ${{ runner.temp }}/delivery
-      - name: The delivery is the one the check job wrote
-        env:
-          DELIVERY: ${{ needs.check.outputs.delivery }}
-        run: |
-          cd "$RUNNER_TEMP/delivery"
-          digest=$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
-          if [[ "$digest" != "$DELIVERY" ]]; then echo "::error::apmx-delivery was replaced."; exit 1; fi
       - id: deliver
         name: Push the delivered files and open or update the pull request (runs no candidate code)
         env:

@@ -246,9 +246,10 @@ def test_a_replaced_artifact_is_refused(tmp_path) -> None:
     receipt.write_text("one\n")
     digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
     script = _script("attest", "The receipt is the one")
-    assert _bash(script, tmp_path, RECEIPT=digest).returncode == 0
+    assert _bash(script, tmp_path, RECEIPT=digest, PREFIX=".").returncode == 0
+    assert _bash(script, tmp_path, RECEIPT=digest, PREFIX="").returncode == 1
     receipt.write_text("another\n")
-    assert _bash(script, tmp_path, RECEIPT=digest).returncode != 0
+    assert _bash(script, tmp_path, RECEIPT=digest, PREFIX=".").returncode != 0
 
     delivered = tmp_path / "delivery/src/app.py"
     delivered.parent.mkdir(parents=True)
@@ -288,6 +289,7 @@ def test_a_branch_must_contain_the_commit_the_workflow_runs_on(tmp_path) -> None
         "GITHUB_REPOSITORY": "acme/shop",
         "GITHUB_SHA": main,
         "GITHUB_REF_NAME": "main",
+        "GITHUB_RUN_ATTEMPT": "1",
     }
     script = _script("target", "Resolve the base commit")
     git("update-ref", "refs/remotes/origin/work", "work")
@@ -299,6 +301,18 @@ def test_a_branch_must_contain_the_commit_the_workflow_runs_on(tmp_path) -> None
     assert _bash(script, tmp_path, **env).returncode == 0
     head = git("rev-parse", "work")
     assert f"commit={main}\nhead={head}\n" in (tmp_path / "output").read_text()
+    again = _bash(script, tmp_path, **{**env, "GITHUB_RUN_ATTEMPT": "2"})
+    assert again.returncode == 1 and "Start a new run" in again.stdout
+
+
+def test_artifacts_are_downloaded_before_apmx_is_fetched() -> None:
+    for name, job in _workflow("run.yml")["jobs"].items():
+        steps = job["steps"]
+        own = [n for n, step in enumerate(steps) if (step.get("with") or {}).get("path") == "apmx"]
+        assert name == "target" or own, name
+        for number, step in enumerate(steps):
+            if str(step.get("uses", "")).startswith("actions/download-artifact@"):
+                assert number < own[0], name
 
 
 def _secrets(job: dict) -> set[str]:
@@ -413,8 +427,8 @@ def test_deliver_never_executes_candidate_code() -> None:
             assert step["with"]["repository"] == "${{ job.workflow_repository }}"
             assert step["with"]["ref"] == "${{ job.workflow_sha }}"
     runs = [step["run"] for step in deliver["steps"] if "run" in step]
-    assert len(runs) == 3 and runs[0].lstrip().startswith("{ echo")
-    assert runs[1].lstrip().startswith('cd "$RUNNER_TEMP/delivery"')
+    assert len(runs) == 3 and runs[0].lstrip().startswith('cd "$RUNNER_TEMP/delivery"')
+    assert runs[1].lstrip().startswith("{ echo")
     assert runs[2].strip().startswith("python3 apmx/scripts/run_deliver.py deliver")
     for word in ("pip", "npm", "uv ", "make", "setup", "apmx check", "apmx audit", "bash ", "sh "):
         assert word not in " ".join(runs), word

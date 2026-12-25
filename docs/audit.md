@@ -257,8 +257,9 @@ is `factories` as `empty`; apmx still applies its rules and runs
   workflow, as a full ref. In a PR of `repo` itself the default is the PR's
   **base branch**. For a signer in another repository, and outside a PR, there
   is no default: without `ref` nothing it signed is accepted, and the Identity
-  row says what to add. Deliveries signed by earlier versions follow the same
-  rule.
+  row says what to add. Whoever can push to the branch named here can have
+  anything signed, so protect it. Deliveries signed by earlier versions follow
+  the same rule.
 - `workflow_sha` (40 hex) pins the signer workflow's code. Whoever controls the
   workflow's repository can move a tag or a branch, so `@<ref>` alone does not
   pin the reviewed `run.yml`; `workflow_sha` does. Pin the **commit**: `git
@@ -488,6 +489,10 @@ have the producer's factory definition digest; otherwise it is withdrawn and
 the command exits 1. A self-consistent forged producer receipt whose outputs
 fail the checks is REJECTED there.
 
+A patch that changes a [control file](#check-a-branch) gets no receipt of
+record, whoever made it. A contract may name such a file in `produces`: then a
+person approved it with the contract.
+
 Checks run with `python3` from `PATH`. A factory whose checks need Python
 packages names its own approved requirements file in `checks-requirements`.
 `run.yml` installs it into a fresh virtual environment in the produce and
@@ -526,7 +531,9 @@ jobs:
   base is the commit the workflow runs on, so today's contract and checks
   apply. The branch must contain it; otherwise the run stops with `merge main
   into the branch first`. Only commits are read: a receipt or result made
-  elsewhere has no effect.
+  elsewhere has no effect. To check again, start a new run: a full rerun would
+  keep the old base, so it stops. *Re-run failed jobs* works once the base is
+  resolved.
 - **The patch.** `apmx check --change DIRECTORY BASE HEAD [FACTORY]` makes it
   from Git's objects and hands it to the factory as its output. The factory
   must have one contract that produces one file, for example `produces:

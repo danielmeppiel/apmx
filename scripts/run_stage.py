@@ -293,7 +293,8 @@ def package(
     return {
         "definition": digest,
         "receipt": hashlib.sha256((receipt / "receipt.intoto.jsonl").read_bytes()).hexdigest(),
-        "prefix": prefix,
+        # Never empty: GitHub can drop a job output, and that must not mean the root.
+        "prefix": prefix or ".",
     }
 
 
@@ -362,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
                     stream.write(f"{key}={value}\n")
             print(
                 f"Receipt of record sha256:{values['receipt'][:12]}.. (definition "
-                f"sha256:{values['definition'][:12]}..); delivery under '{values['prefix'] or '.'}'"
+                f"sha256:{values['definition'][:12]}..); delivery under '{values['prefix']}'"
             )
     except (StageError, subprocess.CalledProcessError, OSError, ValueError, KeyError) as exc:
         print(f"::error::{exc}", file=sys.stderr)

@@ -10,7 +10,8 @@ name: run.yml branch self-test
 # runs the same code without containment, where the attempts must succeed, and
 # the gate (`apmx audit`, signature required) on the branch's very commit; a
 # branch that leaves a delivered file out must fail it.
-# Fork pull requests skip this workflow: they can't push the branch.
+# Fork pull requests skip this workflow: they can't push the branch. Rerun only
+# failed jobs: a full rerun stops, as run.yml checks a branch once per run.
 on:
   pull_request:
     paths-ignore: ["site/**", ".github/workflows/site.yml"]
@@ -21,7 +22,7 @@ on:
 permissions: {}
 
 env:
-  BRANCH: apmx-selftest/branch-${{ github.run_id }}-${{ github.run_attempt }}
+  BRANCH: apmx-selftest/branch-${{ github.run_id }}
   FACTORY: tests/fixtures/run-workflow-branch
 
 jobs:
@@ -46,7 +47,7 @@ jobs:
           git rm -q "$FACTORY/src/old.py"
           git add -A
           git -c user.name=selftest -c user.email=selftest@example.invalid commit -qm "change"
-          git push --quiet origin "HEAD:refs/heads/$BRANCH"
+          git push --quiet --force origin "HEAD:refs/heads/$BRANCH"
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   branch:
@@ -58,7 +59,7 @@ jobs:
       attestations: write
     with:
       factory: tests/fixtures/run-workflow-branch
-      branch: apmx-selftest/branch-${{ github.run_id }}-${{ github.run_attempt }}
+      branch: apmx-selftest/branch-${{ github.run_id }}
 
   verify:
     needs: [prepare, branch]
@@ -87,7 +88,7 @@ jobs:
           fetch-depth: 2
           path: target
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: apmx-receipt
           path: receipt

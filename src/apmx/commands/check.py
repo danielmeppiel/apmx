@@ -50,9 +50,10 @@ CHECK_HELP = (
     "With --change DIRECTORY BASE HEAD, there is no PRODUCER_RECEIPT: apmx makes the patch from "
     "BASE to HEAD itself, from the commits in the Git checkout that DIRECTORY is in. DIRECTORY "
     "is the factory's (or, with --from, the workspace's) own directory there. FACTORY must hold "
-    "BASE's files and have one contract that produces one file, the patch. A change to the "
-    "contract, its checks, apm-policy.yml, workflows, actions or agent settings is refused. The "
-    "receipt says that no producer was observed.\n\n"
+    "BASE's files and have one contract that produces one file, the patch. The receipt says that "
+    "no producer was observed.\n\n"
+    "A patch that changes a contract, its checks, apm-policy.yml, .github/ or agent settings "
+    "gets no receipt.\n\n"
     "Checks run with host access, as in `apmx FACTORY --allow-host-access`. "
     "Exit codes are those of a factory run; 1 also means the producer receipt is invalid "
     "or its definition differs."
@@ -75,6 +76,8 @@ def extract_outputs(receipt: Path, destination: Path) -> tuple[str, int, dict]:
     count = 0
     seen: set[str] = set()
     for stage in parsed.stages:
+        if stage["harness"] is None:
+            raise CheckError("The producer receipt names no harness: it isn't a producer's.")
         digest = stage["contractSha256"]
         if digest in seen:
             raise CheckError(
@@ -114,6 +117,13 @@ def extract_outputs(receipt: Path, destination: Path) -> tuple[str, int, dict]:
     return parsed.definition_sha256, count, producer
 
 
+def _control_error(control: list[str]) -> CheckError:
+    return CheckError(
+        f"The change isn't accepted: it changes control files ({', '.join(control)}). "
+        "They decide what is checked and allowed, so a person changes them separately."
+    )
+
+
 def extract_change(directory: Path, base: str, head: str, target: Path) -> set[str]:
     """Write the change between two commits as a patch; the files it touches, below ``directory``."""
     try:
@@ -121,10 +131,7 @@ def extract_change(directory: Path, base: str, head: str, target: Path) -> set[s
         paths = git_change.changed_paths(directory, base, head)
         control = git_change.control_files(paths, [f"{prefix}checks"])
         if control:
-            raise CheckError(
-                f"The change isn't accepted: it changes control files ({', '.join(control)}). "
-                "They decide what is checked and allowed, so a person changes them separately."
-            )
+            raise _control_error(control)
         git_change.make_patch(directory, base, head, target)
     except ContractError as exc:
         raise CheckError(str(exc)) from exc
@@ -239,6 +246,13 @@ def check_command(
     if receipt is None:
         raise CheckError("The check run completed but delivered no receipt.")
     parsed, failure = verifier.inspect(receipt)
+    if failure is None:
+        # An agent's patch can't have them; a contract may name one as its output.
+        named = {item["name"] for stage in parsed.stages for item in stage["outputs"]}
+        delivered = {*parsed.subjects, *parsed.deleted}
+        if control := git_change.control_files(sorted(delivered - named), ["checks"]):
+            _withdraw(receipt)
+            raise _control_error(control)
     if change is not None:
         if failure is not None or parsed.subjects.keys() | parsed.deleted.keys() != changed:
             _withdraw(receipt)

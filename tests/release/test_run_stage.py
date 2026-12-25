@@ -140,7 +140,11 @@ def test_package_writes_a_code_only_delivery(tmp_path, delivery, prefix) -> None
     bundle = _receipt(tmp_path / "root/.apm/runs/x", "0" * 64, deleted=("src/old.py",))
     (bundle.parent.parent / "receipt").rename(tmp_path / "root/.apm/runs/r")
     values = run_stage.package(tmp_path / "root", delivery, tmp_path / "out")
-    assert values["prefix"] == prefix and set(values) == {"definition", "receipt", "prefix"}
+    assert values["prefix"] == (prefix or ".") and set(values) == {
+        "definition",
+        "receipt",
+        "prefix",
+    }
     delivery_tree = tmp_path / "out/delivery"
     assert sorted(
         p.relative_to(delivery_tree).as_posix() for p in delivery_tree.rglob("*") if p.is_file()
@@ -228,7 +232,7 @@ def test_a_request_the_receipt_does_not_name_is_refused(tmp_path) -> None:
     )
     payload = base64.b64encode(json.dumps(statement).encode()).decode()
     bundle.write_text(json.dumps({"payload": payload}) + "\n")
-    assert run_stage.package(root, ".", tmp_path / "recorded", "request.md")["prefix"] == ""
+    assert run_stage.package(root, ".", tmp_path / "recorded", "request.md")["prefix"] == "."
 
 
 def _credentials_log(tmp_path, *records) -> Path:

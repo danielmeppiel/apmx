@@ -104,6 +104,8 @@ def test_a_branch_with_a_merge_of_main_is_checked_and_accepted(repo, tmp_path, m
     assert stage["checkedBy"] == "apmx check (change)" and "reportedBy" not in stage
     assert (stage["harness"], stage["requestedModel"], stage["observedModels"]) == (None, None, [])
     assert "producer-receipt" not in map(verifier.role, provenance["resolvedDependencies"])
+    as_producer = CliRunner().invoke(main, ["check", str(receipt), str(factory)])
+    assert as_producer.exit_code == 1 and "names no harness" in as_producer.output
     explained = CliRunner().invoke(main, ["audit", str(receipt), "--explain", "stages"])
     assert "no producer observed" in explained.output, explained.output
 
@@ -113,6 +115,29 @@ def test_a_branch_with_a_merge_of_main_is_checked_and_accepted(repo, tmp_path, m
     _write(repo, {"job/src/added.py": "x = 1\n"})
     added = bind(Change.load(repo, PullRequest(moved, _commit(repo, "add"), 7)), "job/", parsed)
     assert not added[0] and "job/src/added.py, which is not a delivered file" in added[1]
+
+
+@pytest.mark.parametrize("name", ["apm-policy.yml", ".github/workflows/x.yml", "checks/new.py"])
+def test_an_agents_patch_cannot_change_control_files_either(
+    repo, tmp_path, monkeypatch, name
+) -> None:
+    """The ordinary way: a producer's receipt, checked where no agent ran."""
+    _write(repo, {PRICE: "PRICE = 2\n", f"job/{name}": "changed\n"})
+    head = _commit(repo, "work")
+    _git(repo, "checkout", "-q", "main")
+    patch = tmp_path / "changes.diff"
+    git_change.make_patch(repo / "job", "main", head, patch)
+    producer, checkout = tmp_path / "producer", tmp_path / "checkout"
+    shutil.copytree(repo / "job", producer)
+    shutil.copytree(repo / "job", checkout)
+    _fake_agent(monkeypatch, patch.read_bytes(), "changes.diff")
+    monkeypatch.setattr("apmx.runtime.utils.find_runtime_binary", lambda _: sys.executable)
+    run = CliRunner().invoke(main, [str(producer), "--on", "copilot", "--allow-host-access"])
+    assert run.exit_code == 0, run.output
+    result = CliRunner().invoke(main, ["check", str(_receipts(producer)[0]), str(checkout)])
+    assert result.exit_code == 1, result.output
+    assert f"changes control files ({name})" in result.output
+    assert not _receipts(checkout)
 
 
 def test_the_definition_is_that_of_an_ordinary_run(repo, tmp_path, monkeypatch) -> None:
