@@ -40,6 +40,9 @@
   receipt says that no producer was observed. For now, text files only and
   factories with one contract that produces the patch. See
   [Check a branch](docs/audit.md#check-a-branch).
+- **The signing job reads a checked branch from Git itself.** It signs only if the
+  check job's list of files and digests is exactly what the two commits say.
+  `apmx audit RECEIPT --change REPOSITORY BASE HEAD PREFIX` does the same.
 
 ### Changed
 

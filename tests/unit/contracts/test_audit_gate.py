@@ -15,7 +15,7 @@ from test_audit import _no_ambient_policy_or_pull_request, _rows
 from test_engine import _plan, _python_check
 
 from apmx.audit import command, identity, policy, verifier
-from apmx.audit.change import Change, PullRequest
+from apmx.audit.change import Change, ChangeUnavailable, PullRequest
 from apmx.cli import main
 from apmx.contracts import engine, evidence, patches
 from apmx.contracts.models import Outcome, ProcessRequest
@@ -402,6 +402,100 @@ def test_unrelated_base_progress_is_fresh(pull, receipt) -> None:
     pull(base={"README.md": "unrelated\n"})
     result = _audit(receipt, "--offline")
     assert result.exit_code == 0, result.output
+
+
+# ------------------------------------------------------------------ the signer's own list from Git
+
+
+def _rewrite(receipt: Path, change) -> None:
+    """A receipt that says something else, and is well-formed: every statement agrees."""
+    statements = _statements(receipt)
+    base = statements[0]["predicate"]["buildDefinition"]["resolvedDependencies"]
+    change([statement["subject"] for statement in statements], base)
+    receipt.chmod(0o600)
+    receipt.write_bytes(verifier.bundle_bytes(statements))
+
+
+def _other_bytes(subjects, base) -> None:
+    for files in subjects:
+        next(item for item in files if item["name"] == "src/app.py")["digest"]["sha256"] = "a" * 64
+
+
+def _left_out(subjects, base) -> None:
+    for files in subjects:
+        files[:] = [item for item in files if item["name"] != "src/new.py"]
+    base[0]["annotations"]["created"].remove("src/new.py")
+
+
+def _added(subjects, base) -> None:
+    for files in subjects:
+        files.append({"name": "src/more.py", "digest": {"sha256": "a" * 64}})
+    base[0]["annotations"]["created"].append("src/more.py")
+
+
+def _added_unchanged(subjects, base) -> None:
+    digest = {"sha256": hashlib.sha256(b"shop\n").hexdigest()}
+    for files in subjects:
+        files.append({"name": "README.md", "digest": digest})
+    base.append({**base[1], "name": "README.md", "digest": digest})
+
+
+def _without_base(subjects, base) -> None:
+    del base[0]["digest"]["gitCommit"]
+
+
+@pytest.mark.parametrize(
+    ("lie", "reason"),
+    [
+        (None, None),
+        (_other_bytes, "changes src/app.py, whose bytes differ"),
+        (_left_out, "changes src/new.py, which is not a delivered file"),
+        (_added, "leaves out src/more.py"),
+        (_added_unchanged, "lists README.md, which The branch does not change"),
+        (_without_base, "names another base"),
+    ],
+)
+def test_the_signer_compares_the_receipt_with_git(
+    pull, receipt, tmp_path, monkeypatch, lie, reason
+) -> None:
+    """From a bare repository: no file is written, so .gitattributes can't change one."""
+    monkeypatch.setitem(BASELINE, "README.md", "shop\n")
+    monkeypatch.setitem(BASELINE, ".gitattributes", "*.py text eol=crlf ident filter=other\n")
+    change = pull()
+    _with_base_commit(receipt, change.pull.base)
+    if lie is not None:
+        _rewrite(receipt, lie)
+    assert verifier.inspect(receipt)[1] is None
+    bare = tmp_path / "commits"
+    _git(tmp_path, "clone", "-q", "--bare", str(change.root), str(bare))
+    monkeypatch.delenv("GITHUB_EVENT_NAME")
+    monkeypatch.chdir(tmp_path)
+    arguments = (receipt, "--offline", "--change", bare, change.pull.base, change.pull.head, "")
+    result = _audit(*arguments)
+    assert result.exit_code == (0 if lie is None else 1), result.output
+    assert reason is None or reason in result.output
+
+
+def test_a_tree_that_lists_a_path_twice_is_not_read(pull) -> None:
+    change = pull()
+    blobs = [
+        subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=change.root,
+            input=text,
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode()
+        .strip()
+        for text in (b"one\n", b"two\n")
+    ]
+    listing = "".join(f"100644 blob {blob}\tsame.py\n" for blob in blobs)
+    tree = subprocess.run(
+        ["git", "mktree"], cwd=change.root, input=listing.encode(), capture_output=True, check=True
+    )
+    with pytest.raises(ChangeUnavailable, match="listed twice"):
+        change.files(tree.stdout.decode().strip(), ["same.py"])
 
 
 # ------------------------------------------------------------------ the gate (attestation store)

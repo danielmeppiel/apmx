@@ -44,10 +44,11 @@ class PullRequest:
     number: int | None = None
     repository: str | None = None
     base_ref: str | None = None
+    name: str = "PR"
 
     @property
     def label(self) -> str:
-        return f"PR #{self.number}" if self.number else "PR"
+        return f"{self.name} #{self.number}" if self.number else self.name
 
 
 def pull_request(env: dict[str, str] | None = None) -> PullRequest | None:
@@ -143,6 +144,8 @@ class Change:
                     continue
                 meta, _, path = entry.partition("\t")
                 mode, _, sha, size = meta.split()
+                if path in found:
+                    raise ChangeUnavailable(f"{path} is listed twice in {revision[:12]}")
                 if path in wanted:
                     found[path] = (mode, sha, int(size) if size.isdigit() else -1)
         return found
@@ -317,6 +320,26 @@ def bind(
     )
     facts["bound"] = len(changed)
     return True, detail, notes, facts
+
+
+def bind_exactly(
+    change: Change, prefix: str, receipt: verifier.Receipt
+) -> tuple[bool, str, list[str], dict[str, object]]:
+    """``bind`` for a signer: the receipt's file list is the list Git gives, no more, no less."""
+    matched, detail, notes, facts = bind(change, prefix, receipt)
+    if not matched:
+        return matched, detail, notes, facts
+    base = change.pull.base
+    extra = {prefix + name for name in receipt.before} - set(change.changed)
+    if change.merge_base != base:
+        detail = f"{change.pull.label} does not contain its base {base[:12]}"
+    elif receipt.base.get("gitCommit") != base:
+        detail = f"the receipt names another base than {base[:12]}"
+    elif extra:
+        detail = f"the receipt lists {min(extra)}, which {change.pull.label} does not change"
+    else:
+        return matched, detail, notes, facts
+    return False, detail, [], facts
 
 
 def _ascii(text: str) -> str:
