@@ -4,7 +4,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -193,12 +195,124 @@ def test_run_workflow_keeps_the_agent_away_from_checks_and_signing() -> None:
     assert text.count("secrets.agent-token") == 1
     # The check job replays outputs; the attest job never checks out the caller's code.
     assert "apmx check" in str(jobs["check"]["steps"])
+    # Whatever is checked, the checks and what they install are contained.
+    assert jobs["check"]["env"]["APMX_CONTAIN_CHECKS"] == "1"
     for step in jobs["attest"]["steps"]:
         if str(step.get("uses", "")).startswith("actions/checkout@"):
-            assert step["with"]["repository"] == "danielmeppiel/apmx"
+            assert step["with"]["repository"] == "${{ job.workflow_repository }}"
     assert any(
         step.get("uses") == "./apmx/.github/actions/attest" for step in jobs["attest"]["steps"]
     )
+
+
+def test_the_caller_does_not_choose_the_code_of_any_job() -> None:
+    run = _workflow("run.yml")
+    inputs = (run.get("on") or run[True])["workflow_call"]["inputs"]
+    assert not [name for name in inputs if name.startswith("apmx")]
+    for name in ("produce", "check", "attest", "deliver"):
+        (own,) = [
+            step["with"]
+            for step in run["jobs"][name]["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+            and step["with"]["path"] == "apmx"
+        ]
+        assert own["repository"] == "${{ job.workflow_repository }}"
+        assert own["ref"] == "${{ job.workflow_sha }}"
+
+
+def _script(job: str, name: str) -> str:
+    (step,) = [
+        step for step in _workflow("run.yml")["jobs"][job]["steps"] if name in step.get("name", "")
+    ]
+    return step["run"]
+
+
+def _bash(script: str, cwd: Path, **env: str) -> subprocess.CompletedProcess:
+    (cwd / "output").touch()
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        cwd=cwd,
+        env={**os.environ, "RUNNER_TEMP": str(cwd), "GITHUB_OUTPUT": str(cwd / "output"), **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="run.yml's jobs run on Linux")
+def test_a_replaced_artifact_is_refused(tmp_path) -> None:
+    receipt = tmp_path / "receipt/receipt.intoto.jsonl"
+    receipt.parent.mkdir()
+    receipt.write_text("one\n")
+    digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    script = _script("attest", "The receipt is the one")
+    assert _bash(script, tmp_path, RECEIPT=digest, PREFIX=".").returncode == 0
+    assert _bash(script, tmp_path, RECEIPT=digest, PREFIX="").returncode == 1
+    receipt.write_text("another\n")
+    assert _bash(script, tmp_path, RECEIPT=digest, PREFIX=".").returncode != 0
+
+    delivered = tmp_path / "delivery/src/app.py"
+    delivered.parent.mkdir(parents=True)
+    delivered.write_text("one\n")
+    package = "true" + _script("check", "Package the receipt").split('--output "$RUNNER_TEMP"')[1]
+    assert _bash(package, tmp_path).returncode == 0
+    digest = (tmp_path / "output").read_text().strip().removeprefix("delivery=")
+    script = _script("deliver", "The delivery is the one")
+    assert _bash(script, tmp_path, DELIVERY=digest).returncode == 0
+    delivered.write_text("another\n")
+    assert _bash(script, tmp_path, DELIVERY=digest).returncode == 1
+
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target/target.tar").write_bytes(b"another")
+    for job in ("produce", "check"):
+        script = _script(job, "Unpack the target")
+        assert _bash(script, tmp_path, TREE="0" * 64).returncode != 0
+        assert not (tmp_path / "caller").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="run.yml's jobs run on Linux")
+def test_a_branch_must_contain_the_commit_the_workflow_runs_on(tmp_path) -> None:
+    def git(*args: str) -> str:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        command = ["git", "-C", str(tmp_path / "target"), *identity, *args]
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
+
+    (tmp_path / "target").mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "old")
+    git("branch", "work")
+    git("commit", "-q", "--allow-empty", "-m", "new")
+    main = git("rev-parse", "HEAD")
+    env = {
+        "TARGET": "",
+        "BRANCH": "work",
+        "GITHUB_REPOSITORY": "acme/shop",
+        "GITHUB_SHA": main,
+        "GITHUB_REF_NAME": "main",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+    script = _script("target", "Resolve the base commit")
+    git("update-ref", "refs/remotes/origin/work", "work")
+    behind = _bash(script, tmp_path, **env)
+    assert behind.returncode == 1 and "merge main into the branch first" in behind.stdout
+    git("switch", "-q", "work")
+    git("merge", "-q", "--no-ff", "-m", "merge", "main")
+    git("update-ref", "refs/remotes/origin/work", "work")
+    assert _bash(script, tmp_path, **env).returncode == 0
+    head = git("rev-parse", "work")
+    assert f"commit={main}\nhead={head}\n" in (tmp_path / "output").read_text()
+    again = _bash(script, tmp_path, **{**env, "GITHUB_RUN_ATTEMPT": "2"})
+    assert again.returncode == 1 and "Start a new run" in again.stdout
+
+
+def test_artifacts_are_downloaded_before_apmx_is_fetched() -> None:
+    for name, job in _workflow("run.yml")["jobs"].items():
+        steps = job["steps"]
+        own = [n for n, step in enumerate(steps) if (step.get("with") or {}).get("path") == "apmx"]
+        assert name == "target" or own, name
+        for number, step in enumerate(steps):
+            if str(step.get("uses", "")).startswith("actions/download-artifact@"):
+                assert number < own[0], name
 
 
 def _secrets(job: dict) -> set[str]:
@@ -225,7 +339,7 @@ def test_target_credentials_never_reach_the_agent() -> None:
         uses = str(step.get("uses", ""))
         if uses.startswith("actions/checkout@"):
             assert "token" not in step["with"] and step["with"]["persist-credentials"] is False
-            assert step["with"].get("repository") in (None, "danielmeppiel/apmx")
+            assert step["with"].get("repository") in (None, "${{ job.workflow_repository }}")
     assert "target-repository" not in str(produce.get("env", {}))
     assert "run_stage.py credentials" in str(produce["steps"])
     # The target job fetches without persisting credentials and runs no apmx and no agent.
@@ -310,11 +424,12 @@ def test_deliver_never_executes_candidate_code() -> None:
     }
     for step in deliver["steps"]:
         if str(step.get("uses", "")).startswith("actions/checkout@"):
-            assert step["with"]["repository"] == "danielmeppiel/apmx"
-            assert step["with"]["ref"] == "${{ inputs.apmx-ref }}"
+            assert step["with"]["repository"] == "${{ job.workflow_repository }}"
+            assert step["with"]["ref"] == "${{ job.workflow_sha }}"
     runs = [step["run"] for step in deliver["steps"] if "run" in step]
-    assert len(runs) == 2 and runs[0].lstrip().startswith("{ echo")
-    assert runs[1].strip().startswith("python3 apmx/scripts/run_deliver.py deliver")
+    assert len(runs) == 3 and runs[0].lstrip().startswith('cd "$RUNNER_TEMP/delivery"')
+    assert runs[1].lstrip().startswith("{ echo")
+    assert runs[2].strip().startswith("python3 apmx/scripts/run_deliver.py deliver")
     for word in ("pip", "npm", "uv ", "make", "setup", "apmx check", "apmx audit", "bash ", "sh "):
         assert word not in " ".join(runs), word
 
@@ -338,10 +453,6 @@ def test_published_action_refs_and_defaults_name_this_release() -> None:
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     setup = load_yaml_str((ACTIONS / "setup/action.yml").read_text())
     assert setup["inputs"]["version"]["default"] == version
-    run = _workflow("run.yml")
-    run_inputs = (run.get("on") or run[True])["workflow_call"]["inputs"]
-    assert run_inputs["apmx-version"]["default"] == version
-    assert run_inputs["apmx-ref"]["default"] == f"v{version}"
     documents = [
         ROOT / "README.md",
         *(ROOT / "docs").glob("*.md"),

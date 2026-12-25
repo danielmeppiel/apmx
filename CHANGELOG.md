@@ -25,9 +25,39 @@
   file operations and 256 messages to their server.
 - `record.json` keeps the numbers of Copilot's final usage message as
   `native_usage`.
+- **GitHub can check a branch.** `run.yml` has a new input `branch`: no agent
+  runs, apmx makes the patch from the branch's commits, repeats the factory's
+  checks and signs. The gate then accepts that branch's pull request. Changes to
+  contracts, checks, policy, workflows, actions and agent settings are refused.
+  `apmx check --change DIRECTORY BASE HEAD [FACTORY]` does the checking; its
+  receipt says that no producer was observed. For now, text files only and
+  factories with one contract that produces the patch. See
+  [Check a branch](docs/audit.md#check-a-branch).
 
 ### Changed
 
+- **Breaking: `run.yml` contains each check with bubblewrap.** A check can write
+  only to its own folder, `/tmp` and an empty `HOME`, and has no `sudo`, no
+  Docker and no view of other processes. The network stays.
+- **Breaking: checks no longer see secret variables**, on any machine: names
+  with `TOKEN`, `SECRET`, `PASSWORD` or `KEY`, and Git settings given by variable.
+- **Breaking: a pull request that leaves out a delivered change fails**
+  `apmx audit`. Before, this was only noted. A file mode that wasn't checked
+  fails too.
+- **Breaking: the gate now also checks the branch that called the signing
+  workflow.** In the pull request's own repository it must be the base branch.
+  For a signer in another repository, name it in the policy:
+  `ref: refs/heads/main`. Receipts signed by earlier versions aren't accepted
+  for other branches.
+- **Breaking: `run.yml` has no inputs `apmx-version` and `apmx-ref` any more.**
+  Every job runs apmx from the commit of `run.yml` itself, with its lock file.
+  Jobs compare the artifacts they take from each other with job outputs.
+- **Breaking: `apmx check` refuses a patch that changes control files,** in every
+  run and not only for a branch: contracts, checks, policy, `.github/`, agent
+  settings.
+- **Breaking: with `request`, a contract must list `request-file` in `needs`,**
+  so that the receipt records it. Packages from `checks-requirements` are
+  installed inside the containment, and only the checks see them.
 - **During a Copilot run, your installed plug-ins are off** and the repository's
   agent files are left out of the working copy. Tool servers named by your own
   agent files are disabled. An own agent file with hooks stops the run before it
@@ -41,6 +71,11 @@
 
 ### Fixed
 
+- Workflows use a version of `actions/download-artifact` without a known path
+  traversal, and `run.yml` downloads artifacts before it fetches apmx.
+- **The gate could refuse a valid delivery** when the same files had been signed
+  twice on different bases: it looked at one signed summary only. It now tries
+  each one, always with its own receipt.
 - **A repository could switch off its organization's factory rules.** With
   `extends: org`, a top-level `enforcement: off` in the repository's
   `apm-policy.yml` disabled the organization's `factories` rules unless the

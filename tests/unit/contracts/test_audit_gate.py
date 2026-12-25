@@ -143,6 +143,7 @@ def _produce(tmp_path: Path, monkeypatch, outputs: dict[str, bytes]) -> Path:
 
 WORKFLOW = "acme/platform/.github/workflows/run.yml"
 SIGNER_SHA = "c" * 40
+MAIN = "refs/heads/main"
 
 
 @pytest.fixture
@@ -289,7 +290,7 @@ def pull(tmp_path, receipt, monkeypatch):
                 {
                     "pull_request": {
                         "number": 7,
-                        "base": {"sha": base_sha},
+                        "base": {"sha": base_sha, "ref": "main"},
                         "head": {"sha": head_sha},
                     }
                 }
@@ -299,7 +300,7 @@ def pull(tmp_path, receipt, monkeypatch):
         monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
         monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
         monkeypatch.chdir(repo)
-        return Change.load(repo, PullRequest(base_sha, head_sha, 7, "acme/shop"))
+        return Change.load(repo, PullRequest(base_sha, head_sha, 7, "acme/shop", MAIN))
 
     return build
 
@@ -338,6 +339,49 @@ def test_an_unrecorded_deletion_is_unbound(pull, receipt) -> None:
     result = _audit(receipt, "--offline")
     assert result.exit_code == 1, result.output
     assert "deletes docs/guide.md, which the delivery does not delete" in result.output
+
+
+@pytest.mark.parametrize("name", ["src/app.py", "src/new.py", "src/old.py"])
+def test_a_delivered_change_the_pr_leaves_out_is_refused(pull, receipt, name) -> None:
+    def leave_out(root: Path) -> None:
+        (root / name).unlink(missing_ok=True)
+        if name in BASELINE:
+            (root / name).write_text(BASELINE[name])
+
+    pull(head=leave_out)
+    result = _audit(receipt, "--offline")
+    assert result.exit_code == 1, result.output
+    assert f"PR #7 leaves out {name}, which the delivery changes" in result.output
+
+
+def test_a_delivered_file_the_base_already_had_is_not_left_out(pull, receipt, monkeypatch) -> None:
+    monkeypatch.setitem(BASELINE, "docs/guide.md", DOCUMENTED["docs/guide.md"])
+    pull()
+    result = _audit(receipt, "--offline")
+    assert "leaves out" not in result.output, result.output
+    assert "3 changed files = delivered files at head" in result.output
+
+
+@pytest.mark.parametrize("name", ["src/app.py", "src/new.py"])
+def test_a_file_mode_that_was_not_checked_is_refused(pull, receipt, name) -> None:
+    pull(head=lambda root: (root / name).chmod(0o755))
+    result = _audit(receipt, "--offline")
+    assert result.exit_code == 1, result.output
+    assert f"changes {name}, whose file mode 100755 was not checked" in result.output
+
+
+def test_a_submodule_that_asks_to_be_ignored_is_seen(pull, receipt) -> None:
+    def add(root: Path) -> None:
+        (root / ".gitmodules").write_text(
+            '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n'
+        )
+        _git(root, "init", "-q", "lib")
+        _git(root / "lib", "commit", "-q", "--allow-empty", "-m", "lib")
+
+    change = pull(head=add)
+    assert change.changed["lib"] == "A"
+    result = _audit(receipt, "--offline")
+    assert "lib" in result.output and result.exit_code == 1, result.output
 
 
 def test_stale_base_is_refused(pull, receipt) -> None:
@@ -394,6 +438,8 @@ class Store:
 
     def __init__(self, documents: list[dict], workflow: str = WORKFLOW) -> None:
         self.documents = documents
+        self.repository = "acme/platform"
+        self.called_from = {verifier.VSA: MAIN, verifier.BUNDLE_TYPE: MAIN}
         self.workflow = workflow
         self.calls: list[list[str]] = []
         self.fail: bytes | None = None
@@ -443,6 +489,8 @@ class Store:
                             "buildSignerURI": f"https://github.com/{self.workflow}@refs/heads/main",
                             "buildSignerDigest": SIGNER_SHA,
                             "runInvocationURI": "https://github.com/acme/platform/actions/runs/1",
+                            "sourceRepositoryURI": f"https://github.com/{self.repository}",
+                            "sourceRepositoryRef": self.called_from[kind],
                         }
                     },
                 },
@@ -467,7 +515,7 @@ class Store:
 def _resolution(**extra) -> policy.Resolution:
     rules = policy.FactoryPolicy(
         source="test",
-        signers=(policy.Signer(WORKFLOW, repo="acme/platform", **extra),),
+        signers=(policy.Signer(WORKFLOW, repo="acme/platform", source_ref=MAIN, **extra),),
         present=True,
     )
     return policy.Resolution("found", "test policy", policy=rules)
@@ -566,6 +614,94 @@ def test_gate_refuses_a_stale_base(pull, receipt) -> None:
     assert audit.rows["Outputs"].detail.startswith("built on a stale base: docs/guide.md")
 
 
+@pytest.mark.parametrize("allow", [False, True], ids=["any-factory", "allow-list"])
+@pytest.mark.parametrize("approved", [False, True], ids=["other-factory", "approved-factory"])
+@pytest.mark.parametrize("branch", ["main", "topic"])
+def test_the_signer_must_be_called_from_the_base_branch(
+    pull, receipt, monkeypatch, branch, approved, allow
+) -> None:
+    """From the base branch the policy decides; from any other nothing is accepted."""
+    fingerprint = "a" * 64
+    if approved:
+        text = json.dumps(_statements(receipt))
+        actual = verifier.inspect(receipt)[0].definition_sha256
+        receipt.chmod(0o600)
+        receipt.write_bytes(verifier.bundle_bytes(json.loads(text.replace(actual, fingerprint))))
+    store = _store(receipt)
+    store.repository = "acme/shop"
+    store.called_from = dict.fromkeys(store.called_from, f"refs/heads/{branch}")
+    change = pull()
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/shop")
+    rules = policy.FactoryPolicy(
+        source="test",
+        signers=(policy.Signer(WORKFLOW),),
+        allow=(("acme/approved", fingerprint),) if allow else None,
+        present=True,
+    )
+    resolution = policy.Resolution("found", "test policy", policy=rules)
+    audit = command.run_gate(change, policy=resolution, run=store)
+    if branch == "topic":
+        assert audit.result == "invalid" and audit.rows["Identity"].status == "fail"
+        assert "called from refs/heads/topic, not refs/heads/main" in (
+            " ".join(audit.rows["Identity"].notes)
+        )
+    elif allow and not approved:
+        assert audit.result == "invalid" and audit.rows["Factory"].status == "fail"
+    else:
+        assert audit.result == "valid", command.to_text(audit)
+
+
+def test_a_receipt_bundle_from_another_branch_is_not_used(pull, receipt) -> None:
+    store = _store(receipt)
+    store.called_from[verifier.BUNDLE_TYPE] = "refs/heads/topic"
+    audit = _gate(pull(), store)
+    assert audit.result == "invalid" and audit.rows["Integrity"].status == "fail"
+
+
+def test_a_signer_in_another_repository_needs_a_ref(pull, receipt) -> None:
+    signer = policy.Signer(WORKFLOW, repo="acme/platform")
+    rules = policy.FactoryPolicy(source="test", signers=(signer,), present=True)
+    resolution = policy.Resolution("found", "test policy", policy=rules)
+    audit = command.run_gate(pull(), policy=resolution, run=_store(receipt))
+    assert audit.result == "invalid"
+    assert "such as ref: refs/heads/main" in audit.rows["Identity"].detail
+
+
+def _signed_twice(receipt: Path, older: str, newer: str) -> Store:
+    """The same content signed on two bases, by the same workflow at the same commit."""
+    documents = []
+    for commit, time in ((older, "2026-10-21T18:00:00Z"), (newer, "2026-10-21T19:00:00Z")):
+        _with_base_commit(receipt, commit)
+        summary = _summary(receipt)
+        summary["predicate"]["timeVerified"] = time
+        documents += [_carrier(receipt), summary]
+    return Store(documents[::-1])
+
+
+def test_gate_finds_the_older_summary_whose_base_fits(pull, receipt) -> None:
+    change = pull()
+    audit = _gate(change, _signed_twice(receipt, change.merge_base, "e" * 40))
+    assert audit.result == "valid", command.to_text(audit)
+    assert audit.facts["change"]["builtOn"] == change.merge_base
+
+
+def test_gate_reports_the_newest_summary_when_none_fits(pull, receipt) -> None:
+    audit = _gate(pull(), _signed_twice(receipt, "d" * 40, "e" * 40))
+    assert (audit.result, audit.exit_code) == ("incomplete", 2), command.to_text(audit)
+    assert "recorded base commit eeeeeeeeeeee is not in this checkout" in (
+        audit.rows["Outputs"].detail
+    )
+
+
+def test_gate_never_combines_a_summary_with_another_receipt(pull, receipt) -> None:
+    """The fitting summary's own receipt is damaged; the other receipt can't stand in."""
+    change = pull()
+    store = _signed_twice(receipt, change.merge_base, "e" * 40)
+    store.documents[-1]["predicate"]["lines"].pop()
+    audit = _gate(change, store)
+    assert audit.result != "valid", command.to_text(audit)
+
+
 def test_gate_without_signers_is_incomplete(pull, receipt) -> None:
     resolution = policy.Resolution("none", "none found")
     audit = command.run_gate(pull(), policy=resolution, run=_store(receipt))
@@ -573,7 +709,7 @@ def test_gate_without_signers_is_incomplete(pull, receipt) -> None:
     assert "factories.signers" in audit.rows["Identity"].detail
 
 
-POLICY = f"factories:\n  signers:\n    - workflow: {WORKFLOW}\n      repo: acme/platform\n"
+POLICY = f"factories:\n  signers:\n    - workflow: {WORKFLOW}\n      repo: acme/platform\n      ref: {MAIN}\n"
 
 
 def test_gate_is_the_default_in_a_pull_request(pull, receipt, monkeypatch) -> None:

@@ -13,7 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from apmx.contracts import engine
+from apmx.contracts import containment, engine
 from apmx.contracts.models import (
     Artifact,
     BaselineSnapshot,
@@ -328,7 +328,7 @@ def test_check_copy_time_cannot_extend_the_attempt_deadline(
     events = Mock()
     monkeypatch.setattr(engine.workspace, "prepare_check_workspace", lambda *args: tmp_path)
     monkeypatch.setattr(engine.workspace, "verify_check_integrity", lambda *args: True)
-    monkeypatch.setattr(engine, "check_argv", lambda command: ("/bin/sh", "-c", command))
+    monkeypatch.setattr(containment, "check_argv", lambda command: ("/bin/sh", "-c", command))
     monkeypatch.setattr(
         engine,
         "_remaining",

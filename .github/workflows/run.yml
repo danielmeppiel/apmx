@@ -7,12 +7,20 @@ name: apmx run
 #            central factory platform model) it fetches that repository at
 #            its base with the target credential and hands the tree on as
 #            an artifact, so the agent's job never receives the credential.
+#            With branch it resolves that branch to one commit, which must
+#            contain the commit this workflow runs on: the base.
 #   produce  the agent runs (`apmx FACTORY`). No id-token, read-only token.
 #            Its own checks are only a fast fail; its receipt is untrusted.
+#            Skipped with branch: the work is there already, as commits.
 #   check    a fresh runner, no agent: `apmx check` replays only the output
 #            bytes into this commit's factory, reruns its checks and writes the
 #            receipt of record (receipt.intoto.jsonl; harness and models are
-#            recorded as reported by the producer). It uploads the receipt
+#            recorded as reported by the producer). With branch, apmx makes
+#            the patch itself, from Git's objects, and the receipt says that no
+#            producer was observed. Checks run code an agent wrote, so
+#            bubblewrap contains each one: it can write to its own folder, /tmp
+#            and an empty HOME, has the network, but no sudo, no Docker, no
+#            other process and no secret variable. It uploads the receipt
 #            (apmx-receipt) and a code-only delivery (apmx-delivery): the
 #            delivered files at their repository paths plus .apmx-deleted.
 #   attest   id-token + attestations: write, no caller checkout, no candidate
@@ -25,6 +33,13 @@ name: apmx run
 #            target repository and opens or updates its pull request, using
 #            a GitHub App token scoped to that one repository.
 #
+# With branch, the pull request is the branch's own: open it from there.
+#
+# Every job runs apmx from the very commit of this file (job.workflow_sha), with
+# the dependencies in its lock file, so pinning this workflow pins everything.
+# A job uses another job's artifact only if its SHA-256 is the one that job put
+# out, and downloads it before it fetches apmx.
+#
 # Caller:
 #   jobs:
 #     factory:
@@ -34,6 +49,10 @@ name: apmx run
 #       with: { factory: "owner/factory#v1", checks-requirements: checks/requirements.txt }
 #       permissions: { contents: read, id-token: write, attestations: write }
 #       secrets: { agent-token: ${{ secrets.COPILOT_TOKEN }} }
+#   or, to check a branch that already holds the work, run from its base branch
+#   (the factory has one contract, whose one output is the patch):
+#       with: { factory: path/to/factory, branch: "${{ inputs.branch }}" }
+#       permissions: { contents: read, id-token: write, attestations: write }
 #   or, from a factory platform repository, against another repository
 #   (examples/factory-platform):
 #       with: { factory: "acme/checkout-factory#v1.0.0", target-repository: acme/shop,
@@ -64,16 +83,6 @@ on:
         description: Model passed to the agent CLI; empty for its default.
         type: string
         default: ""
-      apmx-version:
-        description: apmx release to install, or "source" to build apmx-ref (apmx's own CI).
-        type: string
-        default: "0.8.0"
-      apmx-ref:
-        description: >
-          Ref of danielmeppiel/apmx providing the setup and attest actions. The
-          default is this release's tag; keep it equal to the run.yml ref you call.
-        type: string
-        default: v0.8.0
       attest:
         description: Sign the receipt of record. Needs id-token and attestations write.
         type: boolean
@@ -83,7 +92,8 @@ on:
           Optional pip requirements file inside the factory or factory package
           (for example checks/requirements.txt): the factory's own approved checker
           dependencies. Installed into a fresh virtualenv whose python3 runs
-          the checks, in the produce and check jobs only, never in attest.
+          the checks, in the produce and check jobs only, never in attest. In
+          the check job the installation is contained like a check.
           Hashes are required when the file has any.
         type: string
         default: ""
@@ -96,12 +106,22 @@ on:
           Optional request text written to `request-file` in the run root (the
           factory directory or package workspace) before the factory runs, in
           the produce and check jobs. It is prompt input: treat it as untrusted.
+          A contract must list the file in its needs, so that it is recorded.
         type: string
         default: ""
       request-file:
         description: Path, inside the run root, that `request` is written to.
         type: string
         default: request.md
+      branch:
+        description: >
+          Branch of the caller's own repository with finished work: no agent
+          runs, and the change since the commit this workflow runs on is
+          checked and signed; the branch must contain that commit. The factory
+          needs one contract that produces one file, the patch. Text files
+          only, up to 4 MiB of patch. Not with target-repository.
+        type: string
+        default: ""
       target-repository:
         description: >
           Central factory platform: owner/name of the repository the factory runs
@@ -185,10 +205,20 @@ jobs:
     outputs:
       repository: ${{ steps.base.outputs.repository }}
       commit: ${{ steps.base.outputs.commit }}
+      head: ${{ steps.base.outputs.head }}
+      tree: ${{ steps.base.outputs.tree }}
     defaults:
       run:
         shell: bash
     steps:
+      - name: GitHub names the commit of this workflow
+        env:
+          COMMIT: ${{ job.workflow_sha }}
+        run: |
+          if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::job.workflow_sha is empty: this GitHub server can't run this workflow."
+            exit 1
+          fi
       - id: split
         name: Validate the target repository
         if: inputs.target-repository != ''
@@ -210,11 +240,12 @@ jobs:
           owner: ${{ steps.split.outputs.owner }}
           repositories: ${{ steps.split.outputs.name }}
           permission-contents: read
-      - if: inputs.target-repository != ''
+      - if: inputs.target-repository != '' || inputs.branch != ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: ${{ inputs.target-repository }}
+          repository: ${{ inputs.target-repository || github.repository }}
           ref: ${{ inputs.target-ref }}
+          fetch-depth: ${{ inputs.branch != '' && '0' || '1' }}
           token: ${{ steps.app.outputs.token || secrets.target-token || github.token }}
           path: target
           persist-credentials: false
@@ -222,15 +253,37 @@ jobs:
         name: Resolve the base commit (and ship the target tree, without credentials)
         env:
           TARGET: ${{ inputs.target-repository }}
+          BRANCH: ${{ inputs.branch }}
         run: |
-          if [[ -n "$TARGET" ]]; then
+          head='' tree=''
+          if [[ -n "$TARGET" && -n "$BRANCH" ]]; then
+            echo "::error::Give either branch or target-repository, not both."
+            exit 1
+          elif [[ -n "$BRANCH" ]]; then
+            if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+              echo "::error::Start a new run: a rerun would check against the old commit of $GITHUB_REF_NAME."
+              exit 1
+            fi
+            TARGET=$GITHUB_REPOSITORY
+            commit=$GITHUB_SHA
+            if ! head=$(git -C target rev-parse --verify --quiet "refs/remotes/origin/$BRANCH^{commit}"); then
+              echo "::error::There is no branch $BRANCH in $GITHUB_REPOSITORY."
+              exit 1
+            fi
+            if ! git -C target merge-base --is-ancestor "$commit" "$head"; then
+              echo "::error::$BRANCH is behind: merge $GITHUB_REF_NAME into the branch first."
+              exit 1
+            fi
+            echo "Checking: $BRANCH at $head"
+          elif [[ -n "$TARGET" ]]; then
             commit=$(git -C target rev-parse HEAD)
             tar --exclude=./.git -cf "$RUNNER_TEMP/target.tar" -C target .
+            tree=$(sha256sum "$RUNNER_TEMP/target.tar" | cut -d' ' -f1)
           else
             TARGET=$GITHUB_REPOSITORY
             commit=$GITHUB_SHA
           fi
-          { echo "repository=$TARGET"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+          { echo "repository=$TARGET"; echo "commit=$commit"; echo "head=$head"; echo "tree=$tree"; } >> "$GITHUB_OUTPUT"
           echo "Base: $TARGET@$commit"
       - if: inputs.target-repository != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -242,6 +295,7 @@ jobs:
 
   produce:
     needs: target
+    if: inputs.branch == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -256,25 +310,24 @@ jobs:
           path: caller
           persist-credentials: false
       - if: inputs.target-repository != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: apmx-target
           path: ${{ runner.temp }}/target
       - name: Unpack the target repository at its base commit (no .git, no credentials)
         if: inputs.target-repository != ''
-        run: mkdir caller && tar -xf "$RUNNER_TEMP/target/target.tar" -C caller
+        env:
+          TREE: ${{ needs.target.outputs.tree }}
+        run: |
+          echo "$TREE  $RUNNER_TEMP/target/target.tar" | sha256sum --check --strict
+          mkdir caller && tar -xf "$RUNNER_TEMP/target/target.tar" -C caller
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: danielmeppiel/apmx
-          ref: ${{ inputs.apmx-ref }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: apmx
           persist-credentials: false
-      - if: inputs.apmx-version != 'source'
-        uses: ./apmx/.github/actions/setup
-        with:
-          version: ${{ inputs.apmx-version }}
-      - if: inputs.apmx-version == 'source'
-        uses: ./apmx/.github/actions/setup-from-source
+      - uses: ./apmx/.github/actions/setup-from-source
         with:
           path: apmx
       - name: Hermetic agent (no model calls)
@@ -295,7 +348,7 @@ jobs:
         run: npm install --global --no-fund --no-audit @github/copilot
       - name: Stage the factory out of the Git checkout
         # apmx refuses native runs inside a Git repository with remotes (fail-closed
-        # no-policy prerequisite), so it runs from a plain copy: the factory
+        # no-policy prerequisite), so it runs from a copy without one: the factory
         # directory, or the workspace a package factory runs against.
         env:
           FACTORY: ${{ inputs.factory }}
@@ -313,10 +366,6 @@ jobs:
           REQUEST: ${{ inputs.request }}
           REQUEST_FILE: ${{ inputs.request-file }}
         run: python3 apmx/scripts/run_stage.py request --file "$REQUEST_FILE"
-      - if: inputs.checks-requirements != '' && inputs.apmx-version != 'source'
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
       - name: Install the factory's check requirements
         if: inputs.checks-requirements != ''
         env:
@@ -368,6 +417,9 @@ jobs:
 
   check:
     needs: [target, produce]
+    if: >-
+      ${{ !cancelled() && needs.target.result == 'success'
+      && needs.produce.result == (inputs.branch != '' && 'skipped' || 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -376,44 +428,55 @@ jobs:
       definition: ${{ steps.record.outputs.definition }}
       receipt: ${{ steps.record.outputs.receipt }}
       prefix: ${{ steps.record.outputs.prefix }}
+      delivery: ${{ steps.record.outputs.delivery }}
     defaults:
       run:
         shell: bash
+    env:
+      APMX_CONTAIN_CHECKS: "1"
     steps:
+      # Untrusted by design: only the output bytes are used, and checked again here.
+      - if: inputs.branch == ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: apmx-producer-receipt
+          path: ${{ runner.temp }}/producer-receipt
       - if: inputs.target-repository == ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: ${{ inputs.branch != '' && '0' || '1' }}
           path: caller
           persist-credentials: false
+      - name: Lay out the base commit's files, byte for byte (the branch stays in Git's objects)
+        if: inputs.branch != ''
+        run: |
+          echo '* -text -filter -ident -working-tree-encoding' > caller/.git/info/attributes
+          git -C caller read-tree --empty
+          git -C caller reset --quiet --hard
       - if: inputs.target-repository != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: apmx-target
           path: ${{ runner.temp }}/target
       - name: Unpack the target repository at its base commit (no .git, no credentials)
         if: inputs.target-repository != ''
-        run: mkdir caller && tar -xf "$RUNNER_TEMP/target/target.tar" -C caller
+        env:
+          TREE: ${{ needs.target.outputs.tree }}
+        run: |
+          echo "$TREE  $RUNNER_TEMP/target/target.tar" | sha256sum --check --strict
+          mkdir caller && tar -xf "$RUNNER_TEMP/target/target.tar" -C caller
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: danielmeppiel/apmx
-          ref: ${{ inputs.apmx-ref }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: apmx
           persist-credentials: false
-      - if: inputs.apmx-version != 'source'
-        uses: ./apmx/.github/actions/setup
-        with:
-          version: ${{ inputs.apmx-version }}
-      - if: inputs.apmx-version == 'source'
-        uses: ./apmx/.github/actions/setup-from-source
+      - uses: ./apmx/.github/actions/setup-from-source
         with:
           path: apmx
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: apmx-producer-receipt
-          path: ${{ runner.temp }}/producer-receipt
       - name: Stage the factory out of the Git checkout
         # apmx refuses native runs inside a Git repository with remotes (fail-closed
-        # no-policy prerequisite), so it runs from a plain copy: the factory
+        # no-policy prerequisite), so it runs from a copy without one: the factory
         # directory, or the workspace a package factory runs against.
         env:
           FACTORY: ${{ inputs.factory }}
@@ -431,23 +494,30 @@ jobs:
           REQUEST: ${{ inputs.request }}
           REQUEST_FILE: ${{ inputs.request-file }}
         run: python3 apmx/scripts/run_stage.py request --file "$REQUEST_FILE"
-      - if: inputs.checks-requirements != '' && inputs.apmx-version != 'source'
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
+      - name: Install bubblewrap, which contains the checks
+        run: |
+          sudo apt-get install -y bubblewrap || { sudo apt-get update; sudo apt-get install -y bubblewrap; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install the factory's check requirements
         if: inputs.checks-requirements != ''
         env:
           REQUIREMENTS: ${{ inputs.checks-requirements }}
         run: python3 apmx/scripts/run_stage.py requirements --file "$REQUIREMENTS"
-      - name: Re-check the outputs here (no agent) and write the receipt of record
+      - name: Check the outputs or the branch here (no agent) and write the receipt of record
         working-directory: ${{ runner.temp }}
+        env:
+          BASE: ${{ needs.target.outputs.commit }}
+          HEAD: ${{ needs.target.outputs.head }}
         run: |
+          subject=("$RUNNER_TEMP/producer-receipt")
+          if [[ -n "$HEAD" ]]; then
+            subject=(--change "$GITHUB_WORKSPACE/caller/$APMX_DELIVERY" "$BASE" "$HEAD")
+          fi
           if [[ -n "$APMX_FACTORY_REF" ]]; then
             cd "$APMX_RUN_ROOT"
-            apmx check "$RUNNER_TEMP/producer-receipt" --from "$APMX_FACTORY_REF"
+            apmx check "${subject[@]}" --from "$APMX_FACTORY_REF"
           else
-            apmx check "$RUNNER_TEMP/producer-receipt" "$APMX_RUN_ROOT"
+            apmx check "${subject[@]}" "$APMX_RUN_ROOT"
           fi
       - name: The installed check requirements are the factory definition's own
         if: inputs.checks-requirements != ''
@@ -458,7 +528,13 @@ jobs:
           python3 apmx/scripts/run_stage.py verify --receipt "$receipt" --file "$REQUIREMENTS"
       - id: record
         name: Package the receipt of record and a code-only delivery
-        run: python3 apmx/scripts/run_stage.py package --output "$RUNNER_TEMP"
+        env:
+          REQUEST_FILE: ${{ inputs.request != '' && inputs.request-file || '' }}
+        run: |
+          python3 apmx/scripts/run_stage.py package --output "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/delivery"
+          digest=$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          echo "delivery=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: apmx-receipt
@@ -473,7 +549,7 @@ jobs:
 
   attest:
     needs: check
-    if: inputs.attest
+    if: ${{ inputs.attest && !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -483,24 +559,26 @@ jobs:
     outputs:
       url: ${{ steps.attest.outputs.attestation-url }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: danielmeppiel/apmx
-          ref: ${{ inputs.apmx-ref }}
-          path: apmx
-          persist-credentials: false
-      - if: inputs.apmx-version != 'source'
-        uses: ./apmx/.github/actions/setup
-        with:
-          version: ${{ inputs.apmx-version }}
-      - if: inputs.apmx-version == 'source'
-        uses: ./apmx/.github/actions/setup-from-source
-        with:
-          path: apmx
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: apmx-receipt
           path: ${{ runner.temp }}/receipt
+      - name: The receipt is the one the check job wrote
+        env:
+          RECEIPT: ${{ needs.check.outputs.receipt }}
+          PREFIX: ${{ needs.check.outputs.prefix }}
+        run: |
+          echo "$RECEIPT  $RUNNER_TEMP/receipt/receipt.intoto.jsonl" | sha256sum --check --strict
+          if [[ -z "$PREFIX" ]]; then echo "::error::The check job named no folder."; exit 1; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: apmx
+          persist-credentials: false
+      - uses: ./apmx/.github/actions/setup-from-source
+        with:
+          path: apmx
       - id: attest
         uses: ./apmx/.github/actions/attest
         with:
@@ -523,10 +601,21 @@ jobs:
       run:
         shell: bash
     steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: apmx-delivery
+          path: ${{ runner.temp }}/delivery
+      - name: The delivery is the one the check job wrote
+        env:
+          DELIVERY: ${{ needs.check.outputs.delivery }}
+        run: |
+          cd "$RUNNER_TEMP/delivery"
+          digest=$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          if [[ "$digest" != "$DELIVERY" ]]; then echo "::error::apmx-delivery was replaced."; exit 1; fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: danielmeppiel/apmx
-          ref: ${{ inputs.apmx-ref }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: apmx
           persist-credentials: false
       - id: split
@@ -546,10 +635,6 @@ jobs:
           repositories: ${{ steps.split.outputs.name }}
           permission-contents: write
           permission-pull-requests: write
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: apmx-delivery
-          path: ${{ runner.temp }}/delivery
       - id: deliver
         name: Push the delivered files and open or update the pull request (runs no candidate code)
         env:

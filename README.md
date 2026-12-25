@@ -209,8 +209,10 @@ Run the factory in CI with [`run.yml`](.github/workflows/run.yml)
 (`uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.8.0`). The agent,
 the checks of record (`apmx check`) and the signature each run in a separate
 job. The signature comes from a **trusted signer**: today the `attest` job of
-`run.yml`, a GitHub Actions workflow signing through Sigstore. The receiving
-repository pins what it accepts in its `apm-policy.yml`:
+`run.yml`, a GitHub Actions workflow signing through Sigstore. If the work is
+already on a branch, `run.yml` can
+[check that branch](docs/audit.md#check-a-branch) instead of running an agent.
+The receiving repository pins what it accepts in its `apm-policy.yml`:
 
 ```yaml
 factories:
@@ -220,6 +222,7 @@ factories:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
       workflow_sha: fae2067a0dc6ff07beda714015ff9e648f41ce63   # git rev-parse v0.8.0^{commit}
       repo: acme/factories
+      ref: refs/heads/main   # the branch there that may call it (after 0.8.0)
 ```
 
 `run.yml` signs a SLSA Verification Summary over the delivered files and

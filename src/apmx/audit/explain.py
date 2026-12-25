@@ -75,6 +75,12 @@ def _factory(receipt: verifier.Receipt) -> list[str]:
 def _stages(receipt: verifier.Receipt) -> list[str]:
     lines = ["Stages"]
     for stage in stages.factory_stages(receipt):
+        if stage["harness"] is None:
+            lines.append(
+                f"  {stage['contract']:<16} no producer observed: the change came from commits; "
+                f"checks run by {stage.get('checkedBy', 'apmx check')}"
+            )
+            continue
         version = f" {stage['harnessVersion']}" if stage["harnessVersion"] else ""
         models = ", ".join(stage["observedModels"]) or "none reported"
         lines.append(

@@ -31,6 +31,7 @@ pytestmark = pytest.mark.component
 RECORDED = Path(__file__).parent / "golden/attestation/gh-attestation-verify.recorded.json"
 SHOP = Path(__file__).parent / "golden/attestation/apmx-demo-shop-run-v0.6.0"
 WORKFLOW = "acme/factories/.github/workflows/run.yml"
+MAIN = "refs/heads/main"
 SIGNERS = (policy.Signer(WORKFLOW),)
 # buildSignerDigest of the recorded cli/cli certificate.
 RECORDED_SHA = "cd3f2ad064fbeca17d330e321fef0591eaa0fea5"
@@ -86,12 +87,16 @@ def _attestation(receipt: Path, **change) -> bytes:
     signer = change.pop("workflow", WORKFLOW)
     runner = change.pop("runner", "github-hosted")
     issuer = change.pop("issuer", identity.ISSUER)
+    source = change.pop("source", "acme/app")
+    called_from = change.pop("called_from", MAIN)
     _signed(result, _summary(receipt, **change))
     certificate = result["verificationResult"]["signature"]["certificate"]
     certificate["buildSignerURI"] = f"https://github.com/{signer}@refs/tags/v1"
     certificate["subjectAlternativeName"] = certificate["buildSignerURI"]
     certificate["runnerEnvironment"] = runner
     certificate["issuer"] = issuer
+    certificate["sourceRepositoryURI"] = f"https://github.com/{source}"
+    certificate["sourceRepositoryRef"] = called_from
     return json.dumps([result]).encode()
 
 
@@ -122,8 +127,9 @@ def _verify(receipt: Path, gh: Gh, signers=SIGNERS, repository="acme/app"):
         command._bundle_binding(parsed),
         signers,
         default_repository=repository,
+        base_ref=MAIN,
         run=gh,
-    )
+    )[0]
 
 
 def test_recorded_fixture_is_real_gh_output() -> None:
@@ -189,9 +195,11 @@ def test_real_run_yml_v0_6_0_pins_by_commit_or_tag_object() -> None:
     tag = (SHOP.parent / "apmx-v0.6.0-git-tag.recorded.json").read_bytes()
 
     def check(sha, *api):
-        signer = policy.Signer(run_yml, "refs/tags/v0.6.0", "danielmeppiel/apmx-demo-shop", sha)
+        signer = policy.Signer(
+            run_yml, "refs/tags/v0.6.0", "danielmeppiel/apmx-demo-shop", sha, MAIN
+        )
         gh = Gh((0, recorded, b""), *api)
-        verified = identity.verify(
+        (verified,) = identity.verify(
             index, lambda _: None, (signer,), default_repository=None, run=gh
         )
         return verified, gh
@@ -279,6 +287,8 @@ def _run_uri() -> str:
         ({"runner": "self-hosted"}, "self-hosted"),
         ({"issuer": "https://example.invalid"}, "GitHub Actions OIDC"),
         ({"predicate_type": "https://slsa.dev/provenance/v1"}, "predicate type"),
+        ({"source": "acme/other"}, "called from another repository"),
+        ({"called_from": "refs/heads/topic"}, "called from refs/heads/topic, not refs/heads/main"),
     ],
 )
 def test_attestations_that_do_not_match_are_never_signed(plain_receipt, change, reason) -> None:
@@ -307,10 +317,21 @@ def test_no_attestation_is_unsigned_and_errors_are_unavailable(plain_receipt) ->
 
 
 def test_a_signer_repo_names_where_the_factory_ran(plain_receipt) -> None:
-    gh = Gh((0, _attestation(plain_receipt), b""))
-    result = _verify(plain_receipt, gh, (policy.Signer(WORKFLOW, None, "acme/factories"),))
+    signed = (0, _attestation(plain_receipt, source="acme/factories"), b"")
+    gh = Gh(signed)
+    signer = policy.Signer(WORKFLOW, None, "acme/factories", source_ref=MAIN)
+    result = _verify(plain_receipt, gh, (signer,))
     assert result.status == "signed"
     assert gh.calls[0][gh.calls[0].index("--repo") + 1] == "acme/factories"
+    # Its base branch isn't this pull request's: the policy must name one.
+    unnamed = _verify(plain_receipt, Gh(), (policy.Signer(WORKFLOW, None, "acme/factories"),))
+    assert unnamed.status == "unsigned"
+    assert (
+        "names no ref of acme/factories to trust, such as ref: refs/heads/main"
+        in (unnamed.notes[0])
+    )
+    other = policy.Signer(WORKFLOW, None, "acme/factories", source_ref="refs/heads/other")
+    assert _verify(plain_receipt, Gh(signed), (other,)).status == "unsigned"
 
 
 def test_each_signer_is_tried_until_one_verifies(plain_receipt) -> None:
@@ -346,7 +367,7 @@ def _signed_policy(
     (work / "apm-policy.yml").write_text(
         "enforcement: block\nfactories:\n"
         f"  require_signed: {'true' if require else 'false'}\n"
-        f"  signers:\n    - workflow: {WORKFLOW}\n{signer}"
+        f"  signers:\n    - workflow: {WORKFLOW}\n      ref: {MAIN}\n{signer}"
     )
     monkeypatch.chdir(work)
     monkeypatch.setenv("GITHUB_REPOSITORY", "acme/app")
@@ -456,7 +477,7 @@ def test_audit_warns_when_a_signer_is_pinned_only_by_a_mutable_ref(
     _copy_receipt(plain_receipt, work, NEW)
     (work / "apm-policy.yml").write_text(
         "factories:\n  require_signed: true\n  enforcement: block\n"
-        f"  signers:\n    - workflow: {WORKFLOW}@refs/tags/v1\n"
+        f"  signers:\n    - workflow: {WORKFLOW}@refs/tags/v1\n      ref: {MAIN}\n"
     )
     monkeypatch.chdir(work)
     monkeypatch.setenv("GITHUB_REPOSITORY", "acme/app")

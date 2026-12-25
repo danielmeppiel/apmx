@@ -45,7 +45,8 @@ thing: the platform's runs of a reviewed `run.yml`.
    and its run artifacts hold copies of target code. Add `COPILOT_TOKEN`.
 3. **Organization policy.** Put [`apm-policy.yml`](apm-policy.yml) in
    `acme/.github`. Pin each approved factory definition digest and the signer:
-   `run.yml` at `workflow_sha`, `repo: acme/factory-platform`.
+   `run.yml` at `workflow_sha`, `repo: acme/factory-platform`,
+   `ref: refs/heads/main`.
 4. **Audit App** (`acme-factory-audit`), read-only: *Attestations* read,
    *Contents* read, installed only on `factory-platform` and `.github`. Share
    `APMX_AUDIT_APP_CLIENT_ID` and `APMX_AUDIT_APP_PRIVATE_KEY` with all

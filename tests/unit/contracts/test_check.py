@@ -19,12 +19,12 @@ __all__ = ["_no_ambient_policy_or_pull_request", "caller"]
 pytestmark = pytest.mark.component
 
 
-def _fake_agent(monkeypatch, content: bytes | None = None) -> None:
-    """The producer job's agent: writes result.txt; never model inference."""
+def _fake_agent(monkeypatch, content: bytes | None = None, name: str = "result.txt") -> None:
+    """The producer job's agent: writes its one output; never model inference."""
     script = (
         "from pathlib import Path; "
         + (
-            f"Path('result.txt').write_bytes({content!r}); "
+            f"Path({name!r}).write_bytes({content!r}); "
             if content is not None
             else "Path('result.txt').write_bytes(Path('notes.md').read_bytes()); "
         )

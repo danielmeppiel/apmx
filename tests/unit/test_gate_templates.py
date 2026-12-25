@@ -21,7 +21,7 @@ def test_the_gate_runs_the_base_branch_copy_of_itself(name) -> None:
     # pull_request would run the PR's own copy, which the PR can edit to `exit 0`.
     workflow = _load(name)
     assert workflow["on"] == {
-        "pull_request_target": {"types": ["opened", "synchronize", "reopened"]}
+        "pull_request_target": {"types": ["opened", "synchronize", "reopened", "edited"]}
     }
     assert workflow["permissions"] == {"contents": "read", "attestations": "read"}
     (job,) = workflow["jobs"].values()

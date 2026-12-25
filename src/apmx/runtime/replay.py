@@ -6,18 +6,23 @@ that exact contract digest into the producer workspace and exits. Capture,
 the factory's own checks, the record and the receipt then run unchanged, so
 the receipt of record is produced where the agent never ran. The receipt
 labels the harness ``replay``: it never claims to have observed a model.
+
+With ``apmx check --change`` there is no recorded output: the patch made from
+two commits is the one output of the factory's one contract.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import sys
 import time
 from pathlib import Path, PurePosixPath
 
 ENV_BUNDLE = "APMX_REPLAY_BUNDLE"
+CHANGE = "change.diff"
 ENV_INTERNAL = "APMX_INTERNAL_REPLAY"
 MAX_FILE = 16 * 1024 * 1024
 
@@ -35,12 +40,25 @@ class ReplayRuntime:
                 code="unsupported_harness",
                 outcome=Outcome.UNPROVEN,
             )
+        change = Path(bundle) / CHANGE
+        if change.is_file():
+            outputs = {*plan.contract.outputs, *plan.chain_outputs}
+            if len(outputs) != 1:
+                raise ContractError(
+                    "A change can only be checked by a factory with one contract that produces "
+                    f"one file, the patch; this one produces {', '.join(sorted(outputs))}.",
+                    code="unsupported_change",
+                )
+            target = Path(bundle, plan.contract.source_digest, *outputs)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(change, target)
         env = dict(os.environ)
         if getattr(sys, "frozen", False):
             command: tuple[str, ...] = (str(plan.executable),)
             env[ENV_INTERNAL] = "1"
         else:
-            command = (str(plan.executable), "-B", "-m", "apmx.runtime.replay")
+            # -P: it starts in the project's folder, whose modules must not be imported.
+            command = (str(plan.executable), "-B", "-P", "-m", "apmx.runtime.replay")
             # The child must import this same apmx, whatever the caller's environment.
             source = str(Path(__file__).resolve().parents[2])
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (source, env.get("PYTHONPATH"))))

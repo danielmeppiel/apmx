@@ -550,8 +550,7 @@ def _stage(stage: dict) -> None:
     require(isinstance(stage, dict) and _STAGE_KEYS <= set(stage), "Incomplete stage record.")
     require(_HEX.fullmatch(str(stage["contractSha256"])) is not None, "Invalid stage contract.")
     require(isinstance(stage["contract"], str) and stage["contract"], "Unnamed stage contract.")
-    require(isinstance(stage["harness"], str) and stage["harness"], "Stage has no harness.")
-    for key in ("harnessVersion", "requestedModel"):
+    for key in ("harness", "harnessVersion", "requestedModel"):
         require(stage[key] is None or isinstance(stage[key], str), f"Invalid stage {key}.")
     require(
         isinstance(stage["observedModels"], list)

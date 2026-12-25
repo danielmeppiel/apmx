@@ -44,8 +44,6 @@ jobs:
       factory: danielmeppiel/apmx/tests/fixtures/run-workflow-package#${{ github.event.pull_request.head.sha || github.sha }}
       workspace: tests/fixtures/run-workflow-workspace
       checks-requirements: checks/requirements.txt
-      apmx-version: source
-      apmx-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       hermetic-actor: true
       request: "Platform self-test request: copy notes.md to handoff.json."
       target-repository: ${{ github.repository }}
@@ -64,7 +62,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: apmx-delivered
           path: ${{ runner.temp }}/delivered
@@ -129,6 +127,7 @@ jobs:
               - workflow: ${GITHUB_REPOSITORY}/.github/workflows/run.yml
                 workflow_sha: ${GITHUB_SHA}   # the run.yml this run called, as a platform pins it
                 repo: ${GITHUB_REPOSITORY}
+                ref: ${GITHUB_REF}   # the platform's main branch, outside this self-test
           EOF
           printf '{"pull_request": {"base": {"sha": "%s"}, "head": {"sha": "%s"}}}\n' \
             "$BASE" "$DELIVERED" > "$RUNNER_TEMP/gate/event.json"
