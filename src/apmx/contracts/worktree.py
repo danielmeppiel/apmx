@@ -209,9 +209,11 @@ class Worktree:
         if "\n" in found:
             if not returns:
                 target = self.target.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+                fetch = " Fetch it first; if you have no login for that, ask for it."
                 raise _unsupported(
                     f"Branch {self.branch} and {target} have several common ancestors, so what a "
                     f"merge would change isn't clear. Merge the newest {target} into the branch."
+                    + (fetch if self.target.startswith("refs/remotes/") else "")
                 )
             found = ""
         if not self.base:

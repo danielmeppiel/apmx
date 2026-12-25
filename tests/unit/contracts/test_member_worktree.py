@@ -198,32 +198,42 @@ def test_a_merge_of_the_target_branch_moves_the_base(tmp_path) -> None:
     assert receipt.exists()
 
 
-def test_after_crossed_merges_the_agent_has_to_merge_the_target(tmp_path) -> None:
+@pytest.mark.parametrize("target", ["target", "origin/target"])
+def test_after_crossed_merges_the_agent_has_to_merge_the_target(tmp_path, target) -> None:
     """Also after a crash: the run goes on with the old base, and the agent hears of it."""
     team = Team(
         tmp_path,
         [GOOD, ["say", "working"], ["until", "crossed"], ["shell", "git merge -q --no-edit side"]],
         [["fail"]],
-        [["shell", "git merge -q --no-edit target"]],
+        [["shell", f"git merge -q --no-edit {target}"]],
         [],
     )
-    main = team.project
+    main, remote = team.project, target != "target"
+
+    def fetched() -> None:
+        if remote:
+            git(main, "update-ref", "refs/remotes/origin/target", "target")
+
     for name in ("side", "target"):
         git(main, "switch", "-qc", name, "work" if name == "side" else "side~1")
         (main / f"{name}.txt").write_text("x\n")
         git(main, "add", "-A")
         git(main, "commit", "-qm", name)
     git(main, "switch", "-q", "work")
-    linked(team, "one", "linked", "--track", "target")
+    git(main, "remote", "add", "origin", "https://example.invalid/shop.git")
+    fetched()
+    linked(team, "one", "linked", "--track", target)
     before = git(main, "rev-parse", "target")
     child = team.start("job.contract.md")
     team.wait("working")
     git(main, "switch", "-q", "target")
     git(main, "merge", "-q", "--no-edit", "side")
+    fetched()
     (team.records / "crossed").touch()
     output = child.communicate(timeout=90)[0].decode()
     assert child.returncode == 22, output
-    assert "Merge the newest target into the branch." in team.seen(2)["prompt"]
+    assert f"Merge the newest {target} into the branch." in team.seen(2)["prompt"]
+    assert ("Fetch it first" in team.seen(2)["prompt"]) is remote
     assert last_run(team)["base"] == before
     code, output = team.run()
     assert code == 0, output
