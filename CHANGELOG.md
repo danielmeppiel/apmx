@@ -18,7 +18,10 @@
   own sandbox. APMX makes the patch from its commits. After a rejection or a crash the
   same session goes on with the same files. Contract and checks come from the base
   commit or the package, and changes to them are rejected by name. Without a `budget`
-  a member has no time limit. Run folders lie in the member's folder. See
+  a member has no time limit. Run folders lie in the member's folder. Copilot's tools
+  for past sessions, code search on GitHub and memories are taken away, because they
+  reach the account of the person whose login is used. So are image generation and
+  dynamic workflows. See
   [docs/member.md](docs/member.md).
 - **Copilot agents can use subagents and search.** `task`, `read_agent`,
   `write_agent`, `list_agents`, `grep` and `glob` are always available; there is

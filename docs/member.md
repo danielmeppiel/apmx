@@ -81,6 +81,9 @@ could not start.
 - **Go** needs one variable: `export GOROOT="$(go env GOROOT)"`. Without it the sandbox
   can't read Go's own files. To download modules into a moved `GOPATH`, also grant
   that folder under `readwritePaths` in `sandbox.userPolicy.filesystem`.
+- **Your account:** a member and its subagents can't use your login to query past Copilot
+  sessions, search code on GitHub or change Copilot memories. Nor can they generate images
+  or run dynamic workflows. APMX takes those tools away.
 - **Secrets:** Copilot hides variables whose names contain TOKEN, SECRET, PASSWORD or
   KEY from the shell. Checks never get them, with or without `--member`.
 
