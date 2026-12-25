@@ -72,7 +72,10 @@ class Audit:
 
     @property
     def assurance(self) -> str:
-        return f"authenticated: {self.signer}" if self.signer else ASSURANCE
+        text = f"authenticated: {self.signer}" if self.signer else ASSURANCE
+        state = (self.facts.get("policy") or {}).get("organization")
+        unseen = state in (policies.NOT_FOUND, policies.NOT_CHECKED)
+        return f"{text}; organization policy not seen" if unseen else text
 
     def fail(self, name: str, detail: str, notes: list[str] | None = None) -> None:
         self.rows[name] = Row(name, "fail", detail, notes or [])
@@ -133,9 +136,9 @@ def _local(root: Path, relative: str) -> Path | None:
 def _policy_row(audit: Audit, resolution: policies.Resolution) -> None:
     notes = [_ascii(note) for note in resolution.notes]
     detail = _ascii(resolution.detail)
-    if resolution.status == "unloadable":
+    if resolution.status == "unloadable" or resolution.gap == "incomplete":
         audit.incomplete("Policy", detail, notes)
-    elif resolution.status == "partial":
+    elif resolution.gap == "warn":
         audit.rows["Policy"] = Row("Policy", "warn", detail, notes)
     elif resolution.status == "none" or not resolution.applies:
         audit.rows["Policy"] = Row("Policy", "info", detail, notes)
@@ -185,7 +188,7 @@ def _policy_rows(
     else:
         result = audit_dependencies(
             receipt,
-            policy=resolution.apm_source,
+            policies=resolution.apm_policies,
             offline=offline,
             origin=resolution.origin,
         )
@@ -347,9 +350,7 @@ def _identity(
         return None
     if not rules.signers:
         detail = "not authenticated: policy names no factories.signers"
-        verdict = policies.evaluate_unsigned(
-            rules, "factories.require_signed is set but factories.signers is empty"
-        )
+        verdict = policies.evaluate_no_signer(rules)
         if verdict is None:
             audit.rows["Identity"] = Row("Identity", "warn", detail)
         else:
@@ -418,7 +419,7 @@ def run_gate(
         audit.incomplete(
             "Identity",
             "a PR carries code only: its delivery is looked up from signed attestations, "
-            "and the policy names no factories.signers",
+            "and no signer is allowed by every policy in force (factories.signers)",
         )
         _not_evaluated(audit, "not evaluated (no signer to look attestations up from)")
         return audit
@@ -773,10 +774,10 @@ AUDIT_HELP = (
     "carries a factory attestation fails as not a factory delivery: the check only passes "
     "factory deliveries. RECEIPT is the offline route: "
     "a receipt.intoto.jsonl (or its run directory), with --outputs DIR.\n\n"
-    "The policy is discovered like `apm audit`: --policy, else the repository's "
-    "apm-policy.yml (the PR base copy in a PR), else the org policy from the git remote. "
-    "Its `factories` section (apmx's own) adds the Factory, Revocation and Identity "
-    "rules; APM's keys are enforced by APM. No policy is reported, never assumed.\n\n"
+    "The organization's apm-policy.yml always applies. The repository's apm-policy.yml "
+    "(the PR base copy in a PR) and --policy can only make it stricter. "
+    "The `factories` section (apmx's own) adds the Factory, Revocation and Identity "
+    "rules; APM's keys are enforced by APM. The Policy row names every policy in force.\n\n"
     "Dependencies are audited by the bundled pinned APM: the receipt's inline apm.yml and "
     "apm.lock.yaml are reinstalled with `apm install --frozen` in a temporary project "
     "and checked with `apm audit --ci`.\n\n"
@@ -875,7 +876,10 @@ def _read_only(bundle: Path, explain: str | None, export: str | None, output: Pa
 @click.option(
     "--policy",
     metavar="SOURCE",
-    help="Override discovery: org, owner/repo, an https:// URL or an apm-policy.yml file.",
+    help=(
+        "Apply this policy too: owner/repo, an https:// URL or an apm-policy.yml file. "
+        "`org` requires that the organization has one."
+    ),
 )
 @click.option(
     "--offline",
@@ -960,6 +964,7 @@ def audit_command(
             override=policy,
             offline=offline,
             base=pull and pull.base,
+            remote=pull and pull.remote,
         )
         if path is None:
             result = run_gate(change, policy=resolution, offline=offline)

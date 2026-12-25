@@ -71,6 +71,10 @@ Standards row after Integrity, and Dependencies is named Ingredients.
   in `factories.signers` signed a verification summary of exactly these
   receipt lines, covering these files.
 
+Both can end in `; organization policy not seen`: the audit found no policy of the
+repository's organization. Either there is none, or
+[this token can't see it](/apmx/docs/reference/policy/#when-the-organizations-policy-cant-be-seen).
+
 ## Warnings that keep VALID
 
 These print `[!]` and leave the verdict VALID:
@@ -93,15 +97,16 @@ note asking you to pin `workflow_sha`.
 INCOMPLETE means APMX could not check something it was asked to. It fails
 closed:
 
-- **The policy cannot be loaded**: a typo, a bad digest, an unreachable
-  `extends`. A policy that cannot be loaded is never treated as a pass.
+- **A policy cannot be loaded**: a typo, a bad digest, an unreachable
+  `extends`, a named policy that isn't there, or a GitHub error while the
+  organization's policy is looked up. That is never treated as "no policy".
 - **Dependencies could not be checked**: the bundled APM is missing, or the
   packages could not be reinstalled (network, authentication, package
   access).
 - **A required signature could not be checked**: with `require_signed`,
   `--offline`, a missing delivered file to look it up by, or no `gh` CLI.
 - **Any pull request gate offline**, or a gate whose policy names no
-  `factories.signers`.
+  `factories.signers`. Offline, the organization's policy can't be read.
 
 `--offline` is not a pass for signatures: with `require_signed`, and always in
 a pull request, the verdict is INCOMPLETE.

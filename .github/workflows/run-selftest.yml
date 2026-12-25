@@ -95,8 +95,8 @@ jobs:
           git add -A && git commit -qm "factory delivery (code only)"
           head=$(git rev-parse HEAD)
           git --no-pager show --stat --format=%s HEAD
-          printf '{"pull_request":{"number":1,"base":{"sha":"%s"},"head":{"sha":"%s"}}}' \
-            "$base" "$head" > "$RUNNER_TEMP/event.json"
+          printf '{"pull_request":{"number":1,"base":{"sha":"%s","repo":{"clone_url":"%s"}},"head":{"sha":"%s"}}}' \
+            "$base" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$head" > "$RUNNER_TEMP/event.json"
           cat > "$RUNNER_TEMP/policy.yml" <<EOF
           factories:
             allow: ["sha256:$DEFINITION"]
@@ -128,8 +128,8 @@ jobs:
             grep -q "$2" "$RUNNER_TEMP/out.txt"
           }
           event() {
-            printf '{"pull_request":{"number":1,"base":{"sha":"%s"},"head":{"sha":"%s"}}}' \
-              "$BASE" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/event.json"
+            printf '{"pull_request":{"number":1,"base":{"sha":"%s","repo":{"clone_url":"%s"}},"head":{"sha":"%s"}}}' \
+              "$BASE" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/event.json"
           }
           printf 'factories:\n  require_signed: true\n  signers:\n    - workflow: %s\n      ref: %s\n' \
             "${GITHUB_REPOSITORY}/.github/workflows/not-the-signer.yml" "$GITHUB_REF" > "$RUNNER_TEMP/other.yml"

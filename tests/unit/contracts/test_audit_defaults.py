@@ -12,6 +12,7 @@ from test_audit import (
     _rows,
     deps_receipt,
     needs_backend,
+    no_organization,
     plain_receipt,
 )
 
@@ -70,6 +71,8 @@ def _fake_apm(monkeypatch, enforcement: str = "block") -> list:
     calls = []
 
     def status(root, source):
+        if not Path(source).is_file():
+            return no_organization(root, source)
         calls.append(source)
         return {"outcome": "found", "source": f"file:{source}", "enforcement": enforcement}
 
@@ -105,12 +108,22 @@ def pull(tmp_path, plain_receipt, monkeypatch):
         event = tmp_path / "event.json"
         event.write_text(
             json.dumps(
-                {"pull_request": {"number": 7, "base": {"sha": base}, "head": {"sha": head}}}
+                {
+                    "pull_request": {
+                        "number": 7,
+                        "base": {
+                            "sha": base,
+                            "repo": {"clone_url": "https://github.com/acme/shop.git"},
+                        },
+                        "head": {"sha": head},
+                    }
+                }
             )
         )
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
         monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
         monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+        monkeypatch.setattr(policies, "_apm_status", no_organization)
         monkeypatch.chdir(repo)
         return repo, base, head
 
@@ -315,7 +328,9 @@ def test_pull_request_is_gated_from_the_attestation_store(pull, plain_receipt, m
     assert first.endswith("   signed")
     row = _rows(result.output)["Outputs"]
     assert row.startswith("[+] Outputs       PR #7: 1 changed file = delivered files at head")
+    assert result.output.rstrip().endswith("; organization policy not seen)")
     report = json.loads(_audit("--format", "json").output)
+    assert report["assurance"].endswith("run.yml; organization policy not seen")
     assert report["facts"]["change"]["bound"] is True
 
 
@@ -328,21 +343,25 @@ def test_pull_request_without_signers_is_incomplete(pull) -> None:
 
 def test_pull_request_with_an_explicit_bundle_binds_its_change(pull, plain_receipt) -> None:
     pull()
-    result = _audit(plain_receipt, "--offline")
+    result = _audit(plain_receipt)
     assert result.exit_code == 0, result.output
     assert _rows(result.output)["Outputs"].startswith("[+] Outputs       PR #7: 1 changed file")
+    assert _rows(result.output)["Policy"].startswith("[!] Policy        none found")
+    offline = _audit(plain_receipt, "--offline")
+    assert offline.exit_code == 2, offline.output
+    assert "INCOMPLETE   Policy: organization policy not checked (offline)" in offline.output
 
 
 def test_pull_request_change_the_delivery_does_not_bind_is_invalid(pull, plain_receipt) -> None:
     pull(extra={"backdoor.py": "import os\n"})
-    result = _audit(plain_receipt, "--offline")
+    result = _audit(plain_receipt)
     assert result.exit_code == 1, result.output
     assert "PR #7 changes backdoor.py, which is not a delivered file" in result.output
 
 
 def test_pull_request_output_edited_after_the_run_is_invalid(pull, plain_receipt) -> None:
     pull(output=b"edited after the run\n")
-    result = _audit(plain_receipt, "--offline")
+    result = _audit(plain_receipt)
     assert result.exit_code == 1, result.output
     assert "result.txt, whose bytes differ from the delivered file" in result.output
 
@@ -385,6 +404,6 @@ def test_a_pull_request_from_the_store_is_checked_against_the_base_policy(
 
 def test_explicit_outputs_overrides_the_pull_request_binding(pull, plain_receipt) -> None:
     repo, _, _ = pull(extra={"unrelated.md": "x\n"})
-    result = _audit(plain_receipt, "--outputs", repo, "--offline")
+    result = _audit(plain_receipt, "--outputs", repo)
     assert result.exit_code == 0, result.output
     assert "1/1 delivered files match receipt subjects (re-hashed)" in result.output

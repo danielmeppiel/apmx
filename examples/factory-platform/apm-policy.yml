@@ -1,5 +1,5 @@
-# apm-policy.yml in the organization's policy repository (acme/.github), which
-# every target inherits. Repositories may only tighten it (`extends: org`).
+# apm-policy.yml in the organization's policy repository (acme/.github-private). It
+# always applies to every repository. Their own files can only make it stricter.
 factories:
   allow:
     # The definition digest of each factory the platform team approved.

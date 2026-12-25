@@ -47,6 +47,11 @@ def _no_ambient_policy_or_pull_request(tmp_path_factory, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path_factory.mktemp("audit-cwd"))
 
 
+def no_organization(root: Path, source: str) -> dict:
+    """APM's answer when no organization policy exists; a file has only a factories section."""
+    return {"outcome": "empty" if Path(source).is_file() else "absent", "source": source}
+
+
 @pytest.fixture
 def plain_receipt(tmp_path, monkeypatch) -> Path:
     _, result = _execute(tmp_path, monkeypatch)
@@ -171,6 +176,30 @@ def test_local_policy_failure_is_invalid(deps_receipt, tmp_path) -> None:
     result = _audit(deps_receipt, "--policy", policy)
     assert result.exit_code == 1, result.output
     assert "apm audit --ci --policy: 1 failing check (required-manifest-fields)" in result.output
+
+
+@needs_backend
+@pytest.mark.parametrize("strict", ["repository", "named"])
+def test_every_policy_in_force_is_audited_by_apm(
+    deps_receipt, tmp_path, monkeypatch, strict
+) -> None:
+    """One policy can't hide another's APM rules, and no variable switches them off."""
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+    files = {"repository": Path.cwd() / "apm-policy.yml", "named": tmp_path / "named.yml"}
+    for name, path in files.items():
+        field = "license" if name == strict else "name"
+        path.write_text(
+            f"name: {name}\nversion: '1.0'\nenforcement: block\n"
+            f"manifest:\n  required_fields: [{field}]\n"
+        )
+    result = _audit(deps_receipt, "--policy", files["named"])
+    assert result.exit_code == 1, result.output
+    assert "1 failing check (required-manifest-fields)" in result.output
+    label = "apm-policy.yml (repository)" if strict == "repository" else "named.yml (--policy)"
+    failed = next(
+        line for line in result.output.splitlines() if "required-manifest-fields:" in line
+    )
+    assert f"{label}]" in failed
 
 
 @needs_backend

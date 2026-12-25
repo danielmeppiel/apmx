@@ -190,8 +190,19 @@ def _components(raw: bytes) -> list[str]:
     )
 
 
+def apm_env() -> dict[str, str]:
+    """The bundled APM's environment. No variable may switch off the policies it is asked for."""
+    from apmx.install import apm_backend
+
+    env = apm_backend.backend_child_env(dict(os.environ))
+    for name in ("APM_POLICY_DISABLE", "FORCE_COLOR", "CLICOLOR_FORCE", "PY_COLORS"):
+        env.pop(name, None)
+    env.update(NO_COLOR="1", TERM="dumb", COLUMNS="4096")
+    return env
+
+
 def _adopt_origin(stage: Path, origin: str) -> None:
-    """Give the temporary project the auditor's origin so APM resolves ``org`` the same way."""
+    """Give the temporary project the audited origin, for a policy that ``extends: org``."""
     import subprocess
 
     for argv in (["git", "init", "--quiet"], ["git", "remote", "add", "origin", origin]):
@@ -204,12 +215,16 @@ def _adopt_origin(stage: Path, origin: str) -> None:
 def audit_dependencies(
     receipt: verifier.Receipt,
     *,
-    policy: str | None,
+    policies: Mapping[str, str],
     offline: bool,
     limits: ContractLimits | None = None,
     origin: str | None = None,
 ) -> Dependencies:
-    """Delegate dependency trust to the bundled pinned APM; never pass silently."""
+    """Delegate dependency trust to the bundled pinned APM; never pass silently.
+
+    ``policies`` maps each policy in force to its source. APM 0.33.0 applies only the
+    one it is given, so it audits once for each, and all must pass.
+    """
     from apmx.contracts.evidence import lock_dependencies
     from apmx.install import apm_backend
 
@@ -257,17 +272,14 @@ def audit_dependencies(
     except ContractError as exc:
         return Dependencies(UNAVAILABLE, f"bundled APM unavailable: {exc}", facts=facts)
     facts["apmVersion"] = identity["version"]
-    env = apm_backend.backend_child_env(dict(os.environ))
-    for name in ("FORCE_COLOR", "CLICOLOR_FORCE", "PY_COLORS"):
-        env.pop(name, None)
-    env.update(NO_COLOR="1", TERM="dumb", COLUMNS="4096")
+    env = apm_env()
     notes: list[str] = []
     try:
         with TemporaryDirectory(prefix="apmx-audit-") as temporary:
             stage = Path(temporary).resolve()
             (stage / "apm.yml").write_bytes(manifest)
             (stage / lock_name).write_bytes(lock_raw)
-            if policy is not None and origin is not None:
+            if policies and origin is not None:
                 _adopt_origin(stage, origin)
             apm_backend._check_backend_version(executable, stage, env, limits)
             finished, code, capture = _run(
@@ -331,63 +343,61 @@ def audit_dependencies(
                     facts=facts,
                 )
             audit = [str(executable), "audit", "--ci", "--no-fail-fast", "-f", "json"]
-            audit += ["--policy", policy] if policy else ["--no-policy"]
-            finished, code, capture = _run(audit, stage, env, limits)
-            try:
-                report = json.loads(bytes(capture.stdout))
-                passed = report["passed"]
-                checks = report["checks"]
-            except (ValueError, KeyError, TypeError):
-                report = None
-            if not finished or report is None or code not in (0, 1):
-                return Dependencies(
-                    UNAVAILABLE,
-                    f"{label}: apm audit --ci did not produce a result ({_last_line(capture)})",
-                    facts={**facts, "apmAudit": "unavailable"},
-                )
-            names = {str(item.get("name")) for item in checks if isinstance(item, dict)}
-            if policy and not names - _BASELINE_CHECKS:
-                return Dependencies(
-                    UNAVAILABLE,
-                    f"{label}: policy {safe_text(policy, limit=120)} was not enforced "
-                    f"({_policy_diagnostic(capture)})",
-                    [
-                        (
-                            "A policy that cannot be loaded is never treated as a pass. "
-                            "'org' needs a git remote, which the temporary audit project "
-                            "lacks; pass owner/repo, a URL or a file instead."
-                        )
-                    ],
-                    facts={**facts, "apmAudit": "policy-not-enforced"},
-                )
-            failing = [
-                safe_text(str(item.get("name")), limit=80)
-                for item in checks
-                if isinstance(item, dict) and not item.get("passed")
-            ]
+            names: set[str] = set()
+            failing: list[str] = []
+            for policy, source in policies.items() or [(None, None)]:
+                scope = ["--policy", source] if source else ["--no-policy"]
+                finished, code, capture = _run([*audit, *scope], stage, env, limits)
+                try:
+                    report = json.loads(bytes(capture.stdout))
+                    passed = report["passed"]
+                    checks = [item for item in report["checks"] if isinstance(item, dict)]
+                except (ValueError, KeyError, TypeError):
+                    report = None
+                if not finished or report is None or code not in (0, 1):
+                    return Dependencies(
+                        UNAVAILABLE,
+                        f"{label}: apm audit --ci did not produce a result ({_last_line(capture)})",
+                        facts={**facts, "apmAudit": "unavailable"},
+                    )
+                found = {str(item.get("name")) for item in checks}
+                if policy and not found - _BASELINE_CHECKS:
+                    return Dependencies(
+                        UNAVAILABLE,
+                        f"{label}: policy {safe_text(policy, limit=120)} was not enforced "
+                        f"({_policy_diagnostic(capture)})",
+                        ["A policy that cannot be loaded is never treated as a pass."],
+                        facts={**facts, "apmAudit": "policy-not-enforced"},
+                    )
+                names |= found
+                failed = [item for item in checks if not item.get("passed")]
+                if not failed and (code != 0 or not passed):
+                    failed = [{"name": "unreported", "message": "APM named no failing check"}]
+                for item in failed:
+                    name = safe_text(str(item.get("name")), limit=80)
+                    note = f"{name}: {safe_text(str(item.get('message')), limit=160)}"
+                    if policy and name not in _BASELINE_CHECKS:
+                        note += f" [{safe_text(policy, limit=120)}]"
+                    if name not in failing:
+                        failing.append(name)
+                    if note not in notes:
+                        notes.append(note)
             facts["apmAudit"] = {
-                "passed": bool(passed) and code == 0,
-                "policy": policy or "none (--no-policy)",
-                "checks": len(checks),
+                "passed": not failing,
+                "policies": list(policies),
+                "checks": len(names),
                 "failing": failing,
             }
-            if code != 0 or not passed or failing:
-                for item in checks:
-                    if isinstance(item, dict) and not item.get("passed"):
-                        notes.append(
-                            f"{safe_text(str(item.get('name')), limit=80)}: "
-                            f"{safe_text(str(item.get('message')), limit=160)}"
-                        )
+            if failing:
                 return Dependencies(
                     FAIL,
-                    f"{label}   apm audit --ci{' --policy' if policy else ''}: "
-                    f"{_plural(len(failing) or 1, 'failing check')} "
-                    f"({', '.join(failing) or 'unreported'})",
+                    f"{label}   apm audit --ci{' --policy' if policies else ''}: "
+                    f"{_plural(len(failing), 'failing check')} ({', '.join(failing)})",
                     notes,
                     facts=facts,
                 )
             notes.append("installed bytes match CycloneDX inventory and recorded hashes")
-            scope = "policy, content, lock, drift" if policy else "content, lock, drift"
+            scope = "policy, content, lock, drift" if policies else "content, lock, drift"
             return Dependencies(
                 PASS, f"{label}   apm audit --ci: clean ({scope})", notes, facts=facts
             )

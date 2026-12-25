@@ -188,9 +188,9 @@ v0.7.1); `apmx audit --export abom` writes the CycloneDX
 inventory as a standalone file for SBOM tools.
 
 For dependencies, `apmx audit` reinstalls the recorded lock with the bundled
-APM and runs `apm audit --ci`. It passes your discovered `apm-policy.yml` with
-`--policy` only when that policy has APM rules; with no policy, or one that
-has only a `factories:` section, it runs `apm audit --ci --no-policy`.
+APM and runs `apm audit --ci`, once for each policy in force that has APM rules.
+An organization's `apm-policy.yml` always applies; a repository's own can only make
+it stricter.
 `--offline` skips this step.
 `--format json|sarif` suits CI gates. Local receipts are **unsigned**: they
 prove content binding, not who ran the factory. `evidence/` includes captured

@@ -9,7 +9,8 @@ $ apmx audit
 Receipt   .apm/chains/20261021T184925Z-67361d3ba1d4/receipt.intoto.jsonl   (newest COMPLETE run)   5 contracts   unsigned
 
 [i] Policy        none found
-                  no apm-policy.yml in shop and no git origin for org policy
+                  no apm-policy.yml in shop
+                  no git origin, so no organization policy
 [+] Integrity     11 statements intact and well-formed; line digests computed; evidence not present (optional)
 [+] Factory       definition sha256:0bec0549b9af..  danielmeppiel/apmx-demo-factory#v1.0.0  5 contracts, 9 checks
 [+] Checks        9/9 passed (in-toto test-result)
@@ -118,10 +119,10 @@ Use `actions/checkout` with `fetch-depth: 0` so both commits are present; a
 missing commit is exit 2. Nothing from the PR is executed or read as
 configuration: apmx hashes the PR's bytes from Git objects, reads
 `apm-policy.yml` from the base commit (never the working tree, even when the
-base has none), runs the bundled APM for policy discovery in an empty project
-that shares only the `origin` remote, refuses a `--policy` file inside the
-checkout, and reinstalls dependencies from the attested lock in a temporary
-project with `APM_NO_SCRIPTS=1`.
+base has none), looks up the policy of the organization that owns the PR's
+**base** repository, runs the bundled APM for that in an empty project, refuses
+a `--policy` file inside the checkout, and reinstalls dependencies from the
+attested lock in a temporary project with `APM_NO_SCRIPTS=1`.
 
 The gate needs `factories.signers`: without them there is nothing to look
 attestations up from, and the result is INCOMPLETE (exit 2).
@@ -370,22 +371,65 @@ PR's change to it instead (without `--outputs`).
 ## Policy: one `apm-policy.yml`, one apmx section
 
 apmx has no policy file of its own. It reads the same `apm-policy.yml` that
-`apm audit` uses, found the same way:
+`apm audit` uses. **An organization's policy always applies. Everything else can
+only make it stricter:**
 
-1. `--policy SOURCE`, if given: `org`, `owner/repo`, an `https://` URL or a file.
-2. `apm-policy.yml` at the repository's Git top level. In a pull request it is
-   read from the **PR base commit**, so a PR cannot loosen its own gate; a
-   policy the PR adds is ignored. It may `extends: org` (or any APM policy
-   source).
-3. The organization policy repository APM discovers from the `origin` remote
-   (`.github-private`, `.github`, `.apm`, `_apm`).
+1. **The organization's**, always looked up in its `.github-private`, `.github`,
+   `.apm` or `_apm` repository; the first that has an `apm-policy.yml` counts, as
+   in APM. The organization owns the `origin` remote or, in a pull request, the
+   **base** repository that GitHub's event names, also when the PR comes from a
+   fork or the gate checks out another repository.
+2. **`--policy SOURCE`** adds one more: `owner/repo`, an `https://` URL or a file.
+   A policy that you name must load. `--policy org` adds nothing, but the audit
+   doesn't pass unless some organization policy was found, private or public.
+3. **`apm-policy.yml` at the repository's Git top level.** In a pull request it is
+   read from the **PR base commit**; a policy the PR adds is ignored.
+
+Any of them may `extends:` another. An `extends: org` is allowed and changes
+nothing: the same policy counts once. The Policy row names every policy in force,
+with the commit when it came from a repository:
+
+```text
+[+] Policy        acme/.github@1a2b3c4d5e6f (organization) + apm-policy.yml (repository, PR base 4fed7ee21e1d)   factories enforcement block
+```
 
 APM keeps owning its own keys: the Dependencies row runs `apm audit --ci
---policy` with that same policy. apmx owns exactly one top-level section,
-`factories`, and reads it from the raw document itself. It reuses the bundled
-APM only to locate the policy and to learn whether APM can load it
-(`apm policy status --json`); it never reads or reinterprets APM's keys,
-apart from `extends` and a top-level `enforcement: off`.
+--policy` once for each policy that has APM rules, and all must pass. apmx owns
+exactly one top-level section, `factories`, and reads it from the raw document
+itself. It reuses the bundled APM only to locate the policy and to learn whether
+APM can load it (`apm policy status --json`); it never reads or reinterprets
+APM's keys, apart from `extends` and a top-level `enforcement: off`.
+
+### When the organization's policy can't be seen
+
+GitHub answers "404 Not Found" both when a repository doesn't exist and when the
+token may not see it. A workflow's own `github.token` sees only its own
+repository and public ones. So:
+
+- **Every candidate answers 404:** the audit goes on without an organization
+  policy. The Policy row warns (`[!]`) that a private one would look the same, and
+  the last line says `organization policy not seen`. This is all apmx can know, and
+  an organization without a policy must work.
+- **`.github-private` answers 404 and a public `.github` has a policy:** that one
+  applies, and the row warns (`[!]`) that a private, maybe stricter one would look
+  the same. The warning also shows when there is no private one.
+- **Anything else** (401, 403, 429, a server or network error, a redirect, a
+  malformed file) is "could not be loaded": INCOMPLETE, exit 2.
+
+If your policy is private, make sure that no gate misses it:
+
+- **Public pointer.** Keep the policy in `acme/.github-private`, and let the public
+  `acme/.github/apm-policy.yml` extend it: `extends: acme/.github-private`. **Any
+  public policy must do this if there is a private one.** A gate whose token can
+  read the private policy uses it. Any other gate finds the public file, can't
+  follow it, and is INCOMPLETE. The price: everyone can see that a policy exists, and
+  every repository's gate needs a token with *Contents: read* on `.github-private`.
+- **Name the exact repository in the gate**, if the organization owns the gate's
+  workflow (a ruleset's required workflow): `apmx audit --policy
+  acme/.github-private`. `--policy org` isn't enough: a public policy satisfies it.
+
+A token that can't read the policy, an outage or a used-up rate limit then stops
+the merge instead of dropping the rules.
 
 ```yaml
 # apm-policy.yml (repository or org)
@@ -459,29 +503,32 @@ is `factories` as `empty`; apmx still applies its rules and runs
   [microsoft/apm#3195](https://github.com/microsoft/apm/issues/3195) lesson).
   `factories.enforcement: warn` makes violations `[!]` for a staged rollout.
   Only a top-level `enforcement: off` disables them, and the Policy row says
-  `factories off`. In an `extends` chain it disables them only if every policy
-  that has a `factories` section or sets `enforcement` says `off`. A repository
-  that extends the org policy therefore cannot switch off the org's rules; the
-  Policy row notes that its `off` is ignored.
-- **`extends`:** apmx merges its own section across the chain, tighten-only and
-  in any order. `allow` and `signers` keep only the entries every level that
+  `factories off`. It disables them only if every policy in force that has a
+  `factories` section or sets `enforcement` says `off`. A repository therefore
+  cannot switch off the organization's rules; the Policy row notes that its `off`
+  is ignored.
+- **Merging:** apmx merges its own section across all policies in force and what
+  they extend, tighten-only and in any order. `allow` and `signers` keep only the entries every level that
   sets them allows, `require_signed` is true if any level sets it, `revoked`
   is the union, and `factories.enforcement` is `warn` only if every level that
   sets it says `warn`. A level allows a signer entry when it lists the same
   `workflow`, `repo` and `ref` with no `@<ref>` or `workflow_sha` the entry lacks: a
   child can pin a signer its parent lists unpinned, but it cannot unpin one
   (an unpinned child entry is dropped and the parent's pinned entry is kept),
-  and two different pins allow nothing.
+  and two different pins allow nothing. If the policies share no signer, nobody may
+  sign: every delivery is refused. Upper and lower case don't matter in
+  `workflow` and `repo`.
 
 | Situation | Result |
 | --- | --- |
-| No policy anywhere (APM reports `absent`, `no_git_remote` or `disabled`, or an `empty` policy without `factories`) | Structural audit only: `[i] Policy  none found`. Exit 0 if valid. |
+| No policy anywhere | Structural audit only: `Policy  none found`, `[i]` without a Git origin, `[!]` with one (see above). Exit 0 if valid. |
 | Policy found | Its `factories` rules apply; APM's rules apply in Dependencies. |
-| Policy found but unloadable (malformed, unreachable `extends`, an unknown `factories` key, a bad digest, or no bundled APM) | `INCOMPLETE`, exit 2. Never a pass. |
+| Any policy unloadable (malformed, any answer but 404, a named policy that isn't there, unreachable `extends`, an unknown `factories` key, a bad digest, or no bundled APM) | `INCOMPLETE`, exit 2. Never a pass. |
 | `require_signed` and an unsigned delivery | Identity `[x]`, exit 1 (`[!]` with `factories.enforcement: warn`). |
 
 Remote policies and `extends` parents are read from `github.com` repositories
-(GitHub contents API with your `GITHUB_APM_PAT`, `GITHUB_TOKEN` or `GH_TOKEN`)
+(GitHub contents API with your `GITHUB_APM_PAT`, `GITHUB_TOKEN` or `GH_TOKEN`,
+else the login APM finds in `gh` or Git's credential helper)
 and `https://` URLs. Any other host is unloadable (exit 2).
 
 ## Command
@@ -495,10 +542,10 @@ apmx audit [RECEIPT] --export abom [-o FILE]
 | Option | Overrides |
 | --- | --- |
 | `RECEIPT` | A `receipt.intoto.jsonl` (or its run directory). In a PR, the PR's change is bound to it, relative to its `<root>/.apm/` workspace or the repository root. |
-| `--policy SOURCE` | Policy discovery. A relative file is resolved from your current directory. In a PR, a file inside the checkout is refused (exit 2): it is the PR's own copy. |
+| `--policy SOURCE` | Nothing: it adds a policy to the organization's and the repository's. A relative file is resolved from your current directory. In a PR, a file inside the checkout is refused (exit 2): it is the PR's own copy. |
 | `--outputs DIR` | Re-hash the delivered files in `DIR` against the subjects (instead of the PR binding). |
-| `--offline` | Network use. APM is not launched and nothing is fetched: Dependencies reads `not audited (offline)`, signatures `not checked (offline)`. Only a local policy file is read. |
-| `--format json` | Machine output (`apmx-audit/1` on v0.7.1): `{"schema": "apmx-audit/2", "receipt", "selection", "result", "exitCode", "reason", "assurance", "signed", "rows", "facts"}`; `assurance` is the text in the final line's parentheses, such as `content-bound; not authenticated`. `facts.stages` lists each stage's harness, version and models. |
+| `--offline` | Network use. APM is not launched and nothing is fetched: Dependencies reads `not audited (offline)`, signatures and the organization's policy `not checked (offline)`. Only local policy files are read. |
+| `--format json` | Machine output (`apmx-audit/1` on v0.7.1): `{"schema": "apmx-audit/2", "receipt", "selection", "result", "exitCode", "reason", "assurance", "signed", "rows", "facts"}`; `assurance` is the text in the final line's parentheses, such as `content-bound; not authenticated`, plus `; organization policy not seen` when none was found or `--offline` didn't look. `facts.stages` lists each stage's harness, version and models. |
 | `--format sarif` | SARIF 2.1.0 for GitHub code scanning: one result per `[x]` (error) or `[!]` (warning) row. |
 | `--explain [TOPIC]` | Print what the receipt records (factory, stages, checks, dependencies, outputs; default all), after it verifies structurally. `factory` names the standards the statements are schema-valid against. Replaces v1's `summary.md`. |
 | `--export abom` | Write the inline CycloneDX 1.5 inventory as a standalone file for SBOM tools (stdout, or `-o FILE`; never overwrites). |
@@ -509,7 +556,7 @@ apmx audit [RECEIPT] --export abom [-o FILE]
 
 | Code | Meaning |
 | --- | --- |
-| 0 | VALID: every row passed. Warnings (`factories.enforcement: warn`, an unsigned local receipt without `require_signed`, dependencies `not audited (offline)`) still count as valid. `--offline` stays valid only for a local receipt whose policy does not set `require_signed`: in a PR, or with `require_signed`, the signature is `not checked (offline)` and the verdict is INCOMPLETE, exit 2. |
+| 0 | VALID: every row passed. Warnings (`factories.enforcement: warn`, an unsigned local receipt without `require_signed`, dependencies `not audited (offline)`) still count as valid. `--offline` stays valid only for a local receipt whose policy does not set `require_signed`. With `require_signed` the signature is `not checked (offline)`, and in a PR neither is the organization's policy: INCOMPLETE, exit 2. |
 | 1 | INVALID: a structural row failed, outputs differ, a PR is not a factory delivery, the PR changes files no signed delivery covers or is built on a stale base, reinstalled dependencies differ, `apm audit --ci` failed, or a `factories` rule rejected the delivery. |
 | 2 | Not a pass: usage error, missing receipt, a PR change that could not be read, a policy that could not be loaded, a PR gate without signers, attestations that could not be looked up, or dependencies or signatures that could not be checked (network or authentication). |
 
@@ -838,21 +885,21 @@ For an audit, apmx:
    derives exactly the receipt's CycloneDX components from the retained lock.
 4. Runs `apm audit --ci --no-fail-fast` against the retained lock. This covers
    hidden-Unicode content scanning, lock consistency, install-replay drift
-   and, with `--policy`, org policy.
+   and, with `--policy`, one policy's rules. It runs once for each policy in force.
 5. Deletes the temporary project.
 
-**Policy decision.** When no policy is discovered, or the discovered policy
-has no APM rules (for example only a `factories:` section), the audit runs
-with `--no-policy`. The Policy row reads `none found` (or names the
-factories-only policy); `--format json` records
-`facts.apmAudit.policy: "none (--no-policy)"`. When the policy has APM rules
-(APM reports it `found`), apmx passes that same source to
-`apm audit --ci --policy` and requires evidence that APM actually enforced it. APM skips enforcement with only a warning and exits 0
-when an explicit policy cannot be loaded
-([microsoft/apm#3195](https://github.com/microsoft/apm/issues/3195)), so apmx
-reports such a run as `INCOMPLETE` (exit 2), never as a pass. The temporary
-audit project gets your `origin` remote, so `org` resolves the same way it
-does in your repository.
+**Policy decision.** apmx passes each policy in force that has APM rules (APM
+reports it `found`) to its own `apm audit --ci --policy` run, because APM 0.33.0
+applies only the one it is given. All runs must pass, so a repository's file can't
+hide a rule of its organization. A failing rule's note names the policy. With no
+such policy (none found, or only `factories:` sections) the audit runs once with
+`--no-policy`. `--format json` lists them in `facts.apmAudit.policies`.
+
+APM skips enforcement with only a warning and exits 0 when an explicit policy
+cannot be loaded ([microsoft/apm#3195](https://github.com/microsoft/apm/issues/3195)).
+apmx therefore requires evidence that APM enforced each policy, and reports a run
+without it as `INCOMPLETE` (exit 2), never as a pass. `APM_POLICY_DISABLE` has no
+effect on `apmx audit`, and no cached copy of a policy is used.
 
 Local-path dependencies resolve on the auditor's machine at the absolute
 paths recorded in the lock. When those paths do not exist there, the

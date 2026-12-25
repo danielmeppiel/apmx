@@ -1,28 +1,33 @@
 """Policy for ``apmx audit``: the same ``apm-policy.yml``, an apmx-owned section.
 
-There is one governance file, ``apm-policy.yml``, found the way APM finds it:
+There is one governance file, ``apm-policy.yml``. Every policy in force applies,
+and each can only make the others stricter:
 
-1. ``--policy SOURCE`` (an override: ``org``, ``owner/repo``, ``https://`` or a file).
-2. The repository's ``apm-policy.yml`` at the Git top level. In a pull request
-   it is read from the PR **base** commit, so a PR cannot loosen its own gate;
-   nothing in the PR's working tree is read, and APM runs in an empty project.
-3. The organization policy repository APM discovers from the ``origin`` remote
-   (``.github-private``, ``.github``, ``.apm``, ``_apm``), following ``extends:``.
+1. The organization's, always looked up in the policy repositories APM uses
+   (``.github-private``, ``.github``, ``.apm``, ``_apm``) of the owner of the
+   ``origin`` remote or, in a pull request, of the base repository GitHub names.
+2. ``--policy SOURCE``, if given (``org``, ``owner/repo``, ``https://`` or a file).
+   A policy that is named must load; ``org`` says that there must be one.
+3. The repository's ``apm-policy.yml`` at the Git top level. In a pull request
+   it is read from the PR **base** commit.
+
+Each can follow ``extends:``. APM runs in an empty project that shares only the
+origin, so nothing in the checkout, and no cached copy, takes part. Only a plain
+"not found" means that there is no policy; any other failure is never a pass.
 
 APM owns its own keys and enforces them in the Dependencies row (``apm audit
---ci --policy``). apmx owns exactly one top-level section, ``factories``, and
+--ci --policy``, once per policy). apmx owns exactly one top-level section, ``factories``, and
 reads it from the raw documents itself; it never reads or reinterprets APM's
 keys (except top-level ``enforcement: off`` and ``extends``). The bundled APM
 is reused only to locate the policy and to say whether it loads
 (``apm policy status --json``). APM 0.33.0 warns that ``factories`` is an
 unknown top-level key; that is expected and harmless. It also reports a policy
-whose only section is ``factories`` as ``empty``, so ``empty`` never means
-"no policy" here when a ``factories`` section exists.
+whose only section is ``factories`` as ``empty``.
 
 ``factories`` rules are gate rules: a violation is exit 1 unless
 ``factories.enforcement: warn`` stages a rollout. APM's top-level
 ``enforcement: warn`` does not soften them. ``enforcement: off`` disables them,
-and the audit says so, but never for another policy in an ``extends`` chain.
+and the audit says so, but never for another policy in force.
 """
 
 from __future__ import annotations
@@ -36,9 +41,15 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import astuple, dataclass, field
+from itertools import chain
 from pathlib import Path
 
+from .identity import GITHUB_REMOTE
+
 POLICY_FILE = "apm-policy.yml"
+NOT_FOUND, NOT_CHECKED = "not found", "not checked (offline)"
+# Where APM looks for an organization's policy, in its order.
+ORGANIZATION_REPOSITORIES = (".github-private", ".github", ".apm", "_apm")
 FACTORY_ENFORCEMENT = ("warn", "block")
 _TOP_ENFORCEMENT = ("off", "warn", "block")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -53,7 +64,6 @@ _FACTORY_KEYS = {"allow", "require_signed", "signers", "revoked", "enforcement"}
 _SIGNER_KEYS = {"workflow", "repo", "ref", "workflow_sha"}
 _SOURCE_REF = re.compile(r"refs/[^\s@]+")
 _LOADED = {"found", "empty"}
-_ABSENT = {"absent", "no_git_remote"}
 _RAW_BYTES = 1024 * 1024
 _MAX_CHAIN = 5
 
@@ -85,8 +95,9 @@ class Signer:
     def allows(self, other: Signer) -> bool:
         """True when every receipt ``other`` accepts is also accepted by this entry."""
         return (
-            self.workflow == other.workflow
-            and self.repo == other.repo
+            # GitHub ignores case in names, and so does the signature check.
+            self.workflow.lower() == other.workflow.lower()
+            and (self.repo or "").lower() == (other.repo or "").lower()
             # Not "any" when unset, so a child can't add one either.
             and self.source_ref == other.source_ref
             and self.ref in (None, other.ref)
@@ -104,7 +115,7 @@ class Revoked:
 
 @dataclass(frozen=True)
 class FactoryPolicy:
-    """The merged ``factories`` section of one resolved policy chain."""
+    """The merged ``factories`` sections of every policy in force."""
 
     source: str
     enforcement: str = "block"
@@ -122,13 +133,18 @@ class FactoryPolicy:
 
 @dataclass
 class Resolution:
-    """Outcome of discovery: ``none``, ``found``, ``partial`` (offline) or ``unloadable``."""
+    """The policies in force: ``none``, ``found`` or ``unloadable``.
+
+    ``gap`` is set when a policy may apply that could not be seen: ``warn``, or
+    ``incomplete`` when the audit must not pass without it.
+    """
 
     status: str
     detail: str
     policy: FactoryPolicy | None = None
-    apm_source: str | None = None
+    apm_policies: dict[str, str] = field(default_factory=dict)
     origin: str | None = None
+    gap: str | None = None
     notes: list[str] = field(default_factory=list)
     facts: dict[str, object] = field(default_factory=dict)
     _temporary: tempfile.TemporaryDirectory | None = None
@@ -277,7 +293,7 @@ def factories_section(value: object, label: str) -> dict:
 
 
 def merge(documents: Iterable[dict], *, source: str) -> FactoryPolicy:
-    """Merge one ``extends`` chain tighten-only; order-independent.
+    """Merge every policy in force, with what each extends, tighten-only; order-independent.
 
     ``allow`` and ``signers`` intersect across the levels that set them,
     ``require_signed`` ORs, ``revoked`` unions, and ``factories.enforcement``
@@ -373,14 +389,13 @@ def _apm_status(root: Path, source: str | None) -> dict:
     from apmx.contracts.models import ContractError, ContractLimits
     from apmx.install import apm_backend
 
-    from .dependencies import _last_line, _run
+    from .dependencies import _last_line, _run, apm_env
 
     try:
         executable = apm_backend.locate_backend()
     except ContractError as exc:
         raise PolicyError(f"bundled APM unavailable: {exc}") from exc
-    env = apm_backend.backend_child_env(dict(os.environ))
-    env.update(NO_COLOR="1", TERM="dumb", COLUMNS="4096")
+    env = apm_env()
     argv = [str(executable), "policy", "status", "--json"]
     if source is not None:
         argv += ["--policy-source", source]
@@ -394,34 +409,22 @@ def _apm_status(root: Path, source: str | None) -> dict:
     return report
 
 
-def _read_raw(ref: str, root: Path) -> str:
-    """Fetch the raw bytes of one policy document (files, https URLs, github.com repos)."""
+def _bare(ref: str) -> str:
     for prefix in ("file:", "url:", "org:", "repo:"):
         if ref.startswith(prefix):
-            ref = ref[len(prefix) :]
-            break
-    path = Path(ref).expanduser()
-    candidate = path if path.is_absolute() else root / path
-    if candidate.is_file():
-        return candidate.read_text(encoding="utf-8")
-    if ref.startswith("https://"):
-        url, headers = ref, {}
-    else:
-        parts = [part for part in ref.split("/") if part]
-        if len(parts) == 3 and parts[0] == "github.com":
-            parts = parts[1:]
-        if len(parts) != 2 or not _REPO.fullmatch("/".join(parts)):
-            raise PolicyError(
-                f"apmx cannot read factories from policy {ref!r} yet "
-                "(supported: files, https:// URLs and github.com owner/repo)"
-            )
-        from apmx.core.token_manager import GitHubTokenManager
+            return ref[len(prefix) :]
+    return ref
 
-        url = f"https://api.github.com/repos/{parts[0]}/{parts[1]}/contents/{POLICY_FILE}"
-        headers = {"Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28"}
-        token = GitHubTokenManager().get_token_for_purpose("modules")
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+
+def _key(ref: str) -> str:
+    """Equal for two spellings of the same policy."""
+    ref = _bare(ref)
+    if "://" in ref or Path(ref).is_absolute():
+        return ref
+    return ref.strip("/").lower().removeprefix("github.com/")
+
+
+def _fetch(ref: str, url: str, headers: dict[str, str]) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "apmx-audit", **headers})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -431,6 +434,39 @@ def _read_raw(ref: str, root: Path) -> str:
     if len(raw) > _RAW_BYTES:
         raise PolicyError(f"policy {ref} is larger than 1 MiB")
     return raw.decode("utf-8", errors="strict")
+
+
+def _read_raw(ref: str, root: Path) -> tuple[str, str | None]:
+    """One policy document and, from a github.com repository, the commit it was read at."""
+    ref = _bare(ref)
+    path = Path(ref).expanduser()
+    candidate = path if path.is_absolute() else root / path
+    if candidate.is_file():
+        return candidate.read_text(encoding="utf-8"), None
+    if ref.startswith("https://"):
+        return _fetch(ref, ref, {}), None
+    parts = [part for part in ref.split("/") if part]
+    if len(parts) == 3 and parts[0].lower() == "github.com":
+        parts = parts[1:]
+    if len(parts) != 2 or not _REPO.fullmatch("/".join(parts)):
+        raise PolicyError(
+            f"apmx cannot read factories from policy {ref!r} yet "
+            "(supported: files, https:// URLs and github.com owner/repo)"
+        )
+    from apmx.core.auth import AuthResolver
+
+    api = f"https://api.github.com/repos/{parts[0]}/{parts[1]}"
+    headers = {"X-GitHub-Api-Version": "2022-11-28"}
+    token = AuthResolver().resolve("github.com").token  # as APM finds it
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    commit = _fetch(
+        ref, f"{api}/commits/HEAD", {**headers, "Accept": "application/vnd.github.sha"}
+    ).strip()
+    if not _GIT_SHA.fullmatch(commit):
+        raise PolicyError(f"could not read the commit of policy {ref}")
+    url = f"{api}/contents/{POLICY_FILE}?ref={commit}"
+    return _fetch(ref, url, {**headers, "Accept": "application/vnd.github.raw"}), commit
 
 
 class PolicyReader:
@@ -443,18 +479,20 @@ class PolicyReader:
     def __init__(
         self,
         status: Callable[[Path, str | None], dict] | None = None,
-        read: Callable[[str, Path], str] | None = None,
+        read: Callable[[str, Path], tuple[str, str | None]] | None = None,
     ) -> None:
         self.status = status if status is not None else _apm_status
         self.read = read if read is not None else _read_raw
 
 
-def _label(source: str, root: Path) -> str:
-    text = source.removeprefix("file:")
-    try:
-        return str(Path(text).resolve().relative_to(root.resolve()))
-    except (ValueError, OSError):
-        return source
+@dataclass(frozen=True)
+class _Loaded:
+    """One policy in force. ``documents`` starts with its own and follows ``extends``."""
+
+    label: str
+    documents: list[dict]
+    parents: list[str]
+    apm: str | None  # what `apm audit --policy` needs; None when APM has no rules to enforce
 
 
 def resolve(
@@ -463,195 +501,231 @@ def resolve(
     override: str | None = None,
     offline: bool = False,
     base: str | None = None,
+    remote: str | None = None,
     reader: PolicyReader | None = None,
 ) -> Resolution:
-    """Discover the policy for this audit. Never raises for policy problems."""
+    """Find every policy in force. Never raises for policy problems.
+
+    In a pull request, ``base`` is its base commit and ``remote`` its base
+    repository, both from GitHub's event: the checkout's own remote may be a fork.
+    """
     reader = reader or PolicyReader()
     root = repository_root(cwd)
-    temporary = None
-    origin = None
-    tools = root
-    if base is not None:
-        # A pull request's working tree is the PR's own content: nothing in it is
-        # read. APM runs, and relative policy references resolve, in an empty
-        # project that only shares the repository's origin.
-        origin = origin_remote(root)
-        temporary = tempfile.TemporaryDirectory(prefix="apmx-policy-")
-        tools = Path(temporary.name)
-        _git(tools, "init", "--quiet")
-        if origin is not None:
-            _git(tools, "remote", "add", "origin", origin)
-    if override is not None:
-        candidate = Path(override).expanduser()
-        candidate = candidate if candidate.is_absolute() else cwd / candidate
-        if candidate.is_file():
-            source, kind, label = str(candidate.resolve()), "file", f"{override} (--policy)"
-            if base is not None and Path(source).is_relative_to(root.resolve()):
-                temporary.cleanup()
-                return _unloadable(
-                    label,
-                    PolicyError(
-                        "in a pull request, --policy must not name a file in the checkout: "
-                        "that is the PR's own copy"
-                    ),
-                )
-        else:
-            source, kind, label = override, "remote", f"{override} (--policy)"
-    elif base is not None and _git(root, "cat-file", "-e", f"{base}:{POLICY_FILE}") is not None:
-        path = tools / POLICY_FILE
-        path.write_text(_git(root, "show", f"{base}:{POLICY_FILE}") or "", encoding="utf-8")
-        source, kind = str(path), "file"
-        label = f"{POLICY_FILE} (repository, PR base {base[:12]})"
-    elif base is None and (root / POLICY_FILE).is_file():
-        source = str((root / POLICY_FILE).resolve())
-        kind, label = "file", f"{POLICY_FILE} (repository)"
-    else:
-        origin = origin or origin_remote(root)
+    origin = origin_remote(root) if base is None else remote
+    temporary = tempfile.TemporaryDirectory(prefix="apmx-policy-")
+    tools = Path(temporary.name)
+    _git(tools, "init", "--quiet")
+    if origin is not None:
+        _git(tools, "remote", "add", "origin", origin)
+    loaded: list[_Loaded] = []
+    notes: list[str] = []
+    organization = gap = None
+    label = "organization policy"
+    try:
+        if origin is None and base is not None:
+            raise PolicyError("the pull request's event names no base repository")
         if origin is None:
-            if temporary is not None:
-                temporary.cleanup()
-            return Resolution(
-                "none",
-                "none found",
-                notes=[f"no {POLICY_FILE} in {root.name or root} and no git origin for org policy"],
-                facts={"policy": None},
+            state = "no git origin"
+            notes.append("no git origin, so no organization policy")
+        elif offline:
+            state, gap = NOT_CHECKED, "warn" if base is None else "incomplete"
+            notes.append("--offline does not contact the network; its rules were not applied")
+        else:
+            organization, report, missing = _organization(
+                reader, tools, origin, pull_request=base is not None
             )
-        if offline:
-            if temporary is not None:
-                temporary.cleanup()
-            return Resolution(
-                "partial",
-                "org policy not checked (offline)",
-                notes=["--offline does not contact the network; org policy rules were not applied"],
-                facts={"policy": "unchecked-offline"},
-            )
-        source, kind, label = None, "org", "org policy"
-    resolution = _resolve(reader, tools, source, kind, label, offline, override is not None)
-    resolution._temporary = temporary
-    resolution.origin = origin or origin_remote(root)
-    if base is not None and override is None:
-        resolution.facts["policyRef"] = base
-    return resolution
-
-
-def _chain(reader: PolicyReader, root: Path, leaf: str) -> tuple[list[dict], list[str]]:
-    """Read the leaf and every ``extends`` parent; ``extends: org`` is located by APM."""
-    documents: list[dict] = []
-    chain: list[str] = []
-    ref: str | None = leaf
-    while ref is not None:
-        if len(chain) >= _MAX_CHAIN or ref in chain:
-            raise PolicyError("extends chain is cyclic or deeper than 5 policies")
-        chain.append(ref)
-        document = document_keys(reader.read(ref, root), _label(ref, root))
-        documents.append(document)
-        ref = document.get("extends")
-        if ref == "org":
-            parent = reader.status(root, None)
-            if str(parent.get("outcome")) not in _LOADED or not parent.get("source"):
-                raise PolicyError("extends org: APM could not locate the org policy")
-            ref = str(parent["source"])
-    return documents, chain
-
-
-def _resolve(
-    reader: PolicyReader,
-    root: Path,
-    source: str | None,
-    kind: str,
-    label: str,
-    offline: bool,
-    explicit: bool,
-) -> Resolution:
-    if offline:
-        if kind != "file":
-            raise PolicyError("--offline can only read a local policy file")
-        try:
-            document = document_keys(reader.read(source, root), label)
-        except (PolicyError, OSError, UnicodeDecodeError) as exc:
-            return _unloadable(label, exc)
-        resolution = _found(merge([document], source=label), label, None, [label])
-        if "extends" in document:
-            resolution.status = "partial"
-            resolution.notes.append(
-                f"extends {document['extends']} not resolved (offline); its rules were not applied"
-            )
-        return resolution
-    try:
-        report = reader.status(root, source)
-    except PolicyError as exc:
-        return _unloadable(label, exc)
-    outcome = str(report.get("outcome"))
-    if outcome == "disabled" or (outcome in _ABSENT and kind == "org"):
-        return Resolution(
-            "none",
-            "none found",
-            notes=[f"APM reports {outcome}: no {POLICY_FILE} applies"],
-            facts={"policy": None},
-        )
-    if outcome not in _LOADED:
-        reason = report.get("error") or report.get("fetch_error") or outcome
-        if outcome in _ABSENT and explicit:
-            reason = f"policy {label} not found"
-        return _unloadable(label, PolicyError(f"APM: {reason}"))
-    resolved = str(report.get("source") or source or "")
-    if kind == "org":
-        label = f"{_label(resolved, root)} (org)"
-    try:
-        documents, chain = _chain(reader, root, source if kind == "file" else resolved or source)
-    except (PolicyError, OSError, UnicodeDecodeError) as exc:
-        return _unloadable(label, exc)
-    policy = merge(documents, source=label)
-    if outcome == "empty" and not policy.present:
-        return Resolution(
-            "none",
-            "none found",
-            notes=[f"{label} has no APM rules and no factories section"],
-            facts={"policy": None},
-        )
-    # APM rules exist only when APM says "found"; an empty (factories-only) policy is
-    # never passed to `apm audit --policy`, which would rightly report it as unenforced.
-    apm_source = (source if kind == "file" else (source or "org")) if outcome == "found" else None
-    resolution = _found(policy, label, apm_source, [_label(ref, root) for ref in chain])
-    if len(chain) > 1:
-        resolution.notes.append("extends " + " <- ".join(_label(r, root) for r in chain))
-    if policy.present and policy.enforcement != "off":
-        for ref, document in zip(chain, documents, strict=True):
-            if document.get("top_enforcement") == "off":
-                resolution.notes.append(
-                    f"enforcement: off is ignored for factories in {_label(ref, root)}: "
-                    "another policy in the chain keeps them on"
+            state = "found" if organization else NOT_FOUND
+            if missing:
+                gap = "warn"
+                notes += _unseen(missing, organization)
+            if organization is not None:
+                name = _bare(organization)
+                label = f"{name} (organization)"
+                loaded.append(
+                    _load(reader, tools, organization, name, "organization", organization, report)
                 )
-    return resolution
-
-
-def _found(
-    policy: FactoryPolicy, label: str, apm_source: str | None, chain: list[str]
-) -> Resolution:
-    if policy.enforcement == "off":
-        detail, notes = (
-            f"{label}   factories off",
-            ["top-level enforcement: off disables factories rules"],
-        )
+        sources: dict[str, tuple[str, str, str]] = {}
+        if override is not None:
+            label = f"{override} (--policy)"
+            source = _named(override, cwd, root, base)
+            if source != "org":
+                sources[_key(source)] = (source, override, "--policy")
+            elif organization is None:
+                raise PolicyError("no organization policy found, or this token can't read it")
+        kind = "repository" if base is None else f"repository, PR base {base[:12]}"
+        label = f"{POLICY_FILE} ({kind})"
+        source = _repository_policy(root, base, tools)
+        if source is not None:
+            sources.setdefault(_key(source), (source, POLICY_FILE, kind))
+        if organization is not None:
+            sources.pop(_key(organization), None)
+        for source, name, kind in sources.values():
+            label = f"{name} ({kind})"
+            if not offline:
+                loaded.append(_load(reader, tools, source, name, kind, organization))
+                continue
+            document = document_keys(reader.read(source, tools)[0], label)
+            loaded.append(_Loaded(label, [document], [], None))
+            if "extends" in document:
+                gap = gap or "warn"
+                notes.append(
+                    f"{label}: extends {document['extends']} not resolved (offline); "
+                    "its rules were not applied"
+                )
+    except (PolicyError, OSError, UnicodeDecodeError) as exc:
+        temporary.cleanup()
+        return _unloadable(label, exc)
+    labels = [item.label for item in loaded]
+    policy = merge(chain.from_iterable(p.documents for p in loaded), source=" + ".join(labels))
+    shown = [f"organization policy {state}", *labels] if offline and origin else labels
+    detail = " + ".join(shown) or "none found"
+    if not loaded:
+        notes.insert(0, f"no {POLICY_FILE} in {base[:12] if base else root.name or root}")
+    elif policy.enforcement == "off":
+        detail += "   factories off"
+        notes.append("top-level enforcement: off disables factories rules")
     elif policy.present:
-        detail, notes = f"{label}   factories enforcement {policy.enforcement}", []
+        detail += f"   factories enforcement {policy.enforcement}"
     else:
-        detail, notes = f"{label}   no factories section", []
+        detail += "   no factories section"
+    for item in loaded:
+        if item.parents:
+            notes.append("extends " + " <- ".join([item.label, *item.parents]))
+        if policy.present and policy.enforcement != "off":
+            notes += [
+                f"enforcement: off is ignored for factories in {name}: "
+                "another policy in force keeps them on"
+                for name, document in zip([item.label, *item.parents], item.documents, strict=False)
+                if document.get("top_enforcement") == "off"
+            ]
     return Resolution(
-        "found",
+        "found" if loaded else "none",
         detail,
-        policy=policy,
-        apm_source=apm_source,
+        policy=policy if loaded else None,
+        apm_policies={item.label: item.apm for item in loaded if item.apm is not None},
+        origin=origin,
+        gap=gap,
         notes=notes,
         facts={
             "policy": {
-                "source": label,
+                "organization": state,
+                "sources": [{"policy": p.label, "extends": p.parents} for p in loaded],
                 "factories": policy.present,
-                "enforcement": policy.enforcement,
-                "chain": chain,
+                "enforcement": policy.enforcement if loaded else None,
             }
         },
+        _temporary=temporary,
     )
+
+
+def _organization(
+    reader: PolicyReader, tools: Path, origin: str, *, pull_request: bool
+) -> tuple[str | None, dict, list[str]]:
+    """(the organization's policy, APM's report, the repositories before it that answered 404).
+
+    On github.com each repository is named, so no Git setting or host variable
+    decides where APM looks. For other hosts APM derives them from the origin.
+    """
+    match = GITHUB_REMOTE.match(origin)
+    owner = match.group(1).split("/")[0] if match else None
+    missing: list[str] = []
+    for name in ORGANIZATION_REPOSITORIES if owner else (None,):
+        source = f"{owner}/{name}" if name else None
+        report = reader.status(tools, source)
+        outcome = str(report.get("outcome"))
+        if outcome == "no_git_remote" and pull_request:
+            raise PolicyError("APM can't tell the organization from the base repository's address")
+        if outcome not in ("absent", "no_git_remote"):
+            return source or str(report.get("source") or "org"), report, missing
+        missing.append(source or "the organization's policy repositories")
+    return None, {}, missing
+
+
+def _unseen(missing: list[str], organization: str | None) -> list[str]:
+    where = ", ".join(missing)
+    hidden = "'Not found' can also mean a private repository that this token can't read."
+    if organization is not None:
+        remedy = f"If there is one, {organization} should extend it, so that no audit misses it."
+        return [f"{where}: not found. {hidden} {remedy}"]
+    remedy = (
+        "If the organization keeps its policy private, name it with --policy and use a "
+        "token that can read it."
+    )
+    return [f"no organization policy found in {where}", f"{hidden} {remedy}"]
+
+
+def _named(override: str, cwd: Path, root: Path, base: str | None) -> str:
+    """``--policy`` as an absolute file path or a remote source."""
+    override = _bare(override)
+    path = Path(os.path.abspath(cwd / Path(override).expanduser()))
+    if not path.is_file():
+        return override
+    inside = (
+        spelled.is_relative_to(top)
+        for spelled in (path, path.resolve())  # a link in the checkout may lead outside it
+        for top in (root, root.resolve())
+    )
+    if base is not None and any(inside):
+        raise PolicyError(
+            "in a pull request, --policy must not name a file in the checkout: "
+            "that is the PR's own copy"
+        )
+    return str(path.resolve())
+
+
+def _repository_policy(root: Path, base: str | None, tools: Path) -> str | None:
+    """The repository's own policy file; in a pull request, a copy of the base's."""
+    if base is None:
+        path = root / POLICY_FILE
+        return str(path.resolve()) if path.is_file() else None
+    listed = _git(root, "ls-tree", "--name-only", base, "--", POLICY_FILE)
+    text = _git(root, "show", f"{base}:{POLICY_FILE}") if listed else ""
+    if listed is None or text is None:
+        raise PolicyError("git could not read it")
+    if not listed:
+        return None
+    path = tools / POLICY_FILE
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def _load(
+    reader: PolicyReader,
+    tools: Path,
+    source: str,
+    name: str,
+    kind: str,
+    organization: str | None,
+    report: dict | None = None,
+) -> _Loaded:
+    """Ask APM whether the policy loads, then read it and every ``extends`` parent."""
+    report = reader.status(tools, source) if report is None else report
+    outcome = str(report.get("outcome"))
+    if outcome == "absent":
+        raise PolicyError("APM: not found, or this token can't read it")
+    if outcome not in _LOADED:
+        raise PolicyError(f"APM: {report.get('error') or report.get('fetch_error') or outcome}")
+    documents: list[dict] = []
+    seen: list[str] = []
+    names: list[str] = []
+    ref: str | None = source
+    while ref is not None:
+        if ref == "org":
+            if organization is None:
+                raise PolicyError("extends org: no organization policy found")
+            ref = organization
+        if len(seen) >= _MAX_CHAIN or _key(ref) in seen:
+            raise PolicyError("extends chain is cyclic or deeper than 5 policies")
+        seen.append(_key(ref))
+        text, commit = reader.read(ref, tools)
+        shown = name if len(seen) == 1 else _bare(ref)
+        names.append(f"{shown}@{commit[:12]}" if commit else shown)
+        documents.append(document_keys(text, names[-1]))
+        ref = documents[-1].get("extends")
+    # APM has rules to enforce only when it says "found"; asked to enforce any other
+    # policy, `apm audit --policy` would rightly report it as unenforced.
+    enforced = outcome == "found" and report.get("enforcement") != "off"
+    return _Loaded(f"{names[0]} ({kind})", documents, names[1:], source if enforced else None)
 
 
 def _unloadable(label: str, exc: Exception) -> Resolution:
@@ -732,6 +806,15 @@ def evaluate_unsigned(
     if not policy.require_signed:
         return None
     return _violation(policy, detail)
+
+
+def evaluate_no_signer(policy: FactoryPolicy) -> Verdict | None:
+    """Nobody may sign: an empty ``signers`` list, or policies that share no signer."""
+    if policy.require_signed:
+        return _violation(policy, "factories.require_signed is set but factories.signers is empty")
+    if policy.signers is None:
+        return None
+    return _violation(policy, "the policies in force allow no common signer (factories.signers)")
 
 
 def evaluate_signer_sha(policy: FactoryPolicy, detail: str) -> Verdict:

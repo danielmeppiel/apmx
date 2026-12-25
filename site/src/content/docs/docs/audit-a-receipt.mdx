@@ -78,6 +78,9 @@ gh run download RUN_ID -R OWNER/REPO -n apmx-receipt -D apmx-receipt
 apmx audit apmx-receipt --policy apm-policy.yml
 ```
 
+If you run this inside a Git checkout, the policy of that repository's
+organization and the repository's own apply as well.
+
 A real receipt of record from the `apmx-demo-shop` CI run, audited against
 the shop's policy:
 
@@ -158,9 +161,9 @@ apmx audit apmx-receipt --offline
 
 `--offline` launches no APM and uses no network. Three things are reported
 as not checked: dependencies (`[!] ... not audited (offline)`), signatures
-(`[!] Identity  signature not checked (offline)`) and org policy
-(`[!] Policy  org policy not checked (offline)`). Only a local `--policy` file
-is read; anything else is a usage error:
+(`[!] Identity  signature not checked (offline)`) and the organization's policy
+(`[!] Policy  organization policy not checked (offline)`, in a checkout with an
+origin). Only a local `--policy` file is read; anything else is a usage error:
 
 ```text title="apmx audit receipt.intoto.jsonl --offline --policy org (v0.8.0, trimmed)"
 Error: --offline can only read a local --policy file; org, owner/repo and URLs need the network.

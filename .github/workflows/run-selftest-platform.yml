@@ -129,8 +129,8 @@ jobs:
                 repo: ${GITHUB_REPOSITORY}
                 ref: ${GITHUB_REF}   # the platform's main branch, outside this self-test
           EOF
-          printf '{"pull_request": {"base": {"sha": "%s"}, "head": {"sha": "%s"}}}\n' \
-            "$BASE" "$DELIVERED" > "$RUNNER_TEMP/gate/event.json"
+          printf '{"pull_request": {"base": {"sha": "%s", "repo": {"clone_url": "%s"}}, "head": {"sha": "%s"}}}\n' \
+            "$BASE" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$DELIVERED" > "$RUNNER_TEMP/gate/event.json"
           cd target
           GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/gate/event.json" \
             apmx audit --policy "$RUNNER_TEMP/gate/apm-policy.yml" | tee "$RUNNER_TEMP/gate/audit.txt"
@@ -144,8 +144,8 @@ jobs:
           cd target
           echo '{"edited": true}' > "$WORKSPACE/handoff.json"
           git -c user.name=selftest -c user.email=selftest@example.invalid commit -qam "edit"
-          printf '{"pull_request": {"base": {"sha": "%s"}, "head": {"sha": "%s"}}}\n' \
-            "$BASE" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/gate/edited.json"
+          printf '{"pull_request": {"base": {"sha": "%s", "repo": {"clone_url": "%s"}}, "head": {"sha": "%s"}}}\n' \
+            "$BASE" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/gate/edited.json"
           set +e
           GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/gate/edited.json" \
             apmx audit --policy "$RUNNER_TEMP/gate/apm-policy.yml" > "$RUNNER_TEMP/gate/edited.txt"
