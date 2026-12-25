@@ -115,19 +115,20 @@ def latest_local(cwd: Path) -> tuple[Path, int] | None:
     return found[-1], len(found)
 
 
-def _git(root: Path, *args: str) -> bytes:
+def _git(root: Path, *args: str, codes: tuple[int, ...] = (0,)) -> bytes:
     try:
         completed = subprocess.run(["git", *args], cwd=root, capture_output=True, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeUnavailable(f"git is unavailable ({type(exc).__name__})") from exc
-    if completed.returncode != 0:
+    if completed.returncode not in codes:
         message = completed.stderr.decode("utf-8", errors="replace").strip().splitlines()
         raise ChangeUnavailable(f"git {args[0]} failed: {message[-1] if message else 'no output'}")
     return completed.stdout
 
 
 def _ancestors(root: Path, base: str, head: str) -> list[str]:
-    return _git(root, "merge-base", "--all", base, head).decode().split()
+    """The last commits that both have in common: none if their histories are separate."""
+    return _git(root, "merge-base", "--all", base, head, codes=(0, 1)).decode().split()
 
 
 def _shallow(root: Path) -> bool:
@@ -210,18 +211,23 @@ class Change:
                     f"the PR {name} commit {sha[:12]} is not in this checkout; "
                     "use actions/checkout with fetch-depth: 0"
                 ) from exc
-        merge_base, *more = _ancestors(root, pull.base, pull.head)
-        if _shallow(root) and merge_base != pull.base:
+        ancestors = _ancestors(root, pull.base, pull.head)
+        if _shallow(root) and ancestors[:1] != [pull.base]:
             raise ChangeUnavailable(
                 "this checkout is shallow, so common ancestors can be missing; "
                 "use actions/checkout with fetch-depth: 0"
             )
-        if more:
+        if not ancestors:
+            raise ChangeUnavailable(
+                "the branch and its base have no common ancestor, so there is nothing to compare; "
+                "start the branch from its base"
+            )
+        if len(ancestors) > 1:
             raise ChangeUnavailable(
                 "the branch and its base have several common ancestors, so what a merge would "
                 f"change isn't clear; {pull.remedy}"
             )
-        return cls(pull, root, merge_base)
+        return cls(pull, root, ancestors[0])
 
     def _tree(self, revision: str) -> Iterator[tuple[bytes, tuple[str, str]]]:
         """Each file's path and (mode, object id), in Git's order: by the bytes of the path."""

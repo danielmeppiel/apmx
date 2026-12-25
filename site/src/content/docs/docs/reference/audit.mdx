@@ -657,6 +657,7 @@ could not be checked; it is never a pass.
 | `[!] INCOMPLETE  Identity: signature not checked: no delivered file to look it up by (--outputs)` | INCOMPLETE (with `require_signed`) | An explicit receipt with no `outputs/` beside it. | Pass `--outputs DIR`. |
 | `[!] Identity  a PR carries code only: ... no signer is allowed by every policy in force` | INCOMPLETE (PR) | The policies name no signer, or share none. | Add `factories.signers`. |
 | `Error: PR #N change unavailable: ... use actions/checkout with fetch-depth: 0` | exit 2 | A shallow checkout. | Check out with `fetch-depth: 0`. |
+| `Error: PR #N change unavailable: the branch and its base have no common ancestor ...` | exit 2 | Their histories are separate. | Start the branch from its base. |
 | `Error: PR #N change unavailable: the branch and its base have several common ancestors ...` | exit 2 | Both took in the same other branch. | Merge the newest base branch into yours and push. |
 | `[x] Outputs  PR #N changes <path>, which its base changed too ...` | INVALID (PR) | A merge would mix two versions of the file. | Merge the newest base branch into yours and push. |
 | `Error: No receipt under ./.apm/: ...` or `No receipt at ...` | exit 2 | Wrong directory or path. | Pass RECEIPT. |

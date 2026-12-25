@@ -479,6 +479,37 @@ def test_an_earlier_commit_whose_ancestor_is_not_clear_is_left_out(
     assert unclear not in tried and {clear, change.pull.head} <= set(tried)
 
 
+def _own_history(repo: Path) -> None:
+    """Another project's first commit, on the branch ``other``."""
+    _git(repo, "switch", "-q", "--orphan", "other")
+    _commit(repo, {"lib/other.py": "other = True\n"})
+
+
+def test_an_earlier_commit_without_a_common_ancestor_is_left_out(pull, receipt) -> None:
+    """Main took the other project in as one commit; the branch merged its history."""
+    change = pull()
+    repo = change.root
+    _own_history(repo)
+    _merge(repo, "factory", "other", "--allow-unrelated-histories")
+    main, head = _merge_main(change, {**DOCUMENTED, "lib/other.py": "other = True\n"})
+    now = _now(change, main, head)
+    tried = [then.pull.head for then in now.earlier()]
+    assert change.pull.head in tried and _git(repo, "rev-parse", "other") not in tried
+    audit = _gate(now, _store(receipt))
+    assert audit.result == "valid", command.to_text(audit)
+
+
+def test_a_branch_without_a_common_ancestor_is_refused(pull, receipt) -> None:
+    repo = pull().root
+    _own_history(repo)
+    _git(repo, "branch", "-qf", "factory", "other")
+    result = _gate_branch(repo, receipt)
+    assert result.exit_code == 2, result.output
+    assert "no common ancestor" in result.output and "start the branch from its base" in (
+        result.output
+    )
+
+
 def test_a_branch_that_merged_main_is_accepted(pull, receipt) -> None:
     repo = pull(base={"README.md": "unrelated\n"}).root
     _merge(repo, "factory", "main")

@@ -73,7 +73,8 @@ delivered files, no receipt folder. **One digest covers them all.** In a PR,
 apmx reads the event's base and head commits and:
 
 - refuses to guess if the two have several common ancestors: exit 2. Merge the
-  newest base branch into yours and push. A checkout too shallow to tell is exit 2
+  newest base branch into yours and push. If they have none, start your branch from
+  the base. A checkout too shallow to tell is exit 2
   too: use `fetch-depth: 0`;
 - refuses a file that both sides changed since their common ancestor, because a
   merge would mix the two versions: exit 1. The way out is the same, then start the
