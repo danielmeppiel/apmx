@@ -116,7 +116,19 @@ inboxes:
 ---
 You are ana. You report to lead. You may decide the design inside the contract.
 Ask lead about anything that changes the payment interface.
+
+With your `done`, list two things.
+1. Everything that behaves differently from before for somebody who uses the program,
+   whether the contract demands it, allows it or doesn't mention it. Give one input and
+   both outputs for each. Look for it in what you removed: tolerances, special cases,
+   defaults.
+2. Every decision that you or I made on the way. For each: would a check fail if it were
+   undone? If you don't know, say so.
 ```
+
+The two lists are for what
+[checks don't tell you](https://danielmeppiel.github.io/apmx/docs/agent-contracts/#what-checks-dont-tell-you).
+Put what users will notice into the pull request, and turn decisions into checks.
 
 All three fields are needed. Under `inboxes`, use full paths or `~/`, in folders
 that exist. The agent can write only to these names. The page and every `.md`
