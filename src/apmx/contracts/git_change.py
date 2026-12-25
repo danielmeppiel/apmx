@@ -32,6 +32,11 @@ def _refuse(message: str) -> ContractError:
     return ContractError(message, code="unsupported_change")
 
 
+def directory_prefix(repository: Path) -> str:
+    """``repository`` as seen from the repository's root: ``""`` or ``sub/dir/``."""
+    return local_git(repository, "rev-parse", "--show-prefix").decode("utf-8").strip("\n")
+
+
 def changed_paths(repository: Path, base: str, head: str) -> list[str]:
     """Every path that differs, from the repository's root, whatever subdirectory is given."""
     raw = local_git(repository, *_DIFF, "--name-only", "--no-renames", "-z", base, head, "--")
@@ -61,7 +66,7 @@ def make_patch(repository: Path, base: str, head: str, target: Path) -> None:
     ``repository`` may be a subdirectory: paths are then relative to it, and a
     change outside it is refused. So is anything a patch output can't hold.
     """
-    prefix = local_git(repository, "rev-parse", "--show-prefix").decode("utf-8").strip("\n")
+    prefix = directory_prefix(repository)
     paths = changed_paths(repository, base, head)
     if not paths:
         raise _refuse(f"The commit {head[:12]} changes nothing since {base[:12]}.")

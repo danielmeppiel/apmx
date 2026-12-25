@@ -538,6 +538,9 @@ def _stages(
                 )
             stage.update(reported, reportedBy="producer", checkedBy="apmx check (replay)")
             replayed = True
+        elif data["harness"] == "replay":
+            # A change checked from its commits: nobody saw who or what made it.
+            stage.update(harness=None, harnessVersion=None, checkedBy="apmx check (change)")
         names[run.run_id] = stage["contract"]
         stages.append(stage)
     return stages, names, producer_digest if replayed else None

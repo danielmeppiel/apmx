@@ -107,7 +107,9 @@ head commits, diffs `merge-base..head`, and:
 A factory PR that also edits `backdoor.py`, `apm-policy.yml` or a check script
 has no summary covering it: `[x] Identity  no PASSED verification summary from
 factories.signers covers every changed file (backdoor.py is not a delivered
-file)`, exit 1. Delivered files the PR leaves out are noted, not required.
+file)`, exit 1. A delivered change the PR leaves out fails too: `[x] Outputs
+PR #7 leaves out src/new.py, which the delivery changes`. A file the base
+already has with the delivered bytes doesn't count as left out.
 Use `actions/checkout` with `fetch-depth: 0` so both commits are present; a
 missing commit is exit 2. Nothing from the PR is executed or read as
 configuration: apmx hashes the PR's bytes from Git objects, reads
@@ -479,6 +481,74 @@ runs `run.yml` end to end with the hermetic protocol actor (no model calls) in
 `.github/workflows/run-selftest.yml`, signs with this repository's OIDC
 identity, commits the code-only delivery as a PR would, and checks it with
 `apmx audit` from the attestation store alone.
+
+### Check a branch
+
+If the work is already on a branch, GitHub can check it there. No agent runs.
+Start the workflow from the branch the work goes to, usually `main`:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      branch: { type: string, required: true }
+jobs:
+  factory:
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@<release>
+    with:
+      factory: path/to/factory
+      branch: ${{ inputs.branch }}
+    permissions: { contents: read, id-token: write, attestations: write }
+```
+
+- **What is checked.** `run.yml` resolves the branch to one commit, once. The
+  base is the last commit it shares with the branch the workflow runs on. If
+  the branch merged `main`, the base is that newer commit. Only commits are
+  read: a receipt or result made elsewhere has no effect.
+- **The patch.** `apmx check --change DIRECTORY BASE HEAD [FACTORY]` makes it
+  from Git's objects and hands it to the factory as its output. The factory
+  must have one contract that produces one file, for example `produces:
+  changes.diff`. The patch can have 4 MiB and hold UTF-8 text files only.
+  Binary files, links, submodules, changed file modes and files outside the
+  factory's directory are refused by name.
+- **Control files.** The run refuses a change to a contract, its `checks/`,
+  `apm-policy.yml`, `.github/workflows/`, `.github/actions/`,
+  `.github/copilot/settings*.json` or `.claude/settings*.json`. People change
+  those separately.
+- **The receipt** has the same definition digest as an ordinary run of the
+  factory, so the same policy entry allows it. It claims no producer:
+  `harness` is `null`, no model is named, and `checkedBy` is `apmx check
+  (change)`.
+- **The pull request** is the branch's own; there is no deliver job. The gate
+  accepts it as long as its files are exactly the checked ones.
+
+`.github/workflows/run-selftest-branch.yml` runs this from the push of a branch
+to the gate's verdict.
+
+### What a check can reach
+
+A check runs the code it tests. In `run.yml`'s check job that code would share
+the runner's account, which has `sudo` and Docker, with apmx. So
+[bubblewrap](https://github.com/containers/bubblewrap) contains each check:
+
+- It can write to its own folder, to `/tmp` and to an empty `HOME`. Everything
+  else is read-only. All three are gone afterwards.
+- `sudo` doesn't work, Docker's socket is hidden, and only the check's own
+  processes are visible. The time limit ends all of them.
+- The network works as before. Files the runner's account can read stay
+  readable.
+- If bubblewrap can't start, the check fails.
+
+A tool that keeps its set-up in `HOME`, such as rustup, needs its own variable
+set in the `verify` command. A check that needs Docker can't run there.
+
+Every check, on every machine, starts without the environment variables whose
+names contain `TOKEN`, `SECRET`, `PASSWORD` or `KEY`, and without Git settings
+given by variable (`GIT_CONFIG_COUNT` and its keys and values).
+
+Containment can't help if the tested code is loaded *into* the check: it can
+then end the check early with exit code 0. Start it as a child process and
+judge its output.
 
 ### Deployment: one factory platform, many repositories
 

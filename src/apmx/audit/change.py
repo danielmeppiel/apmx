@@ -5,7 +5,7 @@ under ``./.apm/``. In a GitHub pull request the PR carries code only: its own
 change (merge-base..head) is bound to the delivery a signed verification
 summary names. Every file the PR adds or modifies must be a delivered file
 with the same SHA-256 at head; every file it deletes must be a recorded
-deletion. Freshness: each file the PR touches must have, at the PR base, the
+deletion; and it must leave out nothing that was delivered. Freshness: each file the PR touches must have, at the PR base, the
 before-image the factory started from, and a recorded base commit must be in
 the PR base's history. Nothing is guessed: ambiguity is exit 2, a mismatch is
 exit 1.
@@ -249,6 +249,13 @@ def bind(
             unbound.append(f"changes {path}, which is not a delivered file")
         elif head[path] != subjects[path]:
             unbound.append(f"changes {path}, whose bytes differ from the delivered file (SHA-256)")
+    # A delivered file can be unchanged in the PR only because the base already had it.
+    unchanged = sorted((set(subjects) | set(deleted)) - set(changed))
+    at_head = change.digests(change.pull.head, unchanged)
+    for path in unchanged:
+        kept = path in at_head if path in deleted else at_head.get(path) != subjects[path]
+        if kept:
+            unbound.append(f"leaves out {path}, which the delivery changes")
     if unbound:
         return (
             False,
@@ -288,13 +295,6 @@ def bind(
             f"built on a stale base: {stale[0]}; rerun the factory",
             [_ascii(item) for item in stale[1:6]],
             facts,
-        )
-    omitted = sorted((set(subjects) | set(deleted)) - set(changed))
-    if omitted:
-        notes.append(
-            f"{_plural(len(omitted), 'delivered change')} not in the PR: "
-            + " ".join(omitted[:5])
-            + (" ..." if len(omitted) > 5 else "")
         )
     if commit:
         notes.append(f"built on {commit[:12]}, in the PR base's history")

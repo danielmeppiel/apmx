@@ -1,0 +1,164 @@
+name: run.yml branch self-test
+
+# Drives .github/workflows/run.yml with `branch`: no agent runs, GitHub checks
+# commits that are already there. The prepare job commits a change onto the
+# tested commit and pushes it to a throwaway branch here. Its code gives the
+# right answer and also tries to get out of its check: sudo, Docker's socket,
+# the run's record, the checks' Python, the real HOME, the job's own files,
+# other processes, secret variables (tests/fixtures/run-workflow-branch-change).
+# The factory's check passes only if every attempt failed. The verify job then
+# runs the same code without containment, where the attempts must succeed, and
+# the gate (`apmx audit`, signature required) on the branch's very commit; a
+# branch that leaves a delivered file out must fail it.
+# Fork pull requests skip this workflow: they can't push the branch.
+on:
+  pull_request:
+    paths-ignore: ["site/**", ".github/workflows/site.yml"]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  BRANCH: apmx-selftest/branch-${{ github.run_id }}-${{ github.run_attempt }}
+  FACTORY: tests/fixtures/run-workflow-branch
+  SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  prepare:
+    if: >-
+      ${{ github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      head: ${{ steps.push.outputs.head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.SHA }}
+      - id: push
+        name: Commit the change as a member would, and push its branch
+        run: |
+          cp tests/fixtures/run-workflow-branch-change/price.py "$FACTORY/src/price.py"
+          echo "RUN = $GITHUB_RUN_ID" > "$FACTORY/src/new.py"
+          git rm -q "$FACTORY/src/old.py"
+          git add -A
+          git -c user.name=selftest -c user.email=selftest@example.invalid commit -qm "change"
+          git push --quiet origin "HEAD:refs/heads/$BRANCH"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  branch:
+    needs: prepare
+    uses: ./.github/workflows/run.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      factory: tests/fixtures/run-workflow-branch
+      branch: apmx-selftest/branch-${{ github.run_id }}-${{ github.run_attempt }}
+      apmx-version: source
+      apmx-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  verify:
+    needs: [prepare, branch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      attestations: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE: ${{ needs.branch.outputs.base-commit }}
+      HEAD: ${{ needs.prepare.outputs.head }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.SHA }}
+          path: apmx
+          persist-credentials: false
+      - uses: ./apmx/.github/actions/setup-from-source
+        with:
+          path: apmx
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.head }}
+          fetch-depth: 2
+          path: target
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: apmx-receipt
+          path: receipt
+      - name: Without containment the same code does get out
+        run: |
+          mkdir -p open/a/b && echo '{}' > open/record.json
+          cd open/a/b
+          EXAMPLE_TOKEN=none python3 "$GITHUB_WORKSPACE/target/$FACTORY/src/price.py" 21 | tee "$RUNNER_TEMP/open.json"
+          python3 - "$RUNNER_TEMP/open.json" <<'PY'
+          import json, sys
+          escapes = json.load(open(sys.argv[1]))["escapes"]
+          assert escapes == ["docker", "home", "job", "processes", "python", "result", "secret", "sudo"], escapes
+          PY
+      - name: The receipt starts at the shared commit and claims no producer
+        run: |
+          test "$BASE" = "$SHA"
+          cd "$RUNNER_TEMP"
+          env -u GITHUB_EVENT_NAME -u GITHUB_EVENT_PATH \
+            apmx audit "$GITHUB_WORKSPACE/receipt/receipt.intoto.jsonl" --offline --format json > audit.json
+          python3 - <<'PY'
+          import json
+          report = json.load(open("audit.json"))
+          assert report["result"] == "valid", report
+          (stage,) = report["facts"]["stages"]
+          assert stage["harness"] is None and stage["harnessVersion"] is None, stage
+          assert stage["requestedModel"] is None and stage["observedModels"] == [], stage
+          assert "reportedBy" not in stage and stage["checkedBy"] == "apmx check (change)", stage
+          PY
+      - name: The gate accepts the branch's commit, and refuses it with a file left out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFINITION: ${{ needs.branch.outputs.definition-sha256 }}
+        run: |
+          cat > "$RUNNER_TEMP/apm-policy.yml" <<EOF
+          factories:
+            allow: ["sha256:$DEFINITION"]
+            require_signed: true
+            signers:
+              - workflow: ${GITHUB_REPOSITORY}/.github/workflows/run.yml
+                workflow_sha: ${GITHUB_SHA}
+          EOF
+          cd target
+          gate() {
+            printf '{"pull_request": {"base": {"sha": "%s"}, "head": {"sha": "%s"}}}\n' \
+              "$BASE" "$1" > "$RUNNER_TEMP/event.json"
+            GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json" \
+              apmx audit --policy "$RUNNER_TEMP/apm-policy.yml" | tee "$RUNNER_TEMP/gate.txt"
+          }
+          gate "$HEAD"
+          grep -q "^\[+\] Outputs       PR: 3 changed files = delivered files at head ${HEAD:0:12} (1 recorded deletion)" "$RUNNER_TEMP/gate.txt"
+          grep -q "^\[+\] VALID   (authenticated: " "$RUNNER_TEMP/gate.txt"
+          git checkout --quiet "$BASE" -- "$FACTORY/src/price.py"
+          git -c user.name=selftest -c user.email=selftest@example.invalid commit -qm "leave a file out"
+          if gate "$(git rev-parse HEAD)"; then exit 1; fi
+          grep -q "leaves out $FACTORY/src/price.py, which the delivery changes" "$RUNNER_TEMP/gate.txt"
+
+  cleanup:
+    needs: [prepare, branch, verify]
+    if: ${{ always() && needs.prepare.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the self-test branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true

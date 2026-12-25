@@ -103,7 +103,10 @@ Where each fact lives, and why:
   model, every model it reported across all attempts, the attempt count and
   budget, its declared checks and its outputs by digest. In a receipt of record
   written by `apmx check`, harness and models are the producer's, labelled
-  `"reportedBy": "producer"` and `"checkedBy": "apmx check (replay)"`.
+  `"reportedBy": "producer"` and `"checkedBy": "apmx check (replay)"`. After
+  `apmx check --change` no producer was observed: `harness`, `harnessVersion`
+  and `requestedModel` are `null`, `observedModels` is empty, and `checkedBy`
+  is `"apmx check (change)"`.
 - **Base, before-images and deletions** are `resolvedDependencies`: a `base`
   descriptor (the git tree of the files the run started from; in CI also
   `gitCommit` and `uri git+https://github.com/<repo>@<commit>`, from

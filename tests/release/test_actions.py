@@ -193,6 +193,9 @@ def test_run_workflow_keeps_the_agent_away_from_checks_and_signing() -> None:
     assert text.count("secrets.agent-token") == 1
     # The check job replays outputs; the attest job never checks out the caller's code.
     assert "apmx check" in str(jobs["check"]["steps"])
+    # Whatever is checked, the checks are contained.
+    (check,) = [step for step in jobs["check"]["steps"] if "apmx check" in str(step.get("run"))]
+    assert check["env"]["APMX_CONTAIN_CHECKS"] == "1"
     for step in jobs["attest"]["steps"]:
         if str(step.get("uses", "")).startswith("actions/checkout@"):
             assert step["with"]["repository"] == "danielmeppiel/apmx"
