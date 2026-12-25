@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A repository could switch off its organization's factory rules.** With
+  `extends: org`, a top-level `enforcement: off` in the repository's
+  `apm-policy.yml` disabled the organization's `factories` rules unless the
+  organization's file set `enforcement` itself. `off` now applies only if every
+  policy in the chain that has a `factories` section or sets `enforcement` says
+  `off`, and the Policy row notes an ignored `off`. Gates that relied on this
+  to skip organization rules will start enforcing them. Contracts, definition
+  digests and receipts do not change.
+
 ## 0.8.0 - 2026-11-01
 
 Audit rows name what they check: Dependencies, with the standards checks
