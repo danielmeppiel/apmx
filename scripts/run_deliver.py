@@ -8,8 +8,9 @@ opens or updates one pull request through the GitHub REST API
 (`pull-request`), or stops at the bundle (`bundle`, no token needed).
 
 The delivery directory mirrors the target repository's root. An optional
-`.apmx-deleted` file at its root lists paths to delete, one per line; it is
-read, never committed. Deliver refuses paths inside `.git` and under
+`.apmx-deleted` file at its root lists paths to delete, one per line, and
+`.apmx-executable` the new executable files, whose mode an uploaded artifact
+loses; both are read, never committed. Deliver refuses paths inside `.git` and under
 `.github/workflows/`, symbolic links, and writes through a symbolic link in
 the target, and never pushes to the pull request's base branch or the
 target's default branch.
@@ -28,10 +29,11 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath
 
 DELETED = ".apmx-deleted"
+EXECUTABLE = ".apmx-executable"
 MARKER = "<!-- apmx-deliver -->"
 _REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
@@ -76,18 +78,19 @@ def delivered_files(delivery: Path) -> dict[str, Path]:
         for name in filenames:
             path = here / name
             relative = path.relative_to(delivery).as_posix()
-            if relative == DELETED:
+            if relative in (DELETED, EXECUTABLE):
                 continue
             files[_relative(relative, "delivered file")] = path
     return dict(sorted(files.items()))
 
 
-def deleted_files(delivery: Path) -> list[str]:
-    listing = delivery / DELETED
+def listed_files(delivery: Path, name: str) -> list[str]:
+    listing = delivery / name
     if not listing.is_file():
         return []
     lines = listing.read_text(encoding="utf-8").splitlines()
-    return sorted({_relative(line.strip(), "deleted file") for line in lines if line.strip()})
+    what = "deleted file" if name == DELETED else "executable file"
+    return sorted({_relative(line.strip(), what) for line in lines if line.strip()})
 
 
 def git_env(home: Path, server: str, token: str | None) -> dict[str, str]:
@@ -148,6 +151,7 @@ def build_commit(
     files: dict[str, Path],
     deleted: list[str],
     message: str,
+    executable: Collection[str] = (),
 ) -> str:
     """Commit the delivered files on top of the base commit; return the new commit."""
     if not _COMMIT.fullmatch(base):
@@ -164,6 +168,8 @@ def build_commit(
             raise DeliverError(f"{relative} is a directory in the target")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(source.read_bytes())
+        if relative in executable:
+            target.chmod(0o755)
     for relative in deleted:
         target = work / relative
         if relative in files or not target.is_file():
@@ -313,7 +319,10 @@ def deliver(
 ) -> dict[str, str]:
     if mode not in MODES:
         raise DeliverError(f"deliver must be one of {', '.join(MODES)}: {mode!r}")
-    files, deleted = delivered_files(delivery), deleted_files(delivery)
+    files, deleted = delivered_files(delivery), listed_files(delivery, DELETED)
+    executable = listed_files(delivery, EXECUTABLE)
+    if unknown := set(executable) - files.keys():
+        raise DeliverError(f"executable file isn't delivered: {min(unknown)}")
     if not files and not deleted:
         raise DeliverError("the delivery is empty")
     _git(env, work.parent, "check-ref-format", "--branch", branch)
@@ -324,7 +333,7 @@ def deliver(
         into, default = base_branch(api, target, target_ref)
         if branch in {into, default}:
             raise DeliverError(f"refusing to push to {branch}: it is the base or default branch")
-    commit = build_commit(env, work, remote, base, files, deleted, message)
+    commit = build_commit(env, work, remote, base, files, deleted, message, executable)
     _git(env, work, "branch", "--force", branch, "HEAD")
     bundle.parent.mkdir(parents=True, exist_ok=True)
     _git(env, work, "bundle", "create", "--quiet", str(bundle), f"refs/heads/{branch}", f"^{base}")

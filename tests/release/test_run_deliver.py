@@ -117,6 +117,21 @@ def test_delivers_exactly_the_files_on_the_base_commit_and_opens_a_pr(
     }
 
 
+def test_a_new_executable_file_is_committed_as_one(tmp_path, remote, delivery) -> None:
+    """The gate compares modes, and an uploaded artifact has lost them."""
+    (delivery / "tool.sh").write_text("#!/bin/sh\n")
+    (delivery / run_deliver.EXECUTABLE).write_text("tool.sh\n")
+    commit = _deliver(tmp_path, remote, delivery, FakeGitHub())["commit"]
+    bare = f"--git-dir={remote[0].removeprefix('file://')}"
+    listing = _run(tmp_path, bare, "ls-tree", "-r", commit).splitlines()
+    modes = {line.split("\t")[1]: line.split()[0] for line in listing}
+    assert modes["tool.sh"] == "100755" and modes["src/app.py"] == "100644"
+    assert run_deliver.EXECUTABLE not in modes
+    (delivery / run_deliver.EXECUTABLE).write_text("other.sh\n")
+    with pytest.raises(run_deliver.DeliverError, match="isn't delivered: other.sh"):
+        _deliver(tmp_path, remote, delivery, FakeGitHub())
+
+
 def test_an_open_pr_from_the_branch_is_updated_and_its_base_follows_target_ref(
     tmp_path, remote, delivery
 ) -> None:
@@ -205,7 +220,7 @@ def test_deletions_stay_inside_the_repository(tmp_path, line) -> None:
     root.mkdir()
     (root / run_deliver.DELETED).write_text(line + "\n")
     with pytest.raises(run_deliver.DeliverError):
-        run_deliver.deleted_files(root)
+        run_deliver.listed_files(root, run_deliver.DELETED)
 
 
 def test_an_empty_or_no_op_delivery_is_refused(tmp_path, remote) -> None:

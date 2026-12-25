@@ -20,7 +20,7 @@ from apmx.core.contract_logger import ContractLogger
 
 __all__ = ["caller"]
 pytestmark = pytest.mark.component
-GOLDEN = Path(__file__).resolve().parent / "golden/receipt-v2"
+GOLDEN = Path(__file__).resolve().parent / "golden/receipt-v3"
 
 
 def _statements(bundle: Path) -> list[dict]:
@@ -43,23 +43,18 @@ def test_definition_digest_semantics_match_the_real_v1_receipt() -> None:
     assert factory["definition"]["sha256"] == hashlib.sha256(raw).hexdigest()
 
 
-def test_golden_five_stage_bundle_has_the_v2_shape() -> None:
-    """The real v0.6.0 checkout run, exported as v2: 11 lines, same subjects everywhere."""
+def test_golden_five_stage_bundle_has_the_v3_shape() -> None:
+    """The real v0.6.0 checkout run, converted to v3: 11 lines, one subject everywhere."""
     bundle = GOLDEN / "receipt.intoto.jsonl"
     statements = _statements(bundle)
     kinds = [item["predicateType"] for item in statements]
     assert kinds == [verifier.PROVENANCE] + [verifier.TEST_RESULT] * 9 + [verifier.CYCLONEDX]
-    names = [[s["name"] for s in item["subject"]] for item in statements]
-    assert names[0] == [
-        "docs/checkout.md",
-        "src/checkout.py",
-        "src/pricing.py",
-        "tests/test_free_shipping.py",
-    ]
-    assert all(item == names[0] for item in names)
+    (subject,) = statements[0]["subject"]
+    assert subject["name"] == "changes.jsonl"
+    assert all(item["subject"] == [subject] for item in statements)
     provenance = statements[0]["predicate"]
     build = provenance["buildDefinition"]
-    assert build["buildType"] == "https://github.com/danielmeppiel/apmx/build/factory/v2"
+    assert build["buildType"] == "https://github.com/danielmeppiel/apmx/build/factory/v3"
     assert build["externalParameters"]["factory"]["package"] == (
         "danielmeppiel/apmx-demo-factory#v1.0.0"
     )
@@ -74,17 +69,23 @@ def test_golden_five_stage_bundle_has_the_v2_shape() -> None:
     assert stages[2]["observedModels"] == ["gpt-6.1-sol"]
     assert stages[2]["budget"] == {"max_attempts": 3, "max_seconds": 600}
     roles = [verifier.role(item) for item in build["resolvedDependencies"]]
-    assert roles.count("base") == 1 and roles.count("before-image") == 3
-    base = build["resolvedDependencies"][0]
-    assert base["annotations"]["created"] == ["tests/test_free_shipping.py"]
-    assert base["annotations"]["deleted"] == []
+    assert roles.count("base") == 1
     test = statements[3]["predicate"]
     assert test["configuration"][0]["name"] == "checks/acceptance.py"
     assert test["configuration"][0]["annotations"]["check"] == "shipping-examples"
     assert test["url"].startswith("evidence/sha256/")
     receipt, failure = verifier.inspect(bundle)
     assert failure is None, failure
-    assert receipt.facts["evidence"] == "absent"
+    assert receipt.facts["evidence"] == "partial"
+    assert [name for name, (before, _) in receipt.files.items() if before is None] == [
+        "tests/test_free_shipping.py"
+    ]
+    assert list(receipt.subjects) == [
+        "docs/checkout.md",
+        "src/checkout.py",
+        "src/pricing.py",
+        "tests/test_free_shipping.py",
+    ]
 
 
 def test_run_without_dependencies_exports_bundle_outputs_and_evidence(
@@ -114,9 +115,11 @@ def test_run_without_dependencies_exports_bundle_outputs_and_evidence(
     assert bom["components"] == []
     properties = {item["name"]: item["value"] for item in bom["metadata"]["properties"]}
     assert properties["apmx:apm-dependencies"] == "0"
-    subject = statements[0]["subject"]
-    assert subject == [
-        {"name": result.artifact.relative_path, "digest": {"sha256": result.artifact.sha256}}
+    changes = verifier.change_line(
+        result.artifact.relative_path, None, ("100644", result.artifact.sha256)
+    )
+    assert statements[0]["subject"] == [
+        {"name": "changes.jsonl", "digest": {"sha256": hashlib.sha256(changes).hexdigest()}}
     ]
     output = result.run_directory / "outputs" / result.artifact.relative_path
     assert hashlib.sha256(output.read_bytes()).hexdigest() == result.artifact.sha256

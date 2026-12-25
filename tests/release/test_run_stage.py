@@ -113,22 +113,20 @@ def _receipt(tmp_path: Path, digest: str, deleted: tuple[str, ...] = ()) -> Path
     (receipt / "evidence/sha256" / name).write_text(definition)
     (receipt / "outputs/src").mkdir(parents=True)
     (receipt / "outputs/src/app.py").write_text("new\n")
-    base = {
-        "name": "base",
-        "digest": {"gitTree": "a" * 40},
-        "annotations": {
-            "apmx.role": "base",
-            "created": [],
-            "deleted": [{"path": path, "beforeDigest": "b" * 64} for path in deleted],
-        },
-    }
+    sides = {"before": ["100644", "b" * 64]}
+    files = [{**sides, "path": path, "after": None} for path in deleted]
+    files.append({"before": None, "path": "src/app.py", "after": ["100755", "c" * 64]})
+    changes = "".join(json.dumps(item) + "\n" for item in files).encode()
+    listed = hashlib.sha256(changes).hexdigest()
+    (receipt / "evidence/sha256" / listed).write_bytes(changes)
     statement = {
+        "subject": [{"name": "changes.jsonl", "digest": {"sha256": listed}}],
         "predicate": {
             "buildDefinition": {
                 "externalParameters": {"factory": {"definition": {"sha256": name}}},
-                "resolvedDependencies": [base],
+                "resolvedDependencies": [],
             }
-        }
+        },
     }
     line = {"payload": base64.b64encode(json.dumps(statement).encode()).decode()}
     (receipt / "receipt.intoto.jsonl").write_text(json.dumps(line) + "\n" + json.dumps(line) + "\n")
@@ -150,9 +148,11 @@ def test_package_writes_a_code_only_delivery(tmp_path, delivery, prefix) -> None
         p.relative_to(delivery_tree).as_posix() for p in delivery_tree.rglob("*") if p.is_file()
     ) == [
         ".apmx-deleted",
+        ".apmx-executable",
         f"{prefix}src/app.py",
     ]
     assert (delivery_tree / ".apmx-deleted").read_text() == f"{prefix}src/old.py\n"
+    assert (delivery_tree / ".apmx-executable").read_text() == f"{prefix}src/app.py\n"
     assert (tmp_path / "out/receipt/receipt.intoto.jsonl").is_file()
     assert (tmp_path / "out/receipt/evidence/sha256").is_dir()
 

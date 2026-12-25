@@ -22,12 +22,14 @@ name: apmx run
 #            and an empty HOME, has the network, but no sudo, no Docker, no
 #            other process and no secret variable. It uploads the receipt
 #            (apmx-receipt) and a code-only delivery (apmx-delivery): the
-#            delivered files at their repository paths plus .apmx-deleted.
+#            delivered files at their repository paths plus .apmx-deleted and,
+#            for new executable files, .apmx-executable.
 #   attest   id-token + attestations: write, no caller checkout, no candidate
 #            code: `apmx audit --offline`, then GitHub artifact attestations
-#            over the delivered files: a SLSA VSA v1 binding every receipt
-#            statement by digest, and the receipt bundle. A PR then carries
-#            code only: `apmx audit` finds both by a changed file's SHA-256.
+#            over the list of changed files, by its one SHA-256: a SLSA VSA v1
+#            binding every receipt statement by digest, and the receipt bundle.
+#            A PR then carries code only: `apmx audit` writes the same list from
+#            Git and finds both by its SHA-256.
 #            With branch it also reads the files from Git itself, and signs
 #            only if the check job's list is exactly what the commits say.
 #   deliver  only with target-repository; no agent, no candidate code: pushes

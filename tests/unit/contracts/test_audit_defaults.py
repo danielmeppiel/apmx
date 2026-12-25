@@ -324,7 +324,7 @@ def test_pull_request_is_gated_from_the_attestation_store(pull, plain_receipt, m
     result = _audit()
     assert result.exit_code == 0, result.output
     first = result.output.splitlines()[0]
-    assert first.startswith("Receipt   attestations for PR #7   (looked up by file digest)")
+    assert first.startswith("Receipt   attestations for PR #7   (looked up by the change's digest)")
     assert first.endswith("   signed")
     row = _rows(result.output)["Outputs"]
     assert row.startswith("[+] Outputs       PR #7: 1 changed file = delivered files at head")
@@ -356,7 +356,7 @@ def test_pull_request_change_the_delivery_does_not_bind_is_invalid(pull, plain_r
     pull(extra={"backdoor.py": "import os\n"})
     result = _audit(plain_receipt)
     assert result.exit_code == 1, result.output
-    assert "PR #7 changes backdoor.py, which is not a delivered file" in result.output
+    assert "changes backdoor.py, which is not a delivered file" in result.output
 
 
 def test_pull_request_output_edited_after_the_run_is_invalid(pull, plain_receipt) -> None:
@@ -385,9 +385,7 @@ def test_pull_request_cannot_loosen_its_own_policy(pull, plain_receipt, monkeypa
     assert result.exit_code == 1, result.output
     rows = _rows(result.output)
     assert f"apm-policy.yml (repository, PR base {base[:12]})" in rows["Policy"]
-    assert rows["Identity"].startswith("[x] Identity") and (
-        "(apm-policy.yml is not a delivered file)" in rows["Identity"]
-    )
+    assert rows["Identity"].startswith("[x] Identity      not a factory delivery")
 
 
 def test_a_pull_request_from_the_store_is_checked_against_the_base_policy(

@@ -11,6 +11,15 @@
   your own job or as an input of `run.yml`. Tested with
   generated files, not yet with a real agent in a project of this size. See
   [docs/workspace.md](docs/workspace.md).
+- **Breaking: one signature for a change of any size.** The signing job signs one
+  digest: of the list of all changed files with mode and SHA-256, before and after. The
+  gate writes the same list from Git and looks up that digest, so GitHub's 1,024 files
+  for one signature no longer limit a delivery. An added, left out or edited file means
+  that no signature is found; the gate then names the files, by comparing with the PR's
+  signed commit. When main moves, an agent rarely has to work again: see [what a team
+  does](docs/audit.md#your-project-keeps-moving-while-an-agent-works-for-weeks-what-a-team-does).
+  The gate of v0.9.0 can't read these signatures, nor this
+  one the old ones: [move over in one pull request](docs/audit.md#moving-from-v090-or-earlier).
 - **Breaking: each factory in `factories.allow` needs one new approval, once,** because
   its definition digest no longer contains APMX's limits. A later change of a limit won't
   need that.

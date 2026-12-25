@@ -2,8 +2,8 @@
 
 With no arguments it audits what this context implies: the newest COMPLETE
 run's ``receipt.intoto.jsonl`` under ``./.apm/`` locally, or, in a GitHub pull
-request (which carries code only), the signed attestations its changed files
-are subjects of, looked up by digest. The policy is discovered like
+request (which carries code only), the signed attestation of exactly its list of
+changes, looked up by digest. The policy is discovered like
 ``apm audit`` (see :mod:`apmx.audit.policy`). Every flag is an override.
 """
 
@@ -44,11 +44,10 @@ COLORS = {"pass": "green", "fail": "red", "warn": "yellow", "info": "cyan", "ski
 EXIT_VALID, EXIT_INVALID, EXIT_UNAVAILABLE = 0, 1, 2
 SARIF_LEVELS = {"fail": "error", "warn": "warning"}
 NOT_FACTORY = (
-    "Not a factory delivery: no changed file carries an attestation from factories.signers. "
+    "Not a factory delivery: no attestation from factories.signers is about exactly this change. "
     "This check only passes factory deliveries; merge other PRs through your normal review "
     "process (e.g. a ruleset bypass for maintainers)."
 )
-MAX_LOOKUPS = 1000
 
 
 @dataclass
@@ -94,6 +93,10 @@ class Audit:
             self.fail(name, _ascii(verdict.detail), extra)
         else:
             self.rows[name] = Row(name, verdict.status, _ascii(verdict.detail), extra)
+
+
+# The audit, the receipt it was judged by, and whether that is intact.
+Judged = tuple[Audit, verifier.Receipt | None, bool]
 
 
 class ReceiptMissing(click.ClickException):
@@ -227,9 +230,9 @@ def _bundle_binding(receipt: verifier.Receipt) -> identities.Accept:
             named = sorted(
                 item["digest"]["sha256"] for item in predicate.get("inputAttestations") or []
             )
-            verifier.vsa_prefix(summary, receipt.subjects)
+            verifier.vsa_prefix(summary, receipt.files)
         except (KeyError, TypeError, ValueError):
-            return "summary does not name this delivery's files"
+            return "summary is about another change"
         if named != lines:
             return "summary binds different statements than this receipt"
         if ((predicate.get("policy") or {}).get("digest") or {}).get(
@@ -300,21 +303,8 @@ def run_audit(
                 audit.fail("Outputs", _ascii(detail), notes)
     _policy_rows(audit, receipt, resolution, structural=structural, offline=offline)
     artifact = None
-    if structural:
-        for root in (outputs, path.parent / verifier.OUTPUTS):
-            if root is None or not root.is_dir():
-                continue
-            for name, digest in sorted(receipt.subjects.items()):
-                candidate = _local(root.absolute(), name)
-                if (
-                    candidate is not None
-                    and candidate.is_file()
-                    and verifier.sha256(candidate.read_bytes()) == digest
-                ):
-                    artifact = candidate
-                    break
-            if artifact is not None:
-                break
+    if structural and receipt.evidence is not None:
+        artifact = receipt.evidence / "sha256" / str(receipt.facts["changeList"])
     _identity(
         audit,
         rules,
@@ -360,7 +350,7 @@ def _identity(
         result = identities.Identity("unavailable", "signature not checked (offline)")
     elif artifact is None or accept is None:
         result = identities.Identity(
-            "unavailable", "signature not checked: no delivered file to look it up by (--outputs)"
+            "unavailable", "signature not checked: no list of changes to look it up by"
         )
     else:
         result = identities.verify(
@@ -408,8 +398,10 @@ def run_gate(
     offline: bool = False,
     run: identities.Runner | None = None,
 ) -> Audit:
-    """Audit a code-only PR from the attestation store, by its files' digests."""
-    audit = Audit(f"attestations for {change.pull.label}", selection="looked up by file digest")
+    """Audit a code-only PR from the attestation store, by the digest of its list of changes."""
+    audit = Audit(
+        f"attestations for {change.pull.label}", selection="looked up by the change's digest"
+    )
     _policy_row(audit, policy)
     rules = policy.policy if policy.applies else None
     if policy.status == "unloadable":
@@ -423,63 +415,101 @@ def run_gate(
         )
         _not_evaluated(audit, "not evaluated (no signer to look attestations up from)")
         return audit
-    present = sorted(path for path, status in change.changed.items() if status != "D")
-    head = change.files(change.pull.head, present) if present else {}
-    wanted = {path: verifier.sha256(raw) for path, (_, raw) in head.items() if raw is not None}
     if offline:
         audit.incomplete("Identity", "signature not checked (offline)")
         _not_evaluated(audit, "not evaluated (no signed delivery covers this PR)")
         return audit
-    attested = _factory_file(audit, change, rules, wanted, run)
-    if attested is None:
+    try:
+        digest, count = change.digest()
+        if _delivered(audit, change, rules, digest, count, run):
+            attempt, receipt, structural = _judge(audit, change, change, rules, run)
+        elif count and audit.result == "invalid":
+            attempt, receipt, structural = _earlier(audit, change, policy, run)
+        else:
+            return audit
+    except (OSError, ValueError) as exc:
+        audit.incomplete("Outputs", f"the PR change could not be read ({_ascii(exc)})")
+        _not_evaluated(audit, "not evaluated (the change could not be read)")
         return audit
-    present = [attested, *(path for path in present if path != attested)]
-    if set(wanted) != set(present):
-        missing = min(set(present) - set(wanted))
-        audit.fail("Outputs", f"{change.pull.label} changes {missing} into a non-regular file")
-        _not_evaluated(audit, "not evaluated (earlier failure)")
-        return audit
+    if receipt is not None:
+        _policy_rows(attempt, receipt, policy, structural=structural, offline=offline)
+    return attempt
 
-    def covers(summary: dict) -> str | None:
-        subjects = {
-            item.get("name"): (item.get("digest") or {}).get("sha256")
-            for item in summary.get("subject") or []
-            if isinstance(item, dict)
-        }
-        missing = [path for path, digest in wanted.items() if subjects.get(path) != digest]
-        return f"summary does not cover {missing[0]}" if missing else None
 
+def _earlier(
+    audit: Audit,
+    change: changes.Change,
+    policy: policies.Resolution,
+    run: identities.Runner | None,
+) -> Judged:
+    """After a refusal: is an earlier commit of the PR what was signed?
+
+    If so, and merging the PR as it is now still leaves exactly what was signed, for
+    example because the base has some of the files already, it's accepted by that
+    signature. Otherwise the refusal stays, and says which files don't fit.
+    """
+    row = audit.rows["Identity"]
+    try:
+        found = change.earlier()
+        for then in found:
+            digest, count = then.digest()
+            fresh = Audit(audit.receipt, selection=audit.selection)
+            _policy_row(fresh, policy)
+            if not count or not _delivered(fresh, then, policy.policy, digest, count, run):
+                if "Identity" in fresh.rows and fresh.rows["Identity"].status == "warn":
+                    row.notes.append("no names: its earlier commits could not be looked up")
+                    return audit, None, False
+                continue
+            attempt, receipt, structural = _judge(fresh, change, then, policy.policy, run)
+            if attempt.signer is None:
+                continue
+            name = then.pull.head[:12]
+            if attempt.rows["Outputs"].status == "pass":
+                attempt.rows["Outputs"].notes.append(f"the signature is for its commit {name}")
+                return attempt, receipt, structural
+            outputs = attempt.rows["Outputs"]
+            reason = outputs.detail if outputs.status == "fail" else attempt.reason
+            row.notes = [f"its commit {name} is signed, but now: {reason}", *outputs.notes]
+            audit.facts["change"] = attempt.facts.get("change")
+            audit.reason = f"Outputs: changed since its commit {name} was signed"
+            return audit, None, False
+    except (OSError, ValueError) as exc:
+        row.notes.append(f"its earlier commits could not be compared ({_ascii(exc)})")
+        return audit, None, False
+    row.notes.append(
+        "no names: none of its earlier commits that can be compared is signed; after a squash or "
+        "a force push the signed one is gone"
+    )
+    return audit, None, False
+
+
+def _judge(
+    audit: Audit,
+    change: changes.Change,
+    signed_at: changes.Change,
+    rules: policies.FactoryPolicy,
+    run: identities.Runner | None,
+) -> Judged:
+    """What the signatures about ``signed_at``'s list of changes say about the PR as it is now."""
     with tempfile.TemporaryDirectory(prefix="apmx-gate-") as temporary:
-        artifact = Path(temporary) / "artifact"
-        found = [identities.Identity("unavailable", "signature not checked")]
-        # A summary is looked up by a changed file's digest, starting with the file that
-        # carries a factory attestation; files the delivery does not name have none.
-        for first in present[:10]:
-            artifact.write_bytes(head[first][1])
-            found = identities.verify(
-                artifact,
-                covers,
-                rules.signers,
-                default_repository=identities.repository(change.root),
-                base_ref=change.pull.base_ref,
-                run=run,
-            )
-            if found[0].status != "unsigned" or found[0].notes:
-                break
+        artifact = Path(temporary) / verifier.CHANGES
+        artifact.write_bytes(verifier.change_list(signed_at.files))
+        found = identities.verify(
+            artifact,
+            lambda summary: None,
+            rules.signers,
+            default_repository=identities.repository(change.root),
+            base_ref=change.pull.base_ref,
+            run=run,
+        )
         result = found[0]
         if result.status != "signed":
             if result.status == "unsigned":
-                uncovered = [note for note in result.notes if "does not cover" in note]
                 unnamed = [note for note in result.notes if "names no ref" in note]
                 result.detail = (
-                    f"no PASSED verification summary from factories.signers covers every "
-                    f"changed file ({uncovered[0].rsplit('does not cover ', 1)[1].rstrip(')')} "
-                    f"is not a delivered file)"
-                    if uncovered
-                    else unnamed[0]
+                    unnamed[0]
                     if unnamed
-                    else "no PASSED verification summary from factories.signers covers the "
-                    "changed files"
+                    else "no PASSED verification summary from factories.signers is about this change"
                 )
                 audit.facts["identity"] = {"status": result.status, **result.facts}
                 audit.fail("Identity", _ascii(result.detail), [_ascii(n) for n in result.notes])
@@ -491,7 +521,7 @@ def run_gate(
                         "Identity", _ascii(result.detail), audit.rows["Identity"].notes
                     )
             _not_evaluated(audit, "not evaluated (no signed delivery covers this PR)")
-            return audit
+            return audit, None, False
         # The same content can be signed more than once, on different bases. Each summary
         # is judged alone, with its own receipt; the newest one's failure is reported.
         found.sort(key=_signed_at, reverse=True)
@@ -511,15 +541,15 @@ def run_gate(
                 attempt.incomplete("Integrity", f"statements could not be fetched ({_ascii(exc)})")
                 _not_evaluated(attempt, "not evaluated (statements unavailable)")
             else:
-                receipt, structural = _bind_signed(attempt, change, signed, store[key])
+                receipt, structural = _bind_signed(
+                    attempt, change, signed_at.files, signed, store[key]
+                )
             newest = newest or (attempt, receipt, structural)
             if attempt.result == "valid":
                 break
         else:
             attempt, receipt, structural = newest
-    if receipt is not None:
-        _policy_rows(attempt, receipt, policy, structural=structural, offline=offline)
-    return attempt
+    return attempt, receipt, structural
 
 
 def _signed_at(signed: identities.Identity) -> str:
@@ -527,7 +557,11 @@ def _signed_at(signed: identities.Identity) -> str:
 
 
 def _bind_signed(
-    audit: Audit, change: changes.Change, signed: identities.Identity, carriers: list[dict]
+    audit: Audit,
+    change: changes.Change,
+    files: verifier.Files,
+    signed: identities.Identity,
+    carriers: list[dict],
 ) -> tuple[verifier.Receipt | None, bool]:
     """One summary with the one receipt it names, against this PR; (receipt, is it intact)."""
     summary = verifier.normalized(signed.summary)
@@ -552,7 +586,15 @@ def _bind_signed(
         )
         _not_evaluated(audit, "not evaluated (earlier failure)")
         return None, False
-    receipt, failure = verifier.inspect_statements([*statements, summary])
+    try:
+        prefix = verifier.named_prefix(summary)
+    except ValueError:
+        prefix = ""
+    # The receipt's own list has the paths as the factory saw them.
+    local = {path.removeprefix(prefix): sides for path, sides in files.items()}
+    receipt, failure = verifier.inspect_statements(
+        [*statements, summary], changes=verifier.change_list(local)
+    )
     _structural(audit, receipt, failure)
     if failure is not None:
         return receipt, False
@@ -573,54 +615,44 @@ def _bind_signed(
     return receipt, True
 
 
-def _factory_file(
+def _delivered(
     audit: Audit,
     change: changes.Change,
     rules: policies.FactoryPolicy,
-    wanted: dict[str, str],
+    digest: str,
+    count: int,
     run: identities.Runner | None,
-) -> str | None:
-    """The first changed file that carries a factory attestation; else settle the audit.
+) -> bool:
+    """Does a factory attestation about this very change exist? If not, settle the audit.
 
-    A PR none of whose files carries one is not a factory delivery: it fails (exit 1)
-    with a message that says how such PRs are merged. A lookup that fails is
-    INCOMPLETE (exit 2). Either way the result is never a pass.
+    A PR without one is not a factory delivery, or not as it was signed: it fails
+    (exit 1) with a message that says how such PRs are merged. A lookup that fails
+    is INCOMPLETE (exit 2). Either way the result is never a pass.
     """
     default = identities.repository(change.root)
     repositories = list(dict.fromkeys(signer.repo or default for signer in rules.signers))
-    digests = list(dict.fromkeys(wanted.values()))
     facts: dict[str, object] = {
         "factory": False,
-        "lookedUp": len(digests),
+        "changeList": digest,
+        "changedFiles": count,
         "repositories": [repo for repo in repositories if repo],
     }
     audit.facts["delivery"] = facts
+    if not count:
+        audit.fail("Outputs", f"{change.pull.label} changes no files")
+        _not_evaluated(audit, "not evaluated (earlier failure)")
+        return False
     unavailable: list[str] = []
-    if None in repositories:
-        unavailable.append("a signer has no repository to look up attestations in")
-        repositories = [repo for repo in repositories if repo]
-    lookups = 0
-    seen: set[str] = set()
-    for path, digest in sorted(wanted.items()):
-        if digest in seen:
+    for repo in repositories:
+        if repo is None:
+            unavailable.append("a signer has no repository to look up attestations in")
             continue
-        seen.add(digest)
-        for repo in repositories:
-            lookups += 1
-            if lookups > MAX_LOOKUPS:
-                audit.incomplete(
-                    "Identity",
-                    f"{len(digests)} changed files are too many to look up (at most "
-                    f"{MAX_LOOKUPS} attestation lookups)",
-                )
-                _not_evaluated(audit, "not evaluated (attestations not looked up)")
-                return None
-            status, reason = identities.carries(digest, repo, run)
-            if status == "factory":
-                facts.update(factory=True, attested=path, repository=repo)
-                return path
-            if status == "unavailable":
-                unavailable.append(f"{path} in {repo}: {reason}")
+        status, reason = identities.carries(digest, repo, run)
+        if status == "factory":
+            facts.update(factory=True, repository=repo)
+            return True
+        if status == "unavailable":
+            unavailable.append(f"{repo}: {reason}")
     if unavailable:
         audit.incomplete(
             "Identity",
@@ -628,16 +660,16 @@ def _factory_file(
             [_ascii(note) for note in unavailable[:5]],
         )
         _not_evaluated(audit, "not evaluated (attestations not looked up)")
-        return None
+        return False
     where = ", ".join(facts["repositories"]) or "no repository"
     audit.fail(
         "Identity",
-        f"not a factory delivery: none of {len(digests)} changed file digest(s) carries a "
-        f"factory attestation in {where}",
+        f"not a factory delivery: nothing signed in {where} is about exactly this change "
+        f"of {count} file{'s' if count != 1 else ''}",
     )
     audit.reason = NOT_FACTORY
     _not_evaluated(audit, "not evaluated (not a factory delivery)")
-    return None
+    return False
 
 
 def to_json(audit: Audit) -> str:
@@ -766,12 +798,14 @@ AUDIT_HELP = (
     "and identity.\n\n"
     "With no arguments it picks what to audit for you. Locally: the newest COMPLETE "
     "run's receipt.intoto.jsonl under ./.apm/, with its outputs/ re-hashed. In a GitHub "
-    "pull request, which carries code only: the PR's changed files (merge-base..head) are "
-    "looked up by SHA-256 in the attestation store of the policy's factories.signers; "
-    "every changed file must be a subject of one PASSED verification summary from an "
-    "allowed signer, which binds the receipt statements by digest; files the PR touches "
-    "must match the recorded before-images at the PR base. A PR none of whose files "
-    "carries a factory attestation fails as not a factory delivery: the check only passes "
+    "pull request, which carries code only: the list of its changed files (merge-base..head), "
+    "with their modes and SHA-256 before and after, is looked up by its own SHA-256 in the "
+    "attestation store of the policy's factories.signers. A PASSED verification summary from "
+    "an allowed signer must be about exactly this list; it binds the receipt statements by "
+    "digest. No file the PR touches may have changed on the PR base since. If nothing is signed "
+    "about the PR as it is, its earlier commits are tried, to accept what still is exactly as "
+    "signed or to name the files that aren't. Otherwise it fails as not a factory delivery: the "
+    "check only passes "
     "factory deliveries. RECEIPT is the offline route: "
     "a receipt.intoto.jsonl (or its run directory), with --outputs DIR.\n\n"
     "The organization's apm-policy.yml always applies. The repository's apm-policy.yml "

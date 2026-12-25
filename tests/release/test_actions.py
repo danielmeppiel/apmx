@@ -508,7 +508,7 @@ def _predicate():
     return module
 
 
-GOLDEN = ROOT / "tests/unit/contracts/golden/receipt-v2/receipt.intoto.jsonl"
+GOLDEN = ROOT / "tests/unit/contracts/golden/receipt-v3/receipt.intoto.jsonl"
 
 
 def test_the_bundle_attestation_carries_every_line_in_order() -> None:
@@ -556,11 +556,13 @@ def test_summary_is_a_slsa_vsa_binding_every_line(tmp_path) -> None:
     assert [item["digest"]["sha256"] for item in body["inputAttestations"]] == (
         receipt.facts["lineDigests"]
     )
-    assert document["subject"][0]["name"] == "app/docs/checkout.md"
+    assert {item["name"]: item["digest"]["sha256"] for item in document["subject"]} == (
+        verifier.signed_subjects(receipt.files, "app/")
+    )
     combined = verifier.bundle_bytes([*receipt.statements, verifier.normalized(document)])
     bundle = tmp_path / "receipt.intoto.jsonl"
     bundle.write_bytes(combined)
-    parsed, failure = verifier.inspect(bundle)
+    parsed, failure = verifier.inspect(bundle, evidence=GOLDEN.parent / "evidence")
     assert failure is None, failure
     assert parsed.facts["subjectPrefix"] == "app/"
     with pytest.raises(ValueError, match="unsafe"):

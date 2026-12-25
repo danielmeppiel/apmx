@@ -38,7 +38,7 @@ through Sigstore with the workflow's GitHub OIDC identity. Your policy pins it
 by workflow and commit (step 2).
 
 The pull request carries **code only**. Never commit a receipt: the gate
-finds the signed evidence by the digest of each changed file.
+finds the signed evidence by the digest of the list of changed files.
 
 ## 2. Pin what you accept
 
@@ -103,6 +103,7 @@ permissions: { contents: read, attestations: read }
 jobs:
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15   # a pull request can only cost time; end that
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,6 +115,10 @@ jobs:
       - run: apmx audit
         env: { GH_TOKEN: "${{ github.token }}" }
 ```
+
+Does main move while a delivery waits? Usually you do nothing, and the agent rarely has to
+work again:
+[what a team does](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#your-project-keeps-moving-while-an-agent-works-for-weeks-what-a-team-does).
 
 :::caution[Public repository? Allow the event first]
 Since 2 December 2026 GitHub blocks `pull_request_target` in public

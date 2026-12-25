@@ -27,7 +27,8 @@ target is the branch's upstream at the first start; `worktree add ... origin/mai
 it. Without one, the base is the commit of the first start. When the target has moved,
 fetch it and tell the agent to merge it. APMX then takes the new base, reads contract
 and checks from it, and the same agent goes on. An agent can move its local copy of the
-target branch, so only the base that GitHub works out itself is proof.
+target branch, so only the base that GitHub works out itself is proof. What the team does when
+main moves is in [the guide](audit.md#your-project-keeps-moving-while-an-agent-works-for-weeks-what-a-team-does).
 
 - **The factory comes from the base commit** or from a package (`--from`), never from
   the worktree's files. Give a local factory's path relative to the worktree. It

@@ -108,8 +108,7 @@ jobs:
 ```
 
 The factory needs one contract that produces one file, the patch. The branch
-must contain the newest commit of the branch you start from. Text files only,
-up to 1,024 files, the most that GitHub signs at once. The gate then accepts the branch's own pull request. To
+must contain the newest commit of the branch you start from. Text files only. The gate then accepts the branch's own pull request. To
 check again, start a new run. All rules:
 [Check a branch](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#check-a-branch).
 
@@ -132,7 +131,7 @@ readable. On every machine, checks start without variables whose names contain
 | `apmx-target` | the target tree, without `.git` (platform mode) | 1 day |
 | `apmx-producer-receipt` | the agent job's receipt and evidence; untrusted | 7 days |
 | `apmx-receipt` | the receipt of record, with `evidence/` and `outputs/` | default |
-| `apmx-delivery` | the delivered files at their repository paths, plus `.apmx-deleted` | default |
+| `apmx-delivery` | the delivered files at their repository paths, plus `.apmx-deleted` and, for new executable files, `.apmx-executable` | default |
 | `apmx-delivered` | the delivered commit as a git bundle | default |
 
 ## Delivery modes
@@ -203,12 +202,12 @@ It refuses to sign unless:
 It then prints
 `[+] receipt is VALID with complete evidence; signing a PASSED verification summary of N file(s) for definition <12>..`
 and creates two GitHub artifact attestations (Sigstore keyless, with the
-job's GitHub OIDC identity), both with the delivered files at their
-repository paths as subjects:
+job's GitHub OIDC identity), both about the one SHA-256 of the list of
+changes, also with repository paths:
 
 | Attestation | Predicate type | Predicate |
 | --- | --- | --- |
-| receipt bundle | `https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v2` | `{"lines": [...]}`: the receipt's statements, in line order. It lets `apmx audit` fetch them by file digest; signing it asserts nothing by itself. |
+| receipt bundle | `https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v3` | `{"lines": [...]}`: the receipt's statements, in line order. It lets `apmx audit` fetch them by the list's digest; signing it asserts nothing by itself. |
 | verification summary | `https://slsa.dev/verification_summary/v1` | `verifier.id` (the workflow at its commit, from the OIDC token), `timeVerified`, `resourceUri` (the base repository at the base commit), `policy` (the definition digest), `inputAttestations` (every receipt line by digest), `verificationResult: "PASSED"`, `verifiedLevels: []`. |
 
 The statements travel inside the bundle predicate because GitHub's store

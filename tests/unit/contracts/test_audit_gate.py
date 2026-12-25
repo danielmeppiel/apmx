@@ -179,8 +179,9 @@ def test_patch_outputs_become_post_apply_subjects_with_before_images(receipt) ->
     }
     assert parsed.subjects == expected
     assert parsed.deleted == {"src/old.py": hashlib.sha256(b"old = True\n").hexdigest()}
-    assert parsed.before["src/new.py"] is None
-    assert parsed.before["src/app.py"] == hashlib.sha256(APP.encode()).hexdigest()
+    assert parsed.files["src/new.py"][0] is None
+    before = ("100644", hashlib.sha256(APP.encode()).hexdigest())
+    assert parsed.files["src/app.py"] == (before, ("100644", expected["src/app.py"]))
     outputs = receipt.parent / "outputs"
     assert sorted(p.relative_to(outputs).as_posix() for p in outputs.rglob("*") if p.is_file()) == [
         "docs/guide.md",
@@ -330,7 +331,9 @@ def test_a_file_the_delivery_does_not_name_is_unbound(pull, receipt) -> None:
     pull(head=lambda root: (root / "src/extra.py").write_text("smuggled = True\n"))
     result = _audit(receipt)
     assert result.exit_code == 1, result.output
-    assert "PR #7 changes src/extra.py, which is not a delivered file" in result.output
+    assert "PR #7 changes src/extra.py, which is not a delivered file (1 file too many)" in (
+        result.output
+    )
 
 
 def test_edited_delivered_bytes_are_unbound(pull, receipt) -> None:
@@ -357,15 +360,7 @@ def test_a_delivered_change_the_pr_leaves_out_is_refused(pull, receipt, name) ->
     pull(head=leave_out)
     result = _audit(receipt)
     assert result.exit_code == 1, result.output
-    assert f"PR #7 leaves out {name}, which the delivery changes" in result.output
-
-
-def test_a_delivered_file_the_base_already_had_is_not_left_out(pull, receipt, monkeypatch) -> None:
-    monkeypatch.setitem(BASELINE, "docs/guide.md", DOCUMENTED["docs/guide.md"])
-    pull()
-    result = _audit(receipt)
-    assert "leaves out" not in result.output, result.output
-    assert "3 changed files = delivered files at head" in result.output
+    assert f"leaves out {name}, which the delivery changes" in result.output
 
 
 @pytest.mark.parametrize("name", ["src/app.py", "src/new.py"])
@@ -385,7 +380,7 @@ def test_a_submodule_that_asks_to_be_ignored_is_seen(pull, receipt) -> None:
         _git(root / "lib", "commit", "-q", "--allow-empty", "-m", "lib")
 
     change = pull(head=add)
-    assert change.changed["lib"] == "A"
+    assert change.files["lib"][0] is None and change.files["lib"][1][0] == "160000"
     result = _audit(receipt)
     assert "lib" in result.output and result.exit_code == 1, result.output
 
@@ -413,10 +408,11 @@ def test_unrelated_base_progress_is_fresh(pull, receipt) -> None:
 # ------------------------------------------------------------------ what a merge brings
 
 
-def _commit(repo: Path, files: dict[str, str | None]) -> None:
+def _commit(repo: Path, files: dict[str, str | None]) -> str:
     _write(repo, files)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "work")
+    return _git(repo, "rev-parse", "HEAD")
 
 
 def _merge(repo: Path, branch: str, other: str, *options: str) -> None:
@@ -461,6 +457,28 @@ def test_several_common_ancestors_are_refused_until_main_is_merged(
     assert same or "PR #7 changes limit.txt, which is not a delivered file" in result.output
 
 
+def test_an_earlier_commit_whose_ancestor_is_not_clear_is_left_out(
+    pull, receipt, monkeypatch
+) -> None:
+    change = pull(base={"limit.txt": "1\n"})
+    repo = change.root
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z")
+    _git(repo, "switch", "-qc", "side", "main")
+    _commit(repo, {"limit.txt": "2\n"})
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2030-01-02T00:00:00Z")
+    _git(repo, "switch", "-q", "main")
+    _commit(repo, {"README.md": "news\n"})
+    _merge(repo, "factory", "main")
+    clear = _git(repo, "rev-parse", "HEAD")
+    _merge(repo, "factory", "side")
+    unclear = _git(repo, "rev-parse", "HEAD")
+    _merge(repo, "main", "side")
+    _merge(repo, "factory", "main")
+    main, head = _git(repo, "rev-parse", "main"), _git(repo, "rev-parse", "HEAD")
+    tried = [then.pull.head for then in _now(change, main, head).earlier()]
+    assert unclear not in tried and {clear, change.pull.head} <= set(tried)
+
+
 def test_a_branch_that_merged_main_is_accepted(pull, receipt) -> None:
     repo = pull(base={"README.md": "unrelated\n"}).root
     _merge(repo, "factory", "main")
@@ -500,36 +518,38 @@ def _rewrite(receipt: Path, change) -> None:
     """A receipt that says something else, and is well-formed: every statement agrees."""
     statements = _statements(receipt)
     base = statements[0]["predicate"]["buildDefinition"]["resolvedDependencies"]
-    change([statement["subject"] for statement in statements], base)
+    store = receipt.parent / "evidence/sha256"
+    files = verifier.inspect(receipt)[0].files
+    change(files, base)
+    raw = verifier.change_list(files)
+    (store / verifier.sha256(raw)).write_bytes(raw)
+    for statement in statements:
+        statement["subject"][0]["digest"]["sha256"] = verifier.sha256(raw)
     receipt.chmod(0o600)
     receipt.write_bytes(verifier.bundle_bytes(statements))
 
 
-def _other_bytes(subjects, base) -> None:
-    for files in subjects:
-        next(item for item in files if item["name"] == "src/app.py")["digest"]["sha256"] = "a" * 64
+def _other_bytes(files, base) -> None:
+    files["src/app.py"] = files["src/app.py"][0], ("100644", "a" * 64)
 
 
-def _left_out(subjects, base) -> None:
-    for files in subjects:
-        files[:] = [item for item in files if item["name"] != "src/new.py"]
-    base[0]["annotations"]["created"].remove("src/new.py")
+def _other_mode(files, base) -> None:
+    files["src/new.py"] = None, ("100755", files["src/new.py"][1][1])
 
 
-def _added(subjects, base) -> None:
-    for files in subjects:
-        files.append({"name": "src/more.py", "digest": {"sha256": "a" * 64}})
-    base[0]["annotations"]["created"].append("src/more.py")
+def _other_before(files, base) -> None:
+    files["src/app.py"] = ("100644", "a" * 64), files["src/app.py"][1]
 
 
-def _added_unchanged(subjects, base) -> None:
-    digest = {"sha256": hashlib.sha256(b"shop\n").hexdigest()}
-    for files in subjects:
-        files.append({"name": "README.md", "digest": digest})
-    base.append({**base[1], "name": "README.md", "digest": digest})
+def _left_out(files, base) -> None:
+    del files["src/new.py"]
 
 
-def _without_base(subjects, base) -> None:
+def _added(files, base) -> None:
+    files["src/more.py"] = None, ("100644", "a" * 64)
+
+
+def _without_base(files, base) -> None:
     del base[0]["digest"]["gitCommit"]
 
 
@@ -540,7 +560,8 @@ def _without_base(subjects, base) -> None:
         (_other_bytes, "changes src/app.py, whose bytes differ"),
         (_left_out, "changes src/new.py, which is not a delivered file"),
         (_added, "leaves out src/more.py"),
-        (_added_unchanged, "lists README.md, which The branch does not change"),
+        (_other_mode, "changes src/new.py, whose file mode 100644 was not checked"),
+        (_other_before, "src/app.py is different at base"),
         (_without_base, "names another base"),
     ],
 )
@@ -571,11 +592,8 @@ def test_the_signer_refuses_a_true_list_with_a_control_file(pull, receipt, name)
     change = pull(prefix="app/", head=lambda root: _write(root, {name: "x\n"}))
     _with_base_commit(receipt, change.pull.base)
 
-    def told(subjects, base) -> None:
-        for files in subjects:
-            digest = hashlib.sha256(b"x\n").hexdigest()
-            files.append({"name": name, "digest": {"sha256": digest}})
-        base[0]["annotations"]["created"].append(name)
+    def told(files, base) -> None:
+        files[name] = None, ("100644", hashlib.sha256(b"x\n").hexdigest())
 
     _rewrite(receipt, told)
     parsed, failure = verifier.inspect(receipt)
@@ -601,12 +619,19 @@ def test_a_tree_that_lists_a_path_twice_is_not_read(pull) -> None:
     listing = "".join(f"100644 blob {blob}\tsame.py\n" for blob in blobs)
     tree = subprocess.run(
         ["git", "mktree"], cwd=change.root, input=listing.encode(), capture_output=True, check=True
-    )
+    ).stdout.decode()
+    base = change.pull.base
+    head = _git(change.root, "commit-tree", tree.strip(), "-p", base, "-m", "twice")
     with pytest.raises(ChangeUnavailable, match="listed twice"):
-        change.files(tree.stdout.decode().strip(), ["same.py"])
+        assert Change.load(change.root, PullRequest(base, head)).files
 
 
 # ------------------------------------------------------------------ the gate (attestation store)
+
+
+def _signed(receipt: Path, prefix: str) -> list[dict]:
+    lists = verifier.signed_subjects(verifier.inspect(receipt)[0].files, prefix)
+    return [{"name": name, "digest": {"sha256": digest}} for name, digest in lists.items()]
 
 
 def _summary(receipt: Path, *, prefix: str = "", result: str = "PASSED") -> dict:
@@ -615,10 +640,7 @@ def _summary(receipt: Path, *, prefix: str = "", result: str = "PASSED") -> dict
         "definition"
     ]["sha256"]
     return verifier.statement(
-        [
-            {"name": prefix + item["name"], "digest": item["digest"]}
-            for item in statements[0]["subject"]
-        ],
+        _signed(receipt, prefix),
         verifier.VSA,
         {
             "verifier": {"id": f"https://github.com/{WORKFLOW}@{SIGNER_SHA}"},
@@ -728,14 +750,11 @@ def _gate(change, store, **extra):
 
 
 def _carrier(receipt: Path, prefix: str = "") -> dict:
-    """The receipt bundle as run.yml attests it: one statement over the delivered files."""
+    """The receipt bundle as run.yml attests it: one statement over the list of changes."""
     statements = _statements(receipt)
     return {
         "_type": "https://in-toto.io/Statement/v1",
-        "subject": [
-            {"name": prefix + item["name"], "digest": item["digest"]}
-            for item in statements[0]["subject"]
-        ],
+        "subject": _signed(receipt, prefix),
         "predicateType": verifier.BUNDLE_TYPE,
         "predicate": {"lines": statements},
     }
@@ -757,11 +776,44 @@ def test_gate_passes_a_code_only_pr_from_the_attestation_store(pull, receipt) ->
     assert lists and all(call[2].startswith("repos/acme/platform/attestations/") for call in lists)
 
 
+def test_what_the_producer_claims_can_be_added_and_changes_nothing(pull, receipt) -> None:
+    store = _store(receipt)
+    store.documents[0]["predicate"]["claimed"] = {"record": {"sha256": "0" * 64}}
+    audit = _gate(pull(), store)
+    assert audit.result == "valid", command.to_text(audit)
+
+
 def test_gate_with_a_workspace_prefix(pull, receipt) -> None:
     store = _store(receipt, prefix="app/")
     audit = _gate(pull(prefix="app/"), store)
     assert audit.result == "valid", command.to_text(audit)
     assert audit.facts["subjectPrefix"] == "app/"
+
+
+def test_gate_refuses_a_delivery_in_another_directory(pull, receipt) -> None:
+    """The signer also names the list without the directory, for whoever holds the receipt."""
+    audit = _gate(pull(), _store(receipt, prefix="app/"))
+    assert (audit.result, audit.rows["Outputs"].status) == ("invalid", "fail")
+
+
+@pytest.mark.parametrize("name", ["a-b/x", "a.b/x", "a/x", "\u00e9/x", "\U0001f600/x"])
+def test_the_list_from_git_is_the_receipts(tmp_path, name) -> None:
+    """Git's order is by byte; a directory's name doesn't sort before its neighbour's."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _write(repo, {"a": "file\n", "z": "z\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"a": None, "z": "Z\n"})
+    _write(repo, {name: "x\n", "a.txt": "t\n", "b/a": "ba\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "head")
+    change = Change.load(repo, PullRequest(base, _git(repo, "rev-parse", "HEAD")))
+    raw = verifier.change_list(change.files)
+    assert change.digest() == (verifier.sha256(raw), 5)
+    assert verifier.read_changes(raw) == change.files
 
 
 def test_gate_refuses_a_pr_without_a_verification_summary(pull, receipt) -> None:
@@ -787,12 +839,12 @@ def test_gate_refuses_a_failed_summary(pull, receipt) -> None:
 def test_gate_refuses_a_summary_that_does_not_cover_a_changed_file(pull, receipt) -> None:
     change = pull(head=lambda root: (root / "src/extra.py").write_text("x = 1\n"))
     store = _store(receipt)
-    store.documents[-1]["subject"].append(
-        {"name": "unrelated", "digest": {"sha256": hashlib.sha256(b"x = 1\n").hexdigest()}}
-    )
+    for document in store.documents:
+        document["subject"].append(
+            {"name": "app/changes.jsonl", "digest": {"sha256": change.digest()[0]}}
+        )
     audit = _gate(change, store)
-    assert audit.result == "invalid"
-    assert audit.rows["Identity"].status == "fail"
+    assert (audit.result, audit.rows["Outputs"].status) == ("invalid", "fail")
 
 
 def test_gate_refuses_a_signer_at_another_commit(pull, receipt, monkeypatch) -> None:
@@ -937,7 +989,7 @@ def test_a_recorded_base_commit_must_be_in_the_pr_base_history(pull, receipt) ->
     _with_base_commit(receipt, change.merge_base)
     result = _audit(receipt)
     assert result.exit_code == 0, result.output
-    assert f"built on {change.merge_base[:12]}, in the PR base's history" in result.output
+    assert f"the checks ran on {change.merge_base[:12]}, in the PR base's history" in result.output
     _git(change.root, "switch", "-qc", "elsewhere", change.merge_base)
     (change.root / "other.txt").write_text("x\n")
     _git(change.root, "add", "-A")
@@ -954,6 +1006,148 @@ def test_a_recorded_base_commit_must_be_in_the_pr_base_history(pull, receipt) ->
     result = _audit(receipt)
     assert result.exit_code == 2, result.output
     assert "is not in this checkout" in result.output
+
+
+# ------------------------------------------------------------------ after the signature
+
+
+def _merge_main(change: Change, files: dict[str, str | None]) -> tuple[str, str]:
+    """main gets these files, and the PR's branch merges it; (main, the branch)."""
+    _git(change.root, "switch", "-q", "main")
+    main = _commit(change.root, files)
+    _git(change.root, "switch", "-q", "factory")
+    _git(change.root, "merge", "-q", "--no-edit", "main")
+    return main, _git(change.root, "rev-parse", "HEAD")
+
+
+def _now(change: Change, base: str, head: str) -> Change:
+    return Change.load(change.root, PullRequest(base, head, 7, base_ref=MAIN))
+
+
+def test_a_refusal_names_the_files_that_changed_after_the_signature(pull, receipt) -> None:
+    change = pull()
+    extra = {f"src/extra{n:02}.py": "x\n" for n in range(12)}
+    head = _commit(change.root, {**extra, "src/app.py": "edited\n", "docs/guide.md": None})
+    audit = _gate(_now(change, change.pull.base, head), _store(receipt))
+    assert (audit.result, audit.exit_code) == ("invalid", 1)
+    notes = audit.rows["Identity"].notes
+    assert notes[0] == (
+        f"its commit {change.pull.head[:12]} is signed, but now: PR #7 changes src/extra00.py, "
+        "which is not a delivered file (12 files too many, 2 files different)"
+    )
+    assert sum("is not a delivered file" in note for note in notes) == 10
+    assert "... and 2 more too many" in notes
+    assert "changes src/app.py, whose bytes differ from the delivered file (SHA-256)" in notes
+    assert "deletes docs/guide.md, which the delivery does not delete" in notes
+    assert audit.facts["change"]["differences"]["too many"]["count"] == 12
+
+
+def test_without_the_signed_commit_a_refusal_says_why_it_has_no_names(pull, receipt) -> None:
+    change = pull()
+    head = _commit(change.root, {"src/extra.py": "x\n"})
+    _git(change.root, "reset", "-q", "--soft", change.pull.base)
+    _git(change.root, "commit", "-qm", "squashed")
+    squashed = _commit(change.root, {"src/more.py": "x\n"})
+    assert head != squashed
+    audit = _gate(_now(change, change.pull.base, squashed), _store(receipt))
+    assert (audit.exit_code, audit.reason) == (1, command.NOT_FACTORY)
+    assert (
+        "after a squash or a force push the signed one is gone" in audit.rows["Identity"].notes[-1]
+    )
+
+
+@pytest.mark.parametrize("answer", [b"gh: Bad Gateway (HTTP 502)\n", None])
+def test_comparing_earlier_commits_never_changes_the_refusal(
+    pull, receipt, monkeypatch, answer
+) -> None:
+    change = pull()
+    head = _commit(change.root, {"src/extra.py": "x\n"})
+    store = _store(receipt)
+    looked = identity.carries
+
+    def carries(digest, repo, run):
+        if len(store.calls) > 0:
+            store.fail = answer
+        return looked(digest, repo, run)
+
+    monkeypatch.setattr(identity, "carries", carries)
+    if answer is None:
+        monkeypatch.setattr(Change, "earlier", Mock(side_effect=ChangeUnavailable("gone")))
+    audit = _gate(_now(change, change.pull.base, head), store)
+    assert (audit.result, audit.exit_code, audit.reason) == ("invalid", 1, command.NOT_FACTORY)
+    assert "could not be" in audit.rows["Identity"].notes[-1]
+
+
+def test_main_may_already_have_a_delivered_file_with_the_same_bytes(pull, receipt) -> None:
+    change, store = pull(), _store(receipt)
+    main, head = _merge_main(change, {**DOCUMENTED, "README.md": "main goes on\n"})
+    assert _gate(_now(change, main, change.pull.head), store).result == "valid"
+    audit = _gate(_now(change, main, head), store)
+    assert audit.result == "valid", command.to_text(audit)
+    notes = " ".join(audit.rows["Outputs"].notes)
+    assert "1 delivered file already on the base, with the same bytes" in notes
+    assert f"the signature is for its commit {change.pull.head[:12]}" in notes
+    unseen = replace(_resolution(), gap="incomplete")
+    audit = command.run_gate(_now(change, main, head), policy=unseen, run=store)
+    assert (audit.result, audit.exit_code) == ("incomplete", 2), "a missing policy still counts"
+    smuggled = _commit(change.root, {"src/extra.py": "x\n"})
+    audit = _gate(_now(change, main, smuggled), store)
+    assert audit.result == "invalid" and "changes src/extra.py" in str(audit.rows["Identity"].notes)
+
+
+@pytest.mark.parametrize("later", [BASELINE["docs/guide.md"], "# main's own\n"])
+def test_main_had_a_delivered_file_and_changed_it_since(pull, receipt, later) -> None:
+    """What a merge brings must be what was checked."""
+    change, store = pull(), _store(receipt)
+    main, head = _merge_main(change, DOCUMENTED)
+    assert _gate(_now(change, main, head), store).result == "valid"
+    _git(change.root, "switch", "-q", "main")
+    main = _commit(change.root, {"docs/guide.md": later})
+    audit = _gate(_now(change, main, head), store)
+    assert (audit.result, audit.exit_code) == ("invalid", 1)
+    assert "stale base: docs/guide.md is different" in str(audit.rows["Identity"].notes)
+    _git(change.root, "merge", "-q", "--no-edit", "factory")
+    assert (change.root / "docs/guide.md").read_text() == later
+
+
+def test_the_policies_hold_for_a_delivery_found_by_its_earlier_commit(pull, receipt) -> None:
+    change, store = pull(), _store(receipt)
+    now = _now(change, *_merge_main(change, DOCUMENTED))
+    allowed = _resolution()
+    rules = replace(allowed.policy, allow=(("acme/another", "a" * 64),))
+    audit = command.run_gate(now, policy=replace(allowed, policy=rules), run=store)
+    assert (audit.result, audit.exit_code) == ("invalid", 1), command.to_text(audit)
+    assert audit.rows["Factory"].status == "fail" and audit.rows["Outputs"].status == "pass"
+    unseen = replace(allowed, gap="warn", facts={"policy": {"organization": policy.NOT_FOUND}})
+    audit = command.run_gate(now, policy=unseen, run=store)
+    assert audit.result == "valid", command.to_text(audit)
+    assert command.to_text(audit).splitlines()[-1].endswith("; organization policy not seen)")
+
+
+def test_a_file_that_main_changed_needs_the_check_again_but_no_agent(pull, receipt) -> None:
+    change, store = pull(), _store(receipt)
+    main, head = _merge_main(change, {"src/app.py": APP.replace("line 15\n", "line fifteen\n")})
+    audit = _gate(_now(change, main, head), store)
+    assert audit.result == "invalid"
+    assert "changes src/app.py, whose bytes differ" in str(audit.rows["Identity"].notes)
+
+
+@pytest.mark.parametrize("outputs", [1, 3])
+def test_the_agent_is_only_asked_for_if_the_check_cannot_run_alone(pull, receipt, outputs) -> None:
+    parsed = verifier.inspect(receipt)[0]
+    parsed.stages[0]["outputs"] = parsed.stages[0]["outputs"][:outputs]
+    detail = bind(pull(base={"src/app.py": "main\n"}), "", parsed)[1]
+    assert "merge the newest main into the branch and push it" in detail
+    assert ("the agent needn't work again" in detail) == (outputs == 1)
+    assert ("rerun the factory" in detail) == (outputs == 3)
+
+
+def test_the_gate_says_what_the_checks_did_not_see(pull, receipt) -> None:
+    change = pull(base={"README.md": "x\n", "src/other.py": "y\n"})
+    _with_base_commit(receipt, change.merge_base)
+    audit = _gate(change, _store(receipt))
+    assert audit.result == "valid", command.to_text(audit)
+    assert "2 other files changed on the base since" in " ".join(audit.rows["Outputs"].notes)
 
 
 # ------------------------------------------------------------------ not a factory delivery
@@ -974,22 +1168,26 @@ def _others(audit) -> set[str]:
 
 def test_a_pr_no_factory_attestation_covers_fails_as_not_a_factory_delivery(pull, receipt) -> None:
     store = _store(receipt)
-    audit = _gate(pull(head=_human), store)
+    change = pull(head=_human)
+    audit = _gate(change, store)
     assert (audit.result, audit.exit_code) == ("invalid", 1), command.to_text(audit)
     assert audit.reason == command.NOT_FACTORY
     assert audit.rows["Identity"].status == "fail"
-    assert audit.rows["Identity"].detail.startswith("not a factory delivery: none of 1 changed")
+    assert "nothing signed in acme/platform is about exactly this change of 1 file" in (
+        audit.rows["Identity"].detail
+    )
     assert _others(audit) == {"skipped"}
     assert command.to_text(audit).endswith(
-        "[x] Not a factory delivery: no changed file carries an attestation from "
-        "factories.signers. This check only passes factory deliveries; merge other PRs "
+        "[x] Not a factory delivery: no attestation from factories.signers is about exactly "
+        "this change. This check only passes factory deliveries; merge other PRs "
         "through your normal review process (e.g. a ruleset bypass for maintainers)."
     )
     data = json.loads(command.to_json(audit))
     assert (data["result"], data["exitCode"], data["reason"]) == ("invalid", 1, command.NOT_FACTORY)
     assert data["facts"]["delivery"] == {
         "factory": False,
-        "lookedUp": 1,
+        "changeList": change.digest()[0],
+        "changedFiles": 1,
         "repositories": ["acme/platform"],
     }
     assert store.kinds() == []  # nothing to verify
@@ -1017,16 +1215,7 @@ def test_a_failed_lookup_is_incomplete_never_a_verdict(pull, receipt, human) -> 
 def test_a_delivery_plus_human_edits_fails(pull, receipt) -> None:
     change = pull(head=lambda root: (root / "docs/contributing.md").write_text("Be kind.\n"))
     audit = _gate(change, _store(receipt))
-    assert (audit.result, audit.exit_code) == ("invalid", 1)
-    assert "(docs/contributing.md is not a delivered file)" in audit.rows["Identity"].detail
-
-
-def test_copying_an_attested_file_into_a_human_pr_does_not_help(pull, receipt) -> None:
-    copied = {"src/new.py": CHANGED["src/new.py"], "docs/contributing.md": "Be kind.\n"}
-    audit = _gate(pull(head=lambda root: _human(root, copied)), _store(receipt))
-    assert (audit.result, audit.exit_code) == ("invalid", 1), command.to_text(audit)
-    assert audit.facts["delivery"]["attested"] == "src/new.py"
-    assert "(docs/contributing.md is not a delivered file)" in audit.rows["Identity"].detail
+    assert (audit.result, audit.exit_code, audit.reason) == ("invalid", 1, command.NOT_FACTORY)
 
 
 # ------------------------------------------------------------------ a PR cannot rewrite its gate
@@ -1055,8 +1244,4 @@ def test_a_pr_modified_gate_workflow_and_policy_have_no_effect(
     assert data["facts"]["policy"]["sources"][0]["policy"].startswith(
         f"apm-policy.yml (repository, PR base {change.pull.base[:12]})"
     )
-    identity_row = next(row for row in data["rows"] if row["name"] == "Identity")
-    if delivery:
-        assert "is not a delivered file" in identity_row["detail"]
-    else:
-        assert data["reason"] == command.NOT_FACTORY
+    assert data["reason"] == command.NOT_FACTORY

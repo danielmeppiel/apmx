@@ -72,11 +72,11 @@ APMX's reusable `run.yml` runs each job on a fresh runner:
 | Attack | Stopped? | Condition |
 | --- | --- | --- |
 | Hand-write or forge a receipt | Yes, with `require_signed` and `signers`, audited online | Offline the verdict is INCOMPLETE. Without `require_signed`, a self-consistent unsigned receipt is VALID with `[!] Identity`. |
-| Add an extra file to the pull request | Yes, in the PR gate | Every changed file must be covered by a signed summary from your signers. |
+| Add an extra file to the pull request | Yes, in the PR gate | The signed summary is about the exact list of changed files; with one more file it's another list. |
 | Weaken a check or a contract | Only with `factories.allow` | The definition digest changes, so it is not on the list. Without `allow`, any definition passes the Factory row. |
 | Edit the gate or the policy in the pull request | Yes, if your organization [requires the gate workflow](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#a-pr-cannot-rewrite-its-own-gate). A gate file of your own doesn't hold against someone who can push | The gate doesn't run from the pull request, and reads the policy from the PR base commit. |
 | Loosen the organization's policy in a repository | Yes | It always applies; a repository's file only adds to it. A policy the gate's token can't see needs [a public pointer, or its exact name in the gate](/apmx/docs/reference/policy/#when-the-organizations-policy-cant-be-seen). Whoever can edit the gate's workflow can remove it, so require it with an organization ruleset. |
-| Replay an old delivery onto a moved main | Yes, for the files the PR touches | Each touched file must match its recorded before-image at the PR base, and the recorded base commit must be in the PR base's history. Unrelated changes on main do not block. |
+| Replay an old delivery onto a moved main | Yes, for the files the PR touches | No touched file may have changed on the PR base since, except to the same bytes, and the recorded base commit must be in the PR base's history. Unrelated changes on main do not block. |
 | Move the `v0.9.0` tag to other code | Yes, with `workflow_sha` | A signer pinned only by ref trusts whatever the ref points to. |
 | Push a branch and start the signing workflow from it | Yes, since v0.9.0 | The call must come from the PR's base branch or the signer's `ref`. Whoever can push to that branch can have anything signed. |
 | Change a contract, a check, the policy or a workflow through a factory | Yes, since v0.9.0 | Such a change gets no receipt of record, unless the contract names the file as its output. |

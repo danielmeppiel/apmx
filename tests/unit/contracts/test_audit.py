@@ -315,14 +315,35 @@ def test_tampered_evidence_fails_integrity(plain_receipt) -> None:
     assert "[x] INVALID   Integrity: Evidence blob" in result.output
 
 
-def test_evidence_is_optional(plain_receipt) -> None:
-    import shutil as _shutil
+def test_only_the_list_of_changes_is_needed_from_the_evidence(plain_receipt) -> None:
+    listed = _lines(plain_receipt)[0]["subject"][0]["digest"]["sha256"]
+    for blob in (plain_receipt.parent / "evidence/sha256").iterdir():
+        if blob.name != listed:
+            blob.unlink()
+    report = json.loads(_audit(plain_receipt, "--format", "json").output)
+    assert (report["result"], report["facts"]["evidence"]) == ("valid", "partial"), report
+    (plain_receipt.parent / "evidence/sha256" / listed).unlink()
+    report = json.loads(_audit(plain_receipt, "--format", "json").output)
+    assert report["reason"].startswith("Outputs: The list of changes is missing"), report
 
-    _shutil.rmtree(plain_receipt.parent / "evidence")
-    result = _audit(plain_receipt, "--format", "json")
-    report = json.loads(result.output)
-    assert report["result"] == "valid", result.output
-    assert report["facts"]["evidence"] == "absent"
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda raw: raw + raw,
+        lambda raw: raw.replace(b"100644", b"120000"),
+        lambda raw: raw.replace(b"result.txt", b"../result.txt"),
+        lambda raw: raw.replace(b":", b": "),
+        lambda raw: raw.replace(b'"before":null', b'"before":["100644","x"]'),
+        lambda raw: raw[:-1],
+    ],
+    ids=["twice", "link", "outside", "spaces", "no-digest", "cut"],
+)
+def test_a_malformed_list_of_changes_is_refused(plain_receipt, change) -> None:
+    raw = verifier.change_line("result.txt", None, ("100644", "a" * 64))
+    assert verifier.read_changes(raw) and not verifier.read_changes(b"")
+    with pytest.raises(ValueError):
+        verifier.read_changes(change(raw))
 
 
 def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
@@ -364,7 +385,7 @@ def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
             0,
             lambda data: data["subject"][0]["digest"].update(sha256="0" * 64),
             "Outputs",
-            "A Test Result names different subjects.",
+            "The list of changes is missing",
         ),
         (
             1,
@@ -384,7 +405,7 @@ def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
             1,
             lambda data: data["subject"][0].update(name="elsewhere.txt"),
             "Outputs",
-            "A Test Result names different subjects.",
+            "The statements name another list of changes.",
         ),
         (
             2,
@@ -396,7 +417,7 @@ def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
             2,
             lambda data: data["subject"][0]["digest"].update(sha256="1" * 64),
             "Outputs",
-            "The CycloneDX statement names different subjects.",
+            "The statements name another list of changes.",
         ),
     ],
 )

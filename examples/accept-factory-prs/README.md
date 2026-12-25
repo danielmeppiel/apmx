@@ -14,7 +14,8 @@ section and one workflow step.
    request to the receiving repository from the `apmx-delivery` artifact: it
    holds **code only**, the delivered files at their repository paths (for a
    factory that writes patches, the patched files themselves), plus an
-   `.apmx-deleted` list of files to delete. Never commit a receipt.
+   `.apmx-deleted` list of files to delete and, if there are any, an
+   `.apmx-executable` list of new executable files. Never commit a receipt.
 2. **Pin what you accept.** Copy [`apm-policy.yml`](apm-policy.yml) to the
    receiving repository's root: the approved factory definition digest, the
    signer workflow at its commit, the branch that may call it (`ref`), and any
@@ -29,9 +30,9 @@ section and one workflow step.
    [exact steps](../../docs/audit.md#your-own-gate-file-allowed-by-an-actions-policy).
    This doesn't hold against anyone who can push, including an agent; the same
    page has the answer. The gate checks the PR head out as bytes, without
-   credentials, and executes nothing from it. `apmx audit` looks the PR's
-   changed files up by SHA-256 in the signer's attestation store, requires
-   every one to be a subject of one PASSED verification summary from the
+   credentials, and executes nothing from it. `apmx audit` writes the
+   list of the PR's changes from Git and looks its SHA-256 up in the signer's
+   attestation store, requires a PASSED verification summary from the
    allowed signer, checks the receipt statements it binds against the policy
    read from the PR base, and refuses a PR built on a stale base. Exit 0 is
    the pass.
@@ -39,8 +40,8 @@ section and one workflow step.
    evidence and nothing else, so auto-merge on this check merges only factory
    deliveries that verify against your policy; it is not a guarantee that the
    code is correct. A human PR fails it
-   with `Not a factory delivery: no changed file carries an attestation from
-   factories.signers`; maintainers merge it through a ruleset bypass after
+   with `Not a factory delivery: no attestation from factories.signers is about
+   exactly this change`; maintainers merge it through a ruleset bypass after
    their usual review, or factories deliver to a repository or branch only
    they write to.
 

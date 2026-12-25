@@ -8,14 +8,15 @@ to its record (`.apm/runs/<id>/`, `.apm/chains/<id>/` or
 | --- | --- | --- |
 | `receipt.intoto.jsonl` | One standard in-toto bundle: one DSSE envelope per line, each an in-toto Statement v1 | everyone; `apmx audit` |
 | `outputs/` | The delivered files, at their project paths | the user, the PR |
-| `evidence/sha256/<hex>` | Content-addressed, deduplicated material the statements name by digest | forensics, `apmx check` replay; optional for verification |
+| `evidence/sha256/<hex>` | Content-addressed, deduplicated material the statements name by digest | the [list of changes](#the-list-of-changes) is needed for verification; the rest is for forensics and `apmx check` |
 
 REJECTED and HALTED runs get no receipt: a receipt attests a COMPLETE result
 only. Their saved attempt outputs and check logs stay under `.apm/runs/<id>/`.
 The export neither runs a model nor reruns checks. The bundle of a real
 five-stage checkout run (v0.6.0, Copilot) is checked in at
-[`tests/unit/contracts/golden/receipt-v2/`](../tests/unit/contracts/golden/receipt-v2/receipt.intoto.jsonl):
-11 lines, 37 KB, with 4 delivered files. Its `evidence/` is not checked in;
+[`tests/unit/contracts/golden/receipt-v3/`](../tests/unit/contracts/golden/receipt-v3/receipt.intoto.jsonl),
+converted to today's format: 11 lines, 4 delivered files. Of its `evidence/`, only
+the list of changes is checked in;
 the evidence and v1 sizes measured in development (31 blobs, 188 KB, against
 232 files, 1.3 MB for v1) cannot be reproduced from this repository.
 
@@ -27,11 +28,28 @@ unsigned in CI too. There a **trusted signer** (today the `attest` job of
 `run.yml`, a GitHub Actions workflow signing through Sigstore) attests the
 bundle and a verification summary that binds every line, and stores both in
 GitHub's attestation store (see
-[signed deliveries](audit.md#signed-deliveries)). **Every statement names
-the same subjects: the delivered files.** For a factory that produces patches
+[signed deliveries](audit.md#signed-deliveries)). **Every statement has the same
+one subject: the list of changes.** For a factory that produces patches
 (`git diff --full-index`, as the `export_changes` tool writes), those are the
 files the patches produce, applied in stage order to the files the attempt
 started from, not the `.diff` itself; otherwise the declared outputs.
+
+### The list of changes
+
+`changes.jsonl` has one line for each changed file, in path order, in compact JSON
+with sorted keys:
+
+```json
+{"after":["100644","e6981e53..."],"before":["100644","b11e523c..."],"path":"src/pricing.py"}
+{"after":["100644","adda64d2..."],"before":null,"path":"tests/test_free_shipping.py"}
+```
+
+`before` and `after` are Git's mode and the SHA-256 of the bytes; `before` is null for
+a new file, `after` for a deleted one. An output that is the same as before isn't a
+change and isn't listed. The statements name the list by its SHA-256, and the list
+itself is in `evidence/sha256/<that digest>`. So a receipt and its signature stay small
+however many files there are, and anyone with both versions of the project can write the
+same list: the gate does it from Git.
 
 | Line | Predicate type | Says |
 | --- | --- | --- |
@@ -45,11 +63,11 @@ so the `rejected-attempt` byproduct shows the shape such an entry takes:
 
 ```json
 {"_type": "https://in-toto.io/Statement/v1",
- "subject": [{"name": "src/pricing.py", "digest": {"sha256": "e6981e53e1ed..."}}, "..."],
+ "subject": [{"name": "changes.jsonl", "digest": {"sha256": "b6798e53ae6a..."}}],
  "predicateType": "https://slsa.dev/provenance/v1",
  "predicate": {
   "buildDefinition": {
-   "buildType": "https://github.com/danielmeppiel/apmx/build/factory/v2",
+   "buildType": "https://github.com/danielmeppiel/apmx/build/factory/v3",
    "externalParameters": {"factory": {"package": "danielmeppiel/apmx-demo-factory#v1.0.0",
      "commit": "e8e9c5a7b1f1...", "definition": {"sha256": "0bec0549b9af..."}}},
    "internalParameters": {"stages": [
@@ -60,8 +78,7 @@ so the `rejected-attempt` byproduct shows the shape such an entry takes:
       "outputs": [{"name": "changes.diff", "digest": {"sha256": "d72aafd228f1..."}}, "..."]}, "..."]},
    "resolvedDependencies": [
      {"name": "base", "digest": {"gitTree": "dabee76cced9..."},
-      "annotations": {"apmx.role": "base", "created": ["tests/test_free_shipping.py"], "deleted": []}},
-     {"name": "src/pricing.py", "digest": {"sha256": "b11e523c3a2b..."}, "annotations": {"apmx.role": "before-image"}},
+      "annotations": {"apmx.role": "base"}},
      {"name": "request.md", "digest": {"sha256": "1808ed8ffe32..."}, "annotations": {"apmx.role": "input", "evidence": "evidence/sha256/1808ed8ffe32..."}},
      {"name": "python-testing-patterns", "uri": "pkg:generic/agents@46891e7e...", "digest": {"sha256": "<SKILL.md>"}, "annotations": {"apmx.role": "capability", "bomRef": "..."}},
      {"name": "apm.lock.yaml", "digest": {"sha256": "2aa9ff56bb6d..."}, "content": "<base64>", "annotations": {"apmx.role": "apm-lock"}}]},
@@ -76,7 +93,7 @@ so the `rejected-attempt` byproduct shows the shape such an entry takes:
 
 ```json
 {"_type": "https://in-toto.io/Statement/v1",
- "subject": [{"name": "src/pricing.py", "digest": {"sha256": "e6981e53e1ed..."}}, "..."],
+ "subject": [{"name": "changes.jsonl", "digest": {"sha256": "b6798e53ae6a..."}}],
  "predicateType": "https://in-toto.io/attestation/test-result/v0.1",
  "predicate": {"result": "PASSED",
   "passedTests": ["Free delivery at 5000 cents", "below", "above", "..."],
@@ -107,14 +124,11 @@ Where each fact lives, and why:
   `apmx check --change` no producer was observed: `harness`, `harnessVersion`
   and `requestedModel` are `null`, `observedModels` is empty, and `checkedBy`
   is `"apmx check (change)"`.
-- **Base, before-images and deletions** are `resolvedDependencies`: a `base`
-  descriptor (the git tree of the files the run started from; in CI also
-  `gitCommit` and `uri git+https://github.com/<repo>@<commit>`, from
-  `APMX_BASE_REPOSITORY`/`APMX_BASE_COMMIT`) whose annotations list the files
-  the delivery `created` and `deleted` (`[{path, beforeDigest}]`), plus one
-  `before-image` descriptor per touched file that existed. These are inputs the
-  factory read, so `resolvedDependencies` is their standard place; a gate
-  compares them with the PR base for freshness.
+- **Base.** The `base` entry of `resolvedDependencies` names the Git tree of the
+  files the run started from; in CI also `gitCommit` and `uri
+  git+https://github.com/<repo>@<commit>`, from
+  `APMX_BASE_REPOSITORY`/`APMX_BASE_COMMIT`. What each touched file was before is in the
+  list of changes.
 - **Inputs and capabilities** are `resolvedDependencies` too: caller-provided
   inputs by digest (bytes in `evidence/`), each selected capability by its
   CycloneDX `purl` and `SKILL.md` digest, and the run's `apm.yml` and

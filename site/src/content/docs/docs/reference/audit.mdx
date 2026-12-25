@@ -181,7 +181,7 @@ newest local receipt, and only check its structure. Otherwise:
 | --- | --- | --- |
 | No RECEIPT, not in a PR | local default | The newest receipt under `./.apm/runs/`, `./.apm/chains/` or `./.apm/controllers/` (by run-directory name, which starts with a UTC timestamp). Its sibling `outputs/` is re-hashed when present. |
 | RECEIPT given, not in a PR | explicit receipt | That bundle. `outputs/` is **not** re-hashed unless you pass `--outputs DIR`; the Outputs row then checks only that the statements agree. |
-| No RECEIPT, in a PR | PR gate | The PR's own change, looked up in the attestation store by file digest. See [pull request gate](#pull-request-gate). |
+| No RECEIPT, in a PR | PR gate | The PR's own change, looked up in the attestation store by the digest of its list. See [pull request gate](#pull-request-gate). |
 | RECEIPT given, in a PR | explicit receipt, bound to the PR | That bundle, checked against the PR's change (unless `--outputs`). |
 
 The header line is
@@ -255,7 +255,7 @@ and words the detail `N statements; line digests computed`.
 
 | | |
 | --- | --- |
-| Verifies | The provenance's `buildType` is `https://github.com/danielmeppiel/apmx/build/factory/v2`, with a builder id, the factory's package, commit and definition, and at least one complete stage record. If the definition is in `evidence/`: its schema `apmx-definition/1`, contract digests, checks and produced names agree. The inline `apm.yml`, `apm.lock.yaml` and `imports-apm.yml` match their digests. A VSA's `policy.digest` equals the definition digest. Skill bindings agree with the CycloneDX components and the definition. Then, with `factories.allow`, the definition digest must be on the list. |
+| Verifies | The provenance's `buildType` is `https://github.com/danielmeppiel/apmx/build/factory/v3`, with a builder id, the factory's package, commit and definition, and at least one complete stage record. If the definition is in `evidence/`: its schema `apmx-definition/1`, contract digests, checks and produced names agree. The inline `apm.yml`, `apm.lock.yaml` and `imports-apm.yml` match their digests. A VSA's `policy.digest` equals the definition digest. Skill bindings agree with the CycloneDX components and the definition. Then, with `factories.allow`, the definition digest must be on the list. |
 | `[+]` | `definition sha256:<12>..  <package>  N contracts, M checks`. With `allow`: `definition sha256:<12>.. on factories.allow (<label>)`, and the plain detail as a note. |
 | `[x]` | A structural message, or `definition sha256:<12>.. is not on factories.allow` with the note `policy: <source>; K pinned definition(s)`. Unpinned patterns add `K unpinned package pattern(s) allow nothing yet: receipts do not record their factory package; pin <package>@sha256:<definition digest>`. |
 | `[!]` | The same message with `factories.enforcement: warn` (still VALID). |
@@ -295,7 +295,7 @@ Ingredients. Not to be confused with a contract's Dependencies
 
 | | |
 | --- | --- |
-| Verifies | Every statement names the same subjects: safe relative paths, not under `.git`, `.gitmodules` or `.apm`. One `base` descriptor; before-images, created and deleted files consistent and covering exactly the delivered and deleted files. A VSA's subjects equal the delivered files under one directory prefix. Then either the re-hash (regular files, at most 16 MiB, no symlinks) or the PR binding. |
+| Verifies | Every statement names the same list of changes, which must be in `evidence/`: safe relative paths, not under `.git`, `.gitmodules` or `.apm`, regular files only, in canonical form. One `base` descriptor. A VSA is about this list, also with repository paths. Then either the re-hash (regular files, no symlinks) or the PR binding. |
 | `[+]` | `N files bound: a b c ...`. Re-hashed: `N/N delivered files match receipt subjects (re-hashed)`. PR: `PR #N: K changed file(s) = delivered files at head <12>; before-images match base <12>`, with notes. |
 | `[x]` | `<file> differs from its receipt subject (SHA-256)`, `<file> is missing from --outputs`, `<file> is a symlink in --outputs; refused`. PR: `PR #N changes <path>, which is not a delivered file`, `PR #N leaves out <path>, which the delivery changes`, `built on a stale base: ...; rerun the factory`. |
 | `[!]` | `the PR change could not be read (...)`: INCOMPLETE. |
@@ -353,8 +353,8 @@ has `pull_request.base.sha` and `pull_request.head.sha`. Otherwise
 to find the pull request: base and head come from the event file, the change
 from local Git.
 
-1. **Load the change.** Both commits must be in the checkout. The changed
-   files are `git diff --name-status --no-renames merge-base(base,head)..head`.
+1. **Load the change.** Both commits must be in the checkout. The change is
+   `merge-base(base,head)..head`.
    If the two commits have several common ancestors, the gate doesn't guess (exit 2):
    `the branch and its base have several common ancestors, so what a merge would change isn't clear; merge the newest main into the branch and push it`.
    A file that both sides changed since their common ancestor is INVALID, with the
@@ -369,25 +369,27 @@ from local Git.
 4. No policy or no `factories.signers`: Identity
    `a PR carries code only: its delivery is looked up from signed attestations, and no signer is allowed by every policy in force (factories.signers)`, INCOMPLETE.
 5. `--offline`: neither the organization's policy nor the signature is checked, INCOMPLETE.
-6. **Is it a factory delivery?** Each distinct SHA-256 of an added or
-   modified regular file at the PR head is looked up in each signer's
-   repository (`gh api repos/<repo>/attestations/sha256:<digest>`). Deleted
-   files have no head digest and are not looked up.
-   None found: `[x] Not a factory delivery`, exit 1. A failed lookup, or more
-   than 1000 lookups: INCOMPLETE.
-7. A changed path that is not a regular file at head fails Outputs.
-8. **Signature.** A PASSED summary from an allowed signer must cover every
-   changed file at its repository path and digest. Otherwise
-   `[x] Identity  no PASSED verification summary from factories.signers covers every changed file (<path> is not a delivered file)`.
-9. The receipt statements are fetched from the same signer at the same
+6. **Is it a factory delivery?** APMX writes the list of changes from Git's
+   objects: each file's mode and SHA-256, before and after. The list's own
+   SHA-256 is looked up in each signer's repository
+   (`gh api repos/<repo>/attestations/sha256:<digest>`).
+   None found: `[x] Not a factory delivery`, exit 1. A failed lookup:
+   INCOMPLETE. There is no limit on the number or size of files.
+7. **Signature.** A PASSED summary about this list, from an allowed signer.
+   Otherwise
+   `[x] Identity  no PASSED verification summary from factories.signers is about this change`.
+8. The receipt statements are fetched from the same signer at the same
    signer digest, and exactly the ones the summary names are kept.
-10. The structural rows run on those statements and the summary.
-11. **Bind the change.** Every added or modified file must be a delivered file
-    with the same SHA-256 at head; every deleted file a recorded deletion;
-    every touched file must match its recorded before-image at the PR base;
-    the recorded base commit must be in the PR base's history. Otherwise
-    `built on a stale base: ...; rerun the factory`.
-12. The allow-list, Dependencies (reinstalling the receipt's inline `apm.yml`
+9. The structural rows run on those statements and the summary.
+10. **Freshness.** Merging the PR must leave every signed file as it was checked:
+    the PR base may have changed none of them since, except to the same bytes.
+    The recorded base commit must be in the PR base's history. Otherwise
+    `built on a stale base: ...`, with what to do.
+    After a refusal in step 6, the same list is written for the PR's earlier
+    commits, at most 20. If one is signed, the PR is accepted if merging it still
+    leaves exactly the signed files; otherwise the refusal names the files that
+    are too many, missing or different.
+11. The allow-list, Dependencies (reinstalling the receipt's inline `apm.yml`
     and lock) and Revocation.
 
 A real rejected PR, the same delivery plus a hand edit:
@@ -461,7 +463,7 @@ For each `factories.signers` entry, Identity:
    entry's `ref`, or, in a pull request of `repo` itself, from the base branch.
    Locally the summary's `inputAttestations`
    must equal this receipt's line digests and its `policy.digest` the
-   definition digest; in the PR gate it must cover every changed file.
+   definition digest; in the PR gate it must be about exactly the PR's changes, or those of an earlier commit.
 4. Matches an `@<ref>` in the signer entry against the certificate's ref.
 5. Matches `workflow_sha`, if set, against the certificate's signer digest,
    or the commit an annotated tag object with that SHA names. Mismatch: `[x]`
@@ -488,7 +490,7 @@ The default, described above.
 | --- | --- |
 | `schema` | `"apmx-audit/2"`. <Badge text="Since v0.8.0" variant="note" size="small" /> v0.7.1: `"apmx-audit/1"`. |
 | `receipt` | the receipt as displayed (a path, or `attestations for PR #N`) |
-| `selection` | `"newest COMPLETE run"`, `"newest of N COMPLETE runs"`, `"looked up by file digest"`, or `null` |
+| `selection` | `"newest COMPLETE run"`, `"newest of N COMPLETE runs"`, `"looked up by the change's digest"`, or `null` |
 | `result` | `valid`, `invalid`, `incomplete` (or `error`, below) |
 | `exitCode` | 0, 1 or 2 |
 | `reason` | the first failure or incomplete reason, or `null` |
@@ -643,9 +645,9 @@ could not be checked; it is never a pass.
 | `[x] Identity  signed by <wf> at <x>, policy requires <y>` | INVALID | The signer's commit differs from `workflow_sha`. | Re-pin after reviewing the new `run.yml`. |
 | `attestation ignored (called from <ref>, not <ref>)` (note under Identity) | INVALID (with `require_signed`, or in a PR) | The signing workflow was started from another branch (since v0.9.0). | Start it from the base branch, or name the branch in the signer's `ref`. |
 | `the policy names no ref of <repo> to trust, such as ref: refs/heads/main` (note under Identity) | INVALID (with `require_signed`, or in a PR) | The signer is in another repository and its entry has no `ref`. | Add `ref`. |
-| `[x] Identity  no PASSED verification summary ... (<path> is not a delivered file)` | INVALID (PR) | The PR changes a file the delivery did not deliver. | Remove the edit, or run the factory again. |
+| `[x] Outputs: changed since its commit <12> was signed` | INVALID (PR) | The PR was changed after the signature. The notes under Identity name the files. | Remove the edit, or start the check again with `branch`. |
 | `[x] Not a factory delivery: ...` | INVALID (PR) | A human pull request. | Merge it the normal way, for example a ruleset bypass. |
-| `[x] Outputs  built on a stale base: ...; rerun the factory` | INVALID (PR) | The base moved under the delivery. | Run the factory again on the new base. |
+| `[x] Outputs  built on a stale base: ...` | INVALID (PR) | The base changed a delivered file. | Merge the base into the branch and start the check again with `branch`. If the factory delivers more than one patch, run it again. |
 | `[!] INCOMPLETE  Policy: <src> could not be loaded: ...` | INCOMPLETE | An unknown key, bad digest or regex, bad YAML, unreachable `extends`, a named policy that isn't there or that the token can't read, any GitHub answer but 404, a remote host other than github.com or https, or no bundled APM. | Fix the policy or the token; it fails closed. |
 | `[!] Policy  ...` with `no organization policy found in ...` | unchanged | The organization has no policy, or a private one this token can't see. | If it has one, see [when it can't be seen](/apmx/docs/reference/policy/#when-the-organizations-policy-cant-be-seen). |
 | `[x] Identity  the policies in force allow no common signer (factories.signers)` | INVALID | The repository and its organization list different signers. | List one that the organization allows, or none. |

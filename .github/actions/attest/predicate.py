@@ -2,8 +2,11 @@
 
 Standard library only. ``summary BUNDLE`` audits the bundle with ``apmx audit
 --offline`` from an empty directory (no repository policy or PR binding can
-change what is signed), requires complete evidence, and writes two predicates
-over the delivered files at their repository paths (``--prefix``):
+change what is signed), requires complete evidence, and writes two predicates.
+Both are about one subject, however many files there are: the SHA-256 of
+``changes.jsonl``, the receipt's list of every changed file. If the files belong
+in a directory of the repository (``--prefix``), the same list with repository
+paths is a second subject; the gate looks that one up.
 
 - a SLSA Verification Summary v1: ``verifier.id`` is the signing workflow at
   its commit (from this job's OIDC token), ``policy`` is the factory
@@ -11,9 +14,10 @@ over the delivered files at their repository paths (``--prefix``):
   line, ``verificationResult`` is PASSED and ``verifiedLevels`` is empty: apmx
   claims no SLSA level;
 - the receipt bundle itself (``BUNDLE_TYPE``: ``{"lines": [statement, ...]}``),
-  so ``apmx audit`` can fetch the statements by a delivered file's digest and a
-  PR needs no receipt file. Signing it asserts nothing by itself: the summary
-  binds each line by digest. (GitHub's attestation store refuses a SLSA
+  so ``apmx audit`` can fetch the statements by the list's digest and a PR needs
+  no receipt file. Signing it asserts nothing by itself: the summary binds each
+  line by digest. The key ``claimed`` next to ``lines`` is reserved for what the
+  producer says and nobody verified; the gate ignores it. (GitHub's attestation store refuses a SLSA
   provenance whose ``buildType`` it does not know, so the provenance cannot be
   stored as a statement of its own.)
 
@@ -38,7 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 VSA = "https://slsa.dev/verification_summary/v1"
-BUNDLE_TYPE = "https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v2"
+BUNDLE_TYPE = "https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v3"
 PAYLOAD_TYPE = "application/vnd.in-toto+json"
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -67,14 +71,27 @@ def lines(bundle: Path) -> list[tuple[bytes, dict]]:
     return found
 
 
-def _checksums(subjects: list[dict], prefix: str = "") -> str:
-    rows = []
-    for item in subjects:
-        name = prefix + item["name"]
-        if "\n" in name or not re.fullmatch(r"[0-9a-f]{64}", item["digest"]["sha256"]):
-            raise ValueError(f"unsupported subject {name!r}")
-        rows.append(f"{item['digest']['sha256']}  {name}\n")
-    return "".join(rows)
+def subjects_of(bundle: Path, entries: list[tuple[bytes, dict]], prefix: str) -> list[dict]:
+    """The list of changes the receipt names, and the same list with repository paths."""
+    (subject,) = entries[0][1]["subject"]
+    local = subject["digest"]["sha256"]
+    raw = (bundle.parent / "evidence/sha256" / local).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != local:
+        raise ValueError("the list of changes differs from the receipt's")
+    found = [{"name": subject["name"], "digest": {"sha256": local}}]
+    if prefix:
+        moved = hashlib.sha256()
+        for line in raw.splitlines():
+            item = json.loads(line)
+            moved.update(_canonical({**item, "path": prefix + item["path"]}) + b"\n")
+        found.append({"name": prefix + subject["name"], "digest": {"sha256": moved.hexdigest()}})
+    return found
+
+
+def _checksums(subjects: list[dict]) -> str:
+    if any("\n" in item["name"] for item in subjects):
+        raise ValueError("unsupported delivery directory")
+    return "".join(f"{item['digest']['sha256']}  {item['name']}\n" for item in subjects)
 
 
 def bundle_predicate(bundle: Path) -> dict:
@@ -162,14 +179,10 @@ def summary(
     if digests != report["facts"]["lineDigests"]:
         raise ValueError("the audited line digests differ from the bundle")
     definition = report["facts"]["definitionSha256"]
-    subjects = entries[0][1]["subject"]
     moment = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "_type": "https://in-toto.io/Statement/v1",
-        "subject": [
-            {"name": prefix + item["name"], "digest": {"sha256": item["digest"]["sha256"]}}
-            for item in subjects
-        ],
+        "subject": subjects_of(bundle, entries, prefix),
         "predicateType": VSA,
         "predicate": {
             "verifier": {"id": verifier},
@@ -244,7 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             f"[+] receipt is VALID with complete evidence; signing a PASSED verification "
-            f"summary of {len(document['subject'])} file(s) for definition "
+            f"summary of {len(report['facts']['outputs']) + len(report['facts']['deleted'])} "
+            f"changed file(s) for definition "
             f"{report['facts']['definitionSha256'][:12]}.."
         )
         return 0

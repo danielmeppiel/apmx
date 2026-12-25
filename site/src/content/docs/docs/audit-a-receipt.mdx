@@ -135,9 +135,8 @@ Two things differ from the local default:
 - An explicit receipt does **not** re-hash `outputs/`; the Outputs row only
   checks that the statements agree (`1 file bound`). Add `--outputs DIR` to
   re-hash.
-- Identity looks the signature up by a delivered file's digest. It finds that
-  file in `--outputs DIR` or the receipt's sibling `outputs/`. With neither,
-  it prints `signature not checked: no delivered file to look it up by (--outputs)`.
+- Identity looks the signature up by the digest of the list of changes. It is in
+  the receipt's `evidence/`.
 
 ## Check delivered files
 
@@ -258,9 +257,10 @@ $ python <repo>/scripts/verify_evidence.py apmx-receipt --require-evidence
 {"assurance": "Unsigned content binding and format compatibility, not authenticated attestation.", "capabilities": 0, "definitionSha256": "c011c35b5790bc327355f427b73b56192e37b9e096d95bbf5dd9e6117480d05b", "evidence": "complete", "outputs": 1, "statements": 3, "status": "passed"}
 ```
 
-The stock GitHub CLI can verify the trusted signer's verification summary on
-a delivered file. Download the attestations first, then verify against the
-downloaded bundle:
+The stock GitHub CLI can verify the trusted signer's verification summary.
+Download the attestations first, then verify against the downloaded bundle. Up
+to v0.9.0 each delivered file was signed, as here; later versions sign the
+list of changes, so give the CLI that file, `evidence/sha256/<its digest>`:
 
 ```text title="gh attestation (gh 2.102.0, real output)"
 $ gh attestation download handoff.json --repo danielmeppiel/apmx-demo-shop

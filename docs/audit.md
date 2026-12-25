@@ -11,7 +11,7 @@ Receipt   .apm/chains/20261021T184925Z-67361d3ba1d4/receipt.intoto.jsonl   (newe
 [i] Policy        none found
                   no apm-policy.yml in shop
                   no git origin, so no organization policy
-[+] Integrity     11 statements intact and well-formed; line digests computed; evidence not present (optional)
+[+] Integrity     11 statements intact and well-formed; line digests computed; evidence 1/32 blobs verified
 [+] Factory       definition sha256:0bec0549b9af..  danielmeppiel/apmx-demo-factory#v1.0.0  5 contracts, 9 checks
 [+] Checks        9/9 passed (in-toto test-result)
 [+] Dependencies  2 APM dependencies   apm audit --ci: clean (content, lock, drift)
@@ -23,9 +23,10 @@ Receipt   .apm/chains/20261021T184925Z-67361d3ba1d4/receipt.intoto.jsonl   (newe
 [+] VALID   (content-bound; not authenticated)
 ```
 
-That is `apmx audit` on the checked-in five-stage receipt
-([`receipt-v2`](../tests/unit/contracts/golden/receipt-v2/receipt.intoto.jsonl)),
-placed under `.apm/chains/<id>/` without its `outputs/` or `evidence/`.
+That is the checked-in five-stage receipt
+([`receipt-v3`](../tests/unit/contracts/golden/receipt-v3/receipt.intoto.jsonl)),
+placed under `.apm/chains/<id>/` without its `outputs/`. Of its `evidence/`, only the
+list of changes is checked in.
 
 **Since v0.8.0**, the Standards checks are part of the Integrity
 row, the Ingredients row is named Dependencies, `--explain ingredients` is
@@ -43,7 +44,7 @@ no receipt. Each run's `Next` line prints the exact audit command.
 | Where | What | Outputs | Policy |
 | --- | --- | --- | --- |
 | Your machine | The newest COMPLETE run's `receipt.intoto.jsonl` under `./.apm/` (run ids start with a UTC timestamp). | Its `outputs/` are re-hashed when present. | Discovered (below). |
-| A GitHub pull request (`pull_request_target`, or `pull_request`) | The PR carries **code only**. Its changed files are looked up by SHA-256 in the attestation store of `factories.signers` (below). Only a valid factory delivery passes. | The PR's own change is bound to the signed delivery. | Discovered; the repository file is read from the PR **base**. Nothing in the PR's working tree is read. |
+| A GitHub pull request (`pull_request_target`, or `pull_request`) | The PR carries **code only**. The list of its changes is looked up by SHA-256 in the attestation store of `factories.signers` (below). Only a valid factory delivery passes. | The PR's own change is bound to the signed delivery. | Discovered; the repository file is read from the PR **base**. Nothing in the PR's working tree is read. |
 
 Ambiguity is never guessed: no receipt is exit 2 with a message saying what to pass.
 
@@ -57,9 +58,9 @@ code is correct; that is as good as the checks your policy approved. Every
 other PR fails it:
 
 ```text
-[x] Identity      not a factory delivery: none of 1 changed file digest(s) carries a factory attestation in acme/factories
+[x] Identity      not a factory delivery: nothing signed in acme/factories is about exactly this change of 1 file
 
-[x] Not a factory delivery: no changed file carries an attestation from factories.signers. This check only passes factory deliveries; merge other PRs through your normal review process (e.g. a ruleset bypass for maintainers).
+[x] Not a factory delivery: no attestation from factories.signers is about exactly this change. This check only passes factory deliveries; merge other PRs through your normal review process (e.g. a ruleset bypass for maintainers).
 ```
 
 Merge human PRs through the repository's normal path: a ruleset or branch
@@ -67,63 +68,76 @@ protection bypass for maintainers, after their usual review. Or keep
 factories delivering to dedicated repositories or branches that only they
 write to. apmx posts no reviews or comments.
 
-Before verifying anything, apmx asks the store of every `factories.signers`
-repository whether any added or modified file carries a factory attestation
-(apmx's receipt bundle or a SLSA VSA, from any workflow). If none does, the PR
-is not a factory delivery (exit 1, above). If any does, the PR must be
-**exactly** a valid delivery: a delivery plus human edits fails, and so does
-a human PR that copies an attested file byte-for-byte. A lookup that fails
-(network, API, authentication) is INCOMPLETE, exit 2; it stops at the first
-attested file, and more than 1000 lookups is INCOMPLETE too.
-
 A factory PR (opened from `run.yml`'s `apmx-delivery`) contains only the
-delivered files, no receipt folder. In a PR, apmx reads the event's base and
-head commits, diffs `merge-base..head`, and:
+delivered files, no receipt folder. **One digest covers them all.** In a PR,
+apmx reads the event's base and head commits and:
 
 - refuses to guess if the two have several common ancestors: exit 2. Merge the
   newest base branch into yours and push. A checkout too shallow to tell is exit 2
   too: use `fetch-depth: 0`;
 - refuses a file that both sides changed since their common ancestor, because a
   merge would mix the two versions: exit 1. The way out is the same, then start the
-  check again: after the merge the old signature may no longer fit.
+  check again: after the merge the old signature no longer fits.
 
 Then it:
 
-1. hashes every added or modified file at head. A modified file must keep the
-   mode it has at the base, and an added file can't be executable;
-2. asks GitHub for the attestations stored for those digests, like npm
-   provenance (`gh api repos/<signer repo>/attestations/sha256:<digest>`),
-   and verifies them with `gh attestation verify <file> --bundle <bundles>
+1. writes the [list of changes](evidence.md#the-list-of-changes) from Git's
+   objects for `merge-base..head`: every changed file with its mode and SHA-256,
+   before and after. No file is written to disk. The factory's receipt holds the
+   same list, so if a single file is added, left out or edited, or its mode
+   changes, it's another list with another SHA-256;
+2. asks GitHub for the attestations stored for that one digest (`gh api
+   repos/<signer repo>/attestations/sha256:<digest>`). If no `factories.signers`
+   repository has one (apmx's receipt bundle or a SLSA VSA), the PR is refused
+   (exit 1), and step 6 looks for the reason. A lookup that fails (network, API,
+   authentication) is INCOMPLETE, exit 2;
+3. verifies them with `gh attestation verify <list> --bundle <bundles>
    --repo <signer repo> --signer-workflow <workflow> --predicate-type
    https://slsa.dev/verification_summary/v1 --cert-oidc-issuer
    https://token.actions.githubusercontent.com --deny-self-hosted-runners`,
    for each `factories.signers` entry (Sigstore signature, transparency log,
-   certificate). The list is fetched unfiltered because GitHub's list API
-   refuses the VSA predicate type as a filter;
-3. requires **one** PASSED SLSA VSA from an allowed signer, at its
-   `workflow_sha` when pinned, whose `verifier.id` names that workflow at the
-   signing commit, and whose subjects include **every** changed file at its
-   repository path with the same SHA-256;
-4. fetches the receipt bundle the same signer attested over the same files
+   certificate). The attestations are fetched unfiltered because GitHub's list
+   API refuses the VSA predicate type as a filter. It requires a PASSED SLSA VSA
+   from an allowed signer, at its `workflow_sha` when pinned, whose
+   `verifier.id` names that workflow at the signing commit;
+4. fetches the receipt bundle the same signer attested over the same list
    and keeps exactly the statements the VSA's `inputAttestations` name by
    digest, then runs every structural and policy row on them. If the same
-   content was signed more than once, for example on two bases, apmx tries each
-   summary with its own receipt and takes the first that fits this PR (steps 5
-   and 6). If none fits, it reports why the newest doesn't;
-5. **freshness:** every file the PR touches must have, at the PR base, the
-   before-image the factory started from (or be absent, for a file it
-   created). A recorded base `gitCommit` must be in the PR base's history.
-   Otherwise: `built on a stale base: src/pricing.py is different at base
-   1a2b3c4d5e6f; rerun the factory`;
-6. **deletions:** a file the PR deletes must be in the provenance's recorded
-   deletions, with its before-image at base.
+   change was signed more than once, for example on two bases, apmx tries each
+   summary with its own receipt and takes the first that fits this PR (step 5).
+   If none fits, it reports why the newest doesn't;
+5. **freshness:** merging the PR must leave every signed file exactly as it was
+   checked. So the PR base may have changed none of them since, except to the same
+   bytes. A recorded base `gitCommit` must be in the PR base's history. Otherwise:
+   `built on a stale base: src/pricing.py is different at base 1a2b3c4d5e6f; merge
+   the newest main into the branch and push it, then start the check again (run.yml
+   with branch); the agent needn't work again`. If the factory delivers more than one
+   patch, it has to run again instead;
+6. **after a refusal**, apmx writes the same list for the PR's earlier commits, at
+   most 20. If one of them is signed, it compares the PR as it is now with it:
 
-A factory PR that also edits `backdoor.py`, `apm-policy.yml` or a check script
-has no summary covering it: `[x] Identity  no PASSED verification summary from
-factories.signers covers every changed file (backdoor.py is not a delivered
-file)`, exit 1. A delivered change the PR leaves out fails too: `[x] Outputs
-PR #7 leaves out src/new.py, which the delivery changes`. A file the base
-already has with the delivered bytes doesn't count as left out.
+   - if merging the PR still leaves exactly the signed files, and nothing else, it's
+     accepted by that signature. That happens when main got some of the files with the
+     same bytes, and the branch merged main;
+   - otherwise the refusal stays, and names the files:
+
+     ```text
+     [x] Identity      not a factory delivery: nothing signed in acme/shop is about exactly this change of 20014 files
+                       its commit 1e1199571cc9 is signed, but now: PR #7 changes notes.txt, which is not a delivered file (15 files too many, 1 file missing, 2 files different)
+                       ... and 5 more too many
+                       leaves out src/new.py, which the delivery changes
+                       changes src/app.py, whose bytes differ from the delivered file (SHA-256)
+     ```
+
+   Only signed commits are used for this. After a squash or a force push the signed
+   commit is gone; then the refusal has no names and says so.
+
+**There is no limit on the number or size of files.** A PR can be hostile, so
+apmx reads and hashes one file after the other and keeps little else in memory, and
+nothing on disk, before a signature for the list exists. What such a PR can cost is time:
+that's why the gate's job has `timeout-minutes: 15`. If your own project needs
+longer, raise it.
+
 Use `actions/checkout` with `fetch-depth: 0` so both commits are present; a
 missing commit is exit 2. Nothing from the PR is executed or read as
 configuration: apmx hashes the PR's bytes from Git objects, reads
@@ -135,6 +149,22 @@ attested lock in a temporary project with `APM_NO_SCRIPTS=1`.
 
 The gate needs `factories.signers`: without them there is nothing to look
 attestations up from, and the result is INCOMPLETE (exit 2).
+
+#### Moving from v0.9.0 or earlier
+
+Up to v0.9.0 every file was signed on its own. This version's gate doesn't find
+those signatures, and v0.9.0's gate doesn't find the new ones. A repository moves
+over in **one pull request**, merged by your usual review:
+
+- in the factory's workflow and in `audit.yml`, the new version of `run.yml` and
+  `setup`;
+- in `apm-policy.yml`, the signer's new `ref` or `workflow_sha`, and each factory's
+  new digest: the `definition-sha256` that a run with the new version prints.
+
+Merge or close open deliveries first, or run their factories again afterwards. If
+the signer is in another repository, change both together. In between, deliveries
+are refused, never accepted by mistake. `apmx audit` of an old receipt says
+`Unsupported build type`; use the version that wrote it.
 
 ```yaml
 # .github/workflows/audit.yml in the receiving repository
@@ -148,6 +178,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15             # a pull request can only cost time; end that
     steps:
       - uses: actions/checkout@v4
         with:
@@ -272,6 +303,7 @@ it.**
    jobs:
      audit:
        runs-on: ubuntu-latest
+       timeout-minutes: 15
        environment: apmx-gate
        steps:
          # checkout and setup as above
@@ -599,12 +631,12 @@ never launched for a receipt that is already invalid.
 | --- | --- |
 | Policy | Which policy applies, from where, and the `factories` enforcement; `none found` is reported, never assumed. |
 | Integrity | (Since v0.8.0 this row includes the schema checks; v0.7.1 reports them as a separate Standards row.) Every line is a canonical unsigned DSSE envelope of an in-toto statement; one provenance, one CycloneDX, at most one VSA, whose `inputAttestations` bind exactly the other lines by SHA-256. Every `evidence/sha256/<hex>` blob present matches its name (evidence is optional). Then every statement is well-formed against its standard: in-toto Statement v1 (upstream protobuf bindings), SLSA Provenance v1, in-toto Test Result v0.1, SLSA VSA v1, and CycloneDX 1.5 against the pinned JSON Schema. A schema failure is an Integrity failure. |
-| Factory | Build type `.../build/factory/v2`, the factory definition digest and stages; with the definition in `evidence/`, its stages, checks and outputs agree; capability bindings agree with the CycloneDX inventory. With `factories.allow`, the digest must be on the list. |
+| Factory | Build type `.../build/factory/v3`, the factory definition digest and stages; with the definition in `evidence/`, its stages, checks and outputs agree; capability bindings agree with the CycloneDX inventory. With `factories.allow`, the digest must be on the list. |
 | Checks | One PASSED Test Result per declared check of the final candidate, whose configuration names the check, command, stage and definition. |
 | Dependencies | Dependency trust, delegated to APM (see below). Named Ingredients on v0.7.1. |
 | Revocation | No selected capability matches a `factories.revoked` entry (exact `purl` and `bodySha256`). |
-| Outputs | Every statement names the same delivered files; before-images, creations and deletions are consistent. Locally the files are re-hashed; in a PR the change is bound (gate above). |
-| Identity | With `factories.signers`, a signed VSA over the delivered files from those workflows (below). Without signers, `[!]`: content binding only. |
+| Outputs | Every statement names the same list of changes, and the list is there and well-formed. Locally the files are re-hashed; in a PR the change is bound (gate above). |
+| Identity | With `factories.signers`, a signed VSA over the list of changes from those workflows (below). Without signers, `[!]`: content binding only. |
 
 The CycloneDX schemas (`bom-1.5`, `spdx`, `jsf-0.82`, pinned by SHA-256 at the
 upstream commit noted in `NOTICE`) ship inside apmx, so structural audit works offline.
@@ -616,19 +648,22 @@ keyless, the job's OIDC token) using
 [`.github/actions/attest`](../.github/actions/attest/action.yml). It runs
 `apmx audit --offline` on the receipt of record from an empty directory (no
 policy or PR context changes what is signed), requires complete evidence, and
-creates two attestations over the delivered files:
+creates two attestations over the [list of changes](evidence.md#the-list-of-changes):
 
 - the receipt bundle, predicate type
-  `https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v2`
-  (`{"lines": [statement, ...]}`), so the statements can be fetched by a
-  file's digest. Signing it asserts nothing by itself. Each statement is not
+  `https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v3`
+  (`{"lines": [statement, ...]}`), so the statements can be fetched by the
+  list's digest. Signing it asserts nothing by itself. A key `claimed` next to
+  `lines` is reserved for what the producer says and nobody verified; the gate
+  ignores it. Each statement is not
   stored on its own because GitHub's attestation store refuses a SLSA
   provenance whose `buildType` it does not recognize;
 - a **SLSA Verification Summary v1**, the statement the gate trusts:
 
 ```json
 {"_type": "https://in-toto.io/Statement/v1",
- "subject": [{"name": "src/pricing.py", "digest": {"sha256": "e6981e53..."}}, "..."],
+ "subject": [{"name": "changes.jsonl", "digest": {"sha256": "b6798e53..."}},
+             {"name": "app/changes.jsonl", "digest": {"sha256": "<with repository paths>"}}],
  "predicateType": "https://slsa.dev/verification_summary/v1",
  "predicate": {
    "verifier": {"id": "https://github.com/danielmeppiel/apmx/.github/workflows/run.yml@<job_workflow_sha>"},
@@ -640,14 +675,16 @@ creates two attestations over the delivered files:
    "verifiedLevels": []}}
 ```
 
-Subjects are the delivered files at their **repository** paths (the run's
-workspace prefix applied). `verifiedLevels` is empty on purpose: apmx claims
+The subject is one SHA-256, however many files there are. If the factory ran in a
+directory of the repository, a second one is the same list with **repository**
+paths; the gate looks that one up. `verifiedLevels` is empty on purpose: apmx claims
 no SLSA level. `inputAttestations` is the standard mechanism that replaces
-v1's `index.json`. Any file can be checked with stock tooling: `gh
-attestation download src/pricing.py --repo <repo>`, then `gh attestation
-verify src/pricing.py --repo <repo> --bundle sha256:<digest>.jsonl
---signer-workflow <workflow> --predicate-type
-https://slsa.dev/verification_summary/v1`.
+v1's `index.json`. Stock tooling can check the list, which is in the receipt's
+`evidence/sha256/<digest>`: `gh attestation download evidence/sha256/<digest>
+--repo <repo>`, then `gh attestation verify evidence/sha256/<digest> --repo <repo>
+--bundle sha256:<digest>.jsonl --signer-workflow <workflow> --predicate-type
+https://slsa.dev/verification_summary/v1`. To check one file, compare its SHA-256
+with its line in the list.
 
 | Summary | Identity row | With `require_signed` |
 | --- | --- | --- |
@@ -655,8 +692,8 @@ https://slsa.dev/verification_summary/v1`.
 | Verified, signer pinned only by `@<ref>` or not pinned | as above, plus `[!] signer pinned by mutable ref <ref>; pin workflow_sha` | pass (a warning) |
 | Verified from an allowed workflow, but not at its `workflow_sha` | `[x] signed by <workflow> at <sha12>, policy requires <sha12>`, exit 1 (`[!]` with `factories.enforcement: warn`) | same |
 | Signed by an annotated tag object that could not be resolved | `[!] signer commit could not be checked against workflow_sha`, INCOMPLETE, exit 2 | same |
-| None that covers these files (locally: `[!] unsigned`; in a PR: `[x]`, exit 1, or `Not a factory delivery` when no changed file carries any factory attestation) | `[!] unsigned: no attestation from factories.signers` | `[x]`, exit 1 |
-| Could not be checked | `--offline`: `[!] signature not checked (offline)`; no `gh`: `[!] signature not checked: the GitHub CLI (gh) is not installed`; a named receipt without `--outputs`: `[!] signature not checked: no delivered file to look it up by (--outputs)`; network or authentication failure: `[!] signature could not be checked` | INCOMPLETE, exit 2 |
+| None about this change (locally: `[!] unsigned`; in a PR: `[x]`, exit 1, or `Not a factory delivery` when there is no factory attestation for it at all) | `[!] unsigned: no attestation from factories.signers` | `[x]`, exit 1 |
+| Could not be checked | `--offline`: `[!] signature not checked (offline)`; no `gh`: `[!] signature not checked: the GitHub CLI (gh) is not installed`; network or authentication failure: `[!] signature could not be checked` | INCOMPLETE, exit 2 |
 
 `--format json` records the signer in `facts.identity`: `signer`, `signerRef`,
 `signerSha` (the certificate's Build Signer Digest), `signerCommit`,
@@ -745,8 +782,10 @@ the installation is contained like a check, and only the checks see that
 environment. The check job requires it to be the `checks/` resource the factory definition records.
 
 `apmx-delivery` holds exactly the delivered files at their repository paths,
-plus `.apmx-deleted` (one path per line) for files the factory deleted: a
-control file for the step that opens the PR, never to commit. apmx's own CI
+plus `.apmx-deleted` (one path per line) for files the factory deleted and, if there are
+any, `.apmx-executable` for new executable files, because an artifact loses the mode:
+control files for the step that opens the PR, never to commit. The `deliver` job reads
+both. If you open the PR yourself, delete the first and `chmod +x` the second. apmx's own CI
 runs `run.yml` end to end with the hermetic protocol actor (no model calls) in
 `.github/workflows/run-selftest.yml`, signs with this repository's OIDC
 identity, commits the code-only delivery as a PR would, and checks it with
@@ -809,6 +848,68 @@ jobs:
 
 `.github/workflows/run-selftest-branch.yml` runs this from the push of a branch
 to the gate's verdict.
+
+### Your project keeps moving while an agent works for weeks: what a team does
+
+Others go on merging into main. For a waiting delivery, that means:
+
+| What happened on main | What you do | What runs again | Does the agent work again? | Did the checks see the new main? |
+| --- | --- | --- | --- | --- |
+| Other files changed | nothing | nothing | no | **no** |
+| Other files changed, and your ruleset demands an up-to-date branch | merge main into the branch | the gate | no | **no** |
+| It got some of the delivered files, with the same bytes | nothing, or merge main if your ruleset demands it | the gate, after a merge | no | **no** |
+| It changed a delivered file | merge main into the branch and push, then start the check with `branch` | the check on GitHub, the signature, the gate | no, unless the merge has a conflict it should resolve | yes, as it was at that merge |
+
+The check without an agent is for a factory whose one output is a patch
+([Check a branch](#check-a-branch)). Any other factory has to run again.
+
+**What it costs,** measured on GitHub's ubuntu-24.04 with generated files and a check
+that does almost nothing. Add the time your own checks take, and the checkout of your
+repository. Setting APMX up took less than 10 seconds.
+
+| Changed files, of all files | The gate, if it accepts | The gate, if it names files | The check again, without an agent | The signature |
+| --- | --- | --- | --- | --- |
+| 1,000 of 9,000 | 8-9 s | 18-21 s | 22 s | 4 s |
+| 1,000 of 100,000 | 8-11 s | 9-10 s | 186 s | 5 s |
+| 20,000 of 100,000 | 12-14 s | 27-28 s | 278 s | 9 s |
+
+The cases in the first table were tried at these sizes, with real signatures
+([run](https://github.com/danielmeppiel/contoso-payments/actions/runs/51828809289)). The check
+needed 800 MB of memory at most, the gate 150 MB. In other runs on GitHub's machines the
+same check of 20,000 files took between 215 and 440 seconds.
+
+**What the team does:**
+
+1. **Protect main** with *Require branches to be up to date before merging*. Without it a
+   green gate only speaks about main as it was when the gate ran, and GitHub may later
+   merge a change of the same file into bytes that nobody checked.
+2. **Merge main into the branch, don't rebase or squash.** The signature is about a commit
+   of the branch. If that is gone, an outdated delivery can only be checked again.
+   *Update branch* on the pull request makes such a merge. The pull request's own merge
+   button is another matter: **Squash is fine there, and so is Merge; Rebase isn't,**
+   because it puts commits on main one by one that nobody checked.
+3. **Merge often while the agent works,** at best once a day, so that conflicts stay
+   small. A [member](member.md#the-worktree) does it when you tell it that main moved.
+4. **Start the check when the work is done**, not after each commit: `gh workflow run
+   factory.yml --ref main -f branch=apmx/ana`. The branch must contain main as it is at
+   that moment.
+5. **Deliver a large migration in several pull requests,** each with files that belong
+   together, and each checked by itself. Then fewer changes on main hit one of them, and
+   only that one is checked again.
+
+**What stays open.** In the first three rows the checks ran on an older main. The gate
+says on which commit, and how many other files have changed since:
+
+```text
+[+] Outputs       PR #7: 20000 changed files = delivered files at head 1e1199571cc9; before-images match base df8aa7e8803d
+                  the checks ran on 161d50aee454, in the PR base's history
+                  100 other files changed on the base since: the checks didn't see them together with this delivery
+```
+
+The signed files are exactly the checked ones, but somebody may have renamed a function on
+main that they call. If that matters to you, merge main and start the check again, in every
+case. A merge queue that repeats the checks would close the gap; the gate doesn't know its
+event `merge_group` yet.
 
 ### What a check can reach
 
