@@ -95,7 +95,8 @@ Add the gate workflow from
 # checked out only as bytes for `apmx audit` to hash.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]   # your default branch, the one you protect
 permissions: { contents: read, attestations: read }
 jobs:
   audit:
@@ -133,7 +134,11 @@ instead.
 - The only credential is the job's read-only `GITHUB_TOKEN`: checkout uses it
   without persisting it (`persist-credentials: false`), and `apmx audit`
   receives it as `GH_TOKEN` to look up attestations.
-- Make the `audit` check required, with GitHub Actions as its source.
+- For the default branch, require a pull request before merging and the `audit`
+  check, with GitHub Actions as its source.
+- This guards against mistakes and forks. It doesn't hold against anyone who can
+  push a branch, including an agent:
+  [what does](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#a-pr-cannot-rewrite-its-own-gate).
 
 Green means accepted on trusted evidence, and nothing else. It is the
 configured condition for auto-merge; it is not a guarantee that the code is

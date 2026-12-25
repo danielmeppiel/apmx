@@ -1,13 +1,15 @@
 # .github/workflows/audit.yml in the receiving repository.
 # pull_request_target runs THIS file from the default branch, never the PR's copy,
-# so a PR cannot rewrite its own gate. In a public repository GitHub blocks this
+# so a PR cannot rewrite its own gate. It doesn't hold against someone who can
+# push: see docs/audit.md. In a public repository GitHub blocks this
 # event until an Actions policy allows it for this file: see "Your gate never
-# starts?" in docs/audit.md. Nothing from the PR is executed: the PR
+# starts?" there. Nothing from the PR is executed: the PR
 # head is fetched with the job's read-only GITHUB_TOKEN, which is not persisted,
 # and checked out only as bytes for `apmx audit` to hash.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited]   # edited: another base branch
+    branches: [main]   # your default branch, the one you protect
 permissions: { contents: read, attestations: read }
 jobs:
   audit:

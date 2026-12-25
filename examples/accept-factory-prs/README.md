@@ -18,13 +18,15 @@ section and one workflow step.
 2. **Pin what you accept.** Copy [`apm-policy.yml`](apm-policy.yml) to the
    receiving repository's root: the approved factory definition digest, the
    signer workflow at its commit, and any revoked capability content.
-3. **Gate the PR.** Add [`audit.yml`](audit.yml) and make its `audit` check
-   required, with GitHub Actions as the expected source. It runs on
+3. **Gate the PR.** Add [`audit.yml`](audit.yml). For the default branch, require
+   a pull request before merging and the check `audit`, with GitHub Actions as
+   the expected source. It runs on
    `pull_request_target`, so the default branch's copy runs and a PR cannot edit
    or delete its own gate. **In a public repository GitHub blocks this event
    until you allow it** for this one file:
    [exact steps](../../docs/audit.md#your-own-gate-file-allowed-by-an-actions-policy).
-   The gate checks the PR head out as bytes, without
+   This doesn't hold against anyone who can push, including an agent; the same
+   page has the answer. The gate checks the PR head out as bytes, without
    credentials, and executes nothing from it. `apmx audit` looks the PR's
    changed files up by SHA-256 in the signer's attestation store, requires
    every one to be a subject of one PASSED verification summary from the

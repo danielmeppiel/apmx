@@ -16,7 +16,13 @@ def _load(name: str) -> dict:
     return workflow
 
 
-OWN = {"pull_request_target": {"types": ["opened", "synchronize", "reopened", "edited"]}}
+OWN = {
+    "pull_request_target": {
+        "types": ["opened", "synchronize", "reopened", "edited"],
+        # Another base branch has its own policy; its result must not count for this one.
+        "branches": ["main"],
+    }
+}
 
 
 @pytest.mark.parametrize(

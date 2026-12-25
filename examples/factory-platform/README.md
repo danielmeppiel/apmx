@@ -58,7 +58,10 @@ thing: the platform's runs of a reviewed `run.yml`.
    - *apmx gate*: target all repositories, the default branch; *Require
      workflows to pass before merging*, workflow
      `acme/factory-platform/.github/workflows/apmx-audit.yml` pinned to a
-     commit. In the platform repository allow access from the organization's
+     commit. Keep it to the default branch: a pass for one branch may count for
+     another. A private platform repository can guard only private repositories;
+     for public ones, put the gate file into a public repository. In the platform
+     repository allow access from the organization's
      repositories (Settings, Actions, Access). The gate passes only factory
      deliveries: every human PR fails it with `Not a factory delivery`, so
      add repository maintainers (or a team) as bypass actors and merge human
