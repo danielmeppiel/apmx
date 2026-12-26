@@ -100,10 +100,12 @@ def _matches_component(component: dict, dependency: LockedDependency) -> bool:
     )
 
 
-def lock_dependencies(lock: LockFile) -> list[dict]:
-    """The definition's normalized projection of a retained APM lock."""
+def lock_dependencies(lock: LockFile, keys: set[str] | None = None) -> list[dict]:
+    """The definition's normalized projection of a retained APM lock, or of these packages."""
     dependencies = []
     for dep in lock.get_all_dependencies():
+        if keys is not None and dep.get_unique_key() not in keys:
+            continue
         local = dep.source == "local"
         dependencies.append(
             {
@@ -146,7 +148,7 @@ def _empty_inventory() -> bytes:
     )
 
 
-def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dict]]:
+def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, LockFile | None, list[dict]]:
     """Bind official inventory to frozen locks and exact selected capability identities."""
     documents = [records._record_bytes(run.run_directory / "record.json")[0] for run in runs]
     if all(row.get("lock_sha256") is None for row in documents):
@@ -155,7 +157,7 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
                 "Selected capabilities have no retained APM lock; no receipt was exported.",
                 code="inventory_missing",
             )
-        return _empty_inventory(), [], []
+        return _empty_inventory(), None, []
     first = documents[0]
     if (
         not first.get("lock_sha256")
@@ -191,7 +193,6 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             "Inspect the retained lock for overlapping package references.",
             code="inventory_binding",
         )
-    dependencies = lock_dependencies(lock)
     bindings = []
     for row in documents:
         for skill in row["imports"]:
@@ -227,7 +228,7 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             }
             if binding not in bindings:
                 bindings.append(binding)
-    return raw, dependencies, bindings
+    return raw, lock, bindings
 
 
 def digest(definition: dict) -> str:
@@ -241,8 +242,11 @@ def recorded(run: RunResult) -> tuple[LeafContract, dict]:
     return parse_contract(run.run_directory / "source/contract.contract.md"), data
 
 
-def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict]) -> dict:
-    """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record."""
+def definition(entries: list[tuple[LeafContract, dict]], lock: LockFile | None) -> dict:
+    """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record.
+
+    Of the lock, only the packages count that one of its contracts uses.
+    """
     stages = []
     for contract, data in entries:
         resources = [
@@ -281,7 +285,13 @@ def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict
                 "selectionSchema": data["baseline"].get("selection_schema"),
             }
         )
-    return {"schema": "apmx-definition/1", "stages": stages, "resolvedDependencies": dependencies}
+    used = [data["factory_packages"] for _, data in entries]
+    keys = None if None in used else {key for keys in used for key in keys}
+    return {
+        "schema": "apmx-definition/1",
+        "stages": stages,
+        "resolvedDependencies": lock_dependencies(lock, keys) if lock else [],
+    }
 
 
 class _Store:
@@ -886,8 +896,8 @@ def export_package(record_path: Path, destination: Path, planned: str | None = N
             run.run_id: records._record_bytes(run.run_directory / "record.json")[0]
             for run in history
         }
-        bom_raw, dependencies, capability_bindings = _inventory(selected)
-        definition_raw = _json(definition([recorded(run) for run in selected], dependencies))
+        bom_raw, lock, capability_bindings = _inventory(selected)
+        definition_raw = _json(definition([recorded(run) for run in selected], lock))
         fingerprint = _hash(definition_raw)
         if planned is not None and fingerprint != planned:
             raise ContractError(

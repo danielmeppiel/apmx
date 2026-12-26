@@ -23,6 +23,7 @@ from .models import (
     ContractError,
     ContractLimits,
     ContractSource,
+    FactoryPackages,
     FileEntry,
     LeafContract,
     LeafPlan,
@@ -261,6 +262,7 @@ def plan_contract(
     source: ContractSource | None = None,
     imports_root: Path | None = None,
     apm_backend: Mapping[str, str] | None = None,
+    packages: FactoryPackages | None = None,
     deferred_inputs: tuple[str, ...] = (),
     input_bindings: tuple[RetainedInput, ...] = (),
     chain_outputs: tuple[str, ...] = (),
@@ -270,6 +272,7 @@ def plan_contract(
     """Resolve a bounded leaf using local reads only; no version/inference probe."""
     from ..runtime.registry import get_runtime_descriptor
     from ..runtime.utils import find_runtime_binary
+    from .factory_packages import factory_packages
     from .imports import read_lock, read_project_manifest, resolve_installed_skills
 
     limits = limits or ContractLimits()
@@ -396,6 +399,11 @@ def plan_contract(
     skills, lock_digest = resolve_installed_skills(
         contract, imports_root, import_package, limits=limits
     )
+    if packages is None:
+        packages = FactoryPackages()  # A folder's lock is the factory's own.
+        if source and source.package_ref is not None and lock_digest is not None:
+            lock, _ = read_lock(imports_root)
+            packages = factory_packages(lock, imports_root, source.root, skills, limits)
     return LeafPlan(
         contract=contract,
         project_root=root,
@@ -409,6 +417,7 @@ def plan_contract(
         source=source,
         evidence_root=root / ".apm" / "runs",
         imports_root=imports_root,
+        packages=packages,
         apm_backend=apm_backend or (source.apm_backend if source else None),
         consumer_manifest_digest=consumer_manifest_digest,
         consumer_lock_digest=consumer_lock_digest,

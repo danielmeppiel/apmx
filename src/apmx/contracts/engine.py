@@ -188,6 +188,7 @@ def _admit(plan: LeafPlan, allow_advisory: bool) -> None:
         source=plan.source,
         imports_root=plan.imports_root,
         apm_backend=plan.apm_backend,
+        packages=plan.packages,
         deferred_inputs=plan.deferred_inputs,
         input_bindings=plan.input_bindings,
         chain_outputs=plan.chain_outputs,

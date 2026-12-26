@@ -145,7 +145,7 @@ def _replayed_subagent(brief: str) -> tuple[dict, ...]:
 
 
 def _defined(run) -> dict:
-    return evidence.definition([evidence.recorded(run)], [])
+    return evidence.definition([evidence.recorded(run)], None)
 
 
 def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, monkeypatch) -> None:

@@ -74,6 +74,29 @@ def _dependencies(count: int) -> str:
     return f"{count} APM {'dependency' if count == 1 else 'dependencies'}"
 
 
+def _own(projected: list[dict], recorded: list[dict] | None) -> list[str]:
+    """The lock's packages that a packaged factory's definition leaves out."""
+    return [
+        "/".join(filter(None, (item["repository"], item["virtualPath"]))) or str(item["name"])
+        for item in projected
+        if recorded is not None and item not in recorded
+    ]
+
+
+def project_packages(receipt: verifier.Receipt) -> list[str]:
+    """Packages of the project that the run's lock names and that the factory doesn't use."""
+    from apmx.contracts.evidence import lock_dependencies
+
+    raw = next(filter(None, (_retained(receipt, name) for name in _LOCK_NAMES)), None)
+    if raw is None or receipt.definition is None:
+        return []
+    try:
+        lock = LockFile.from_yaml(raw.decode("utf-8"))
+    except (ValueError, TypeError, KeyError):
+        return []  # The Dependencies row says that it is malformed.
+    return _own(lock_dependencies(lock), receipt.definition.get("resolvedDependencies", []))
+
+
 def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -254,13 +277,22 @@ def audit_dependencies(
         projected = lock_dependencies(lock)
     except (ValueError, TypeError, KeyError, UnicodeDecodeError):
         return Dependencies(FAIL, "the retained APM lock is malformed")
-    if recorded is not None and projected != recorded:
+    own = _own(projected, recorded)
+    # Only for a packaged factory can the lock hold packages that are not the factory's.
+    if recorded is not None and (
+        len(own) + len(recorded) != len(projected)
+        or own
+        and not (recorded and receipt.facts.get("factoryPackage"))
+    ):
         return Dependencies(FAIL, "the retained APM lock disagrees with the factory definition")
     count = len(projected)
     facts: dict[str, object] = {"apmDependencies": count}
     if count == 0:
         return Dependencies(PASS, "0 APM dependencies   nothing to audit", facts=facts)
     label = _dependencies(count)
+    if own:
+        facts["projectDependencies"] = own
+        label += f" ({len(own)} only the project's)"
     if offline:
         return Dependencies(
             WARN,

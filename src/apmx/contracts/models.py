@@ -144,6 +144,15 @@ class ContractSource:
 
 
 @dataclass(frozen=True)
+class FactoryPackages:
+    """The keys of the lock's packages that a packaged factory uses. None: all of the lock's."""
+
+    keys: tuple[str, ...] | None = None
+    shared: tuple[str, ...] = ()  # those that the project brings, too
+    doubt: str = ""  # what isn't known, so that more of them count
+
+
+@dataclass(frozen=True)
 class LeafPlan:
     """Read-only plan; admission revalidates mutable sources."""
 
@@ -161,6 +170,7 @@ class LeafPlan:
     source: ContractSource | None = None
     evidence_root: Path | None = None
     imports_root: Path | None = None
+    packages: FactoryPackages = FactoryPackages()
     apm_backend: Mapping[str, str] | None = None
     consumer_manifest_digest: str | None = None
     consumer_lock_digest: str | None = None
