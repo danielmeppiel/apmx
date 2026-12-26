@@ -16,12 +16,13 @@
 
 - **`apmx audit` warns when evidence files are missing.** The Integrity row is `[!]`
   instead of `[+]`, names the first missing files and says what can't be checked.
-  Verdict and exit code stay the same. Missing files of a rejected attempt and of
+  Verdict and exit code stay the same. `--format sarif` has a new warning for it, which
+  matters if your pipeline counts warnings. Missing files of a rejected attempt and of
   subagents are now noticed too, and the signing step refuses a receipt without them.
   A complete receipt gets the same result as before.
 - The guide says what a crashing check does, that an agent can read the checks, that
-  the work can change files a check uses outside `checks/`, and that a program may
-  outlive its check.
+  a check should rely only on files under `checks/`, and that a program may outlive
+  its check.
 
 ## 0.9.0 - 2026-12-25
 

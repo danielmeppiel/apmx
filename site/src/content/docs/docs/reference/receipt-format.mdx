@@ -41,7 +41,7 @@ directory for `--from` and `apmx check --from`. `<id>` is
 
 `evidence/sha256/<hex>` holds the definition, inputs, before-images, stage
 outputs, transcripts, rejected attempts, checker files and raw check reports,
-each named by its SHA-256. It is optional for a structural `apmx audit`, but
+each named by its SHA-256. Without it `apmx audit` warns and can't check these files.
 `apmx check` needs it, and the trusted signer refuses to sign unless the
 audit reports complete evidence (`facts.evidence` is `complete`).
 

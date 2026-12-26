@@ -487,7 +487,7 @@ def _integrity(receipt: Receipt, schemas: Path | None) -> None:
         receipt.evidence = None
     wanted = references(receipt) if receipt.statements else []
     nested = nested_references(receipt)
-    wanted += [digest for digest in nested if digest not in wanted]
+    wanted = list(dict.fromkeys([*wanted, *nested]))
     present = [digest for digest in wanted if receipt.blob(digest) is not None]
     receipt.facts["evidence"] = (
         "absent" if not present else "complete" if len(present) == len(wanted) else "partial"
