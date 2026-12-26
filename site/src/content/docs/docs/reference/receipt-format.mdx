@@ -96,8 +96,8 @@ Predicate type `https://slsa.dev/provenance/v1`.
 `produces`, `checks`, `resources` (every `checks/` file with its path, SHA-256
 and size), `capabilities` (the selected skills and instructions, each with its
 kind and source path), `budget` and
-`selectionSchema`; up to v0.9.0 also `limits`. `resolvedDependencies` are the entries of the APM
-lock that the factory uses, including the factory package itself. Up to v0.9.0 they were all
+`selectionSchema`; up to v0.9.1 also `limits`. `resolvedDependencies` are the entries of the APM
+lock that the factory uses, including the factory package itself. Up to v0.9.1 they were all
 entries. The run's whole lock is in the provenance, and the inventory lists all its packages.
 
 The **definition digest** is the SHA-256 of this canonical JSON with a final

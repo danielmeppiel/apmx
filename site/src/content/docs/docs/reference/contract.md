@@ -67,7 +67,9 @@ Any other key is an error: `Unknown contract field: <key>.`
   that it runs, not even the receipt. In `run.yml`'s check job everything ends with the
   check.
 - **Programs the agent starts:** the same, but the run goes on. A warning names them, and
-  the checks run on the work as it was when APMX captured it, before the first check.
+  the checks run on the work as it was when APMX captured it, before the first check. What
+  the program writes to the agent's files later doesn't count, but it can still disturb a
+  check that is running, for example by holding a port.
 
 ## Budget
 

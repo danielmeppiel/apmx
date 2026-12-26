@@ -136,7 +136,7 @@ jobs:
           GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/gate/event.json" \
             apmx audit --policy "$RUNNER_TEMP/gate/apm-policy.yml" | tee "$RUNNER_TEMP/gate/audit.txt"
           grep -q "^\[+\] Outputs       PR: " "$RUNNER_TEMP/gate/audit.txt"
-          grep -q "^\[+\] Dependencies  3 APM dependencies " "$RUNNER_TEMP/gate/audit.txt"
+          grep -q "^\[+\] Dependencies  4 APM dependencies " "$RUNNER_TEMP/gate/audit.txt"
           grep -q "^\[+\] Revocation    0 of 2 capabilities revoked" "$RUNNER_TEMP/gate/audit.txt"
           grep -q "^\[+\] Identity      signed by ${GITHUB_REPOSITORY}/.github/workflows/run.yml@.* at ${GITHUB_SHA:0:12}" "$RUNNER_TEMP/gate/audit.txt"
           grep -q "^\[+\] VALID   (authenticated: " "$RUNNER_TEMP/gate/audit.txt"

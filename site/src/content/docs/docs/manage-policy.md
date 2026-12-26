@@ -19,7 +19,7 @@ After a run, get the full value from any of:
 - `apmx audit --format json`, key `facts.definitionSha256`;
 - the `definition-sha256` output of `run.yml`.
 
-The Factory row of `apmx audit` shows its first 12 characters. After v0.9.0, every
+The Factory row of `apmx audit` shows its first 12 characters. After v0.9.1, every
 factory has a new digest once, because APMX's own limits and the project's other packages
 are no longer part of it.
 So outputs of older versions on this page show another number than the examples:
@@ -123,7 +123,8 @@ the tools on the machine and what a check loads from the network. The project's 
 and lock are such files, too. If a check runs or reads a script outside `checks/`, a change
 to that script doesn't change the number, so [keep everything that a check relies on under
 `checks/`](/apmx/docs/agent-contracts/#checks-are-your-own-commands). For a factory in a folder, the number doesn't show either whether a file under
-`checks/` is executable, because Windows doesn't know that.
+`checks/` is executable, because Windows doesn't know that. So start scripts with their
+interpreter, such as `sh checks/strict.sh`, and don't let a check depend on that bit.
 
 **The number doesn't approve the project's own instructions,** such as `AGENTS.md`, nor
 files that the project's packages put into it. An agent can read them like any other file
@@ -212,7 +213,7 @@ When your factories move to a new APMX release:
    newer gate accepts no signer in another repository without it.
 4. While both releases still deliver, list two signer entries, one per
    commit, and remove the old one when its deliveries are merged.
-5. Coming from v0.9.0 or earlier, add each factory's new digest next to the old one,
+5. Coming from v0.9.1 or earlier, add each factory's new digest next to the old one,
    once: [`--plan` of the new version prints it](#approve-a-factory-before-its-first-run).
 
 A delivery signed at another commit fails Identity with
