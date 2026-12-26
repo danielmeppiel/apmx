@@ -160,7 +160,7 @@ Every statement names the same subjects: the delivered files at their project
 paths, which `outputs/` holds. For a factory that produces patches, those are
 the files the patches produce (`src/pricing.py`), not the patch. Inputs, stage
 outputs, transcripts, rejected attempts and raw check logs are kept by digest in
-`evidence/sha256/`, optional for verification. The checked-in receipt of the
+`evidence/sha256/`. Without them the audit warns, but can still end VALID. The checked-in receipt of the
 five-stage example is one 37 KB bundle of 11 lines
 ([`receipt-v2`](tests/unit/contracts/golden/receipt-v2/receipt.intoto.jsonl));
 its evidence is not checked in.
@@ -176,7 +176,10 @@ Receipt   receipt-v2/receipt.intoto.jsonl   5 contracts   unsigned
 [i] Policy        none found
                   no apm-policy.yml in project
                   no git origin, so no organization policy
-[+] Integrity     11 statements intact and well-formed; line digests computed; evidence not present (optional)
+[!] Integrity     11 statements intact and well-formed; line digests computed; 31 of 31 evidence files missing
+                  missing in evidence/: everything (the factory's definition, inputs, logs, transcripts)
+                  Nothing here contradicts the receipt, but the missing files can't be checked. Copy the whole run folder for that.
+                  Without the factory's definition, the list of checks wasn't compared with it: a check could be left out.
 [+] Factory       definition sha256:0bec0549b9af..  danielmeppiel/apmx-demo-factory#v1.0.0  5 contracts, 9 checks
 [+] Checks        9/9 passed (in-toto test-result)
 [+] Dependencies  2 APM dependencies   apm audit --ci: clean (content, lock, drift)

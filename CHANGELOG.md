@@ -4,7 +4,9 @@
 
 ## 0.9.1
 
-TO CHECK
+Good work no longer loses its receipt, and the gate no longer refuses it, for the reasons
+under *Fixed*. **Update the gate first, then `run.yml`:** the gate of 0.9.0 refuses some of
+the new receipts. No factory's fingerprint changes.
 
 ### Fixed
 
@@ -40,6 +42,18 @@ TO CHECK
   run whose finished work has another fingerprint than at its start gets no receipt.
   See [Approve a factory before its first
   run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
+
+### Changed
+
+- **`apmx audit` warns when evidence files are missing.** The Integrity row is `[!]`
+  instead of `[+]`, names the first missing files and says what can't be checked.
+  Verdict and exit code stay the same. `--format sarif` has a new warning for it, which
+  matters if your pipeline counts warnings. Missing files of a rejected attempt and of
+  subagents are now noticed too, and the signing step refuses a receipt without them.
+  A complete receipt gets the same result as before.
+- The guide says what a crashing check does, that an agent can read the checks, that
+  a check should rely only on files under `checks/`, and that a program may outlive
+  its check.
 
 ## 0.9.0 - 2026-12-25
 

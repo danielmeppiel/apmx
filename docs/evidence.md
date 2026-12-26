@@ -8,7 +8,7 @@ to its record (`.apm/runs/<id>/`, `.apm/chains/<id>/` or
 | --- | --- | --- |
 | `receipt.intoto.jsonl` | One standard in-toto bundle: one DSSE envelope per line, each an in-toto Statement v1 | everyone; `apmx audit` |
 | `outputs/` | The delivered files, at their project paths | the user, the PR |
-| `evidence/sha256/<hex>` | Content-addressed, deduplicated material the statements name by digest | forensics, `apmx check` replay; optional for verification |
+| `evidence/sha256/<hex>` | Content-addressed, deduplicated material the statements name by digest | looking into a run, `apmx check`, the signing step. Without them `apmx audit` warns |
 
 REJECTED and HALTED runs get no receipt: a receipt attests a COMPLETE result
 only. Their saved attempt outputs and check logs stay under `.apm/runs/<id>/`.

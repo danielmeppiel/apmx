@@ -57,6 +57,12 @@ Any other key is an error: `Unknown contract field: <key>.`
 | 1 | reject: REJECTED, retryable under a budget |
 | anything else, a timeout, or not cleaned up | not a pass: UNPROVEN, not retried |
 
+- **Programs a check starts:** stop them before the check ends. APMX looks for
+  leftovers only in the check's own process group. A program that leaves the group,
+  such as a server that becomes a daemon, may keep running, and the receipt doesn't
+  say so. The same goes for programs the agent starts. In `run.yml`'s check job
+  everything ends with the check.
+
 ## Budget
 
 Without `budget`: one attempt, at most 1200 seconds per attempt and 180
