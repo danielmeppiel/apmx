@@ -419,11 +419,17 @@ git commit -am "site: publish v0.9.1"
 git push origin HEAD:refs/heads/docs/site-v0.9.1
 ```
 
-Merge it with a merge commit; a squash or rebase would drop the published commit
-from `main`, and the site then refuses to build. The correction reaches `main` with the
-same pull request.
+**Read what goes online before you merge.** "Files changed" compares with `main`, not with
+the release. The job *the published site* prints the right link in its summary:
+`https://github.com/danielmeppiel/apmx/compare/<release>...<PUBLISHED>`.
 
-The job *the published site* builds what will be public. It refuses a commit that isn't
-part of the branch, that isn't based on the newest release, that holds other code than
-that release, or that still holds placeholders. It also runs once a day and fails until the
-site is that of the newest release.
+**Merge it with a merge commit.** After a squash or rebase the published commit isn't in
+`main`. The site stays as it was, but *Site check* and every pull request for the site fail.
+To repair it, merge the same branch again, this time with a merge commit, then start *Site*
+on `main` by hand: `gh workflow run site.yml --ref main`.
+
+`scripts/site_check.sh` decides what may go online. It refuses a commit that isn't part of
+the branch, that isn't based on the newest release (by version number), that still holds
+placeholders, or that differs from the release in anything but `site/`, `docs/`, `examples/`,
+`README.md` and `CHANGELOG.md`. The workflow *Site check* runs it once a day, and also looks
+whether that commit is the one online.

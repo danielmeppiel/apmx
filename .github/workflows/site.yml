@@ -11,9 +11,7 @@ on:
     branches: [main]
     paths: [".github/workflows/site.yml"]
   pull_request:
-    paths: ["site/**", ".github/workflows/site.yml"]
-  schedule:
-    - cron: "17 6 * * *"   # fails while the site isn't that of the newest release
+    paths: ["site/**", ".github/workflows/site.yml", "scripts/site_check.sh"]
   workflow_dispatch:
 
 permissions:
@@ -59,19 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          stop() { echo "::error::$1 See \"The website\" in build/README.md."; exit 1; }
-          release=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
-          git merge-base --is-ancestor "$PUBLISHED" HEAD ||
-            stop "PUBLISHED isn't part of this branch, so nobody reviewed it here."
-          git merge-base --is-ancestor "$release" "$PUBLISHED" ||
-            stop "$release is published, but the site is still that of an older version."
-          git diff --quiet "$release" "$PUBLISHED" -- src .github/workflows/run.yml .github/actions ||
-            stop "PUBLISHED holds code that $release doesn't have, so its pages can, too."
-          if git grep -nE 'workflow_sha: "?0{40}|sha256: "?0{64}' "$PUBLISHED" -- site README.md docs examples; then
-            stop "PUBLISHED still holds placeholders instead of the release's commit and digests."
-          fi
-          echo "The site of $release, at $PUBLISHED. Changed since the release:"
-          git --no-pager diff --stat "$release" "$PUBLISHED"
+          scripts/site_check.sh
           git switch --quiet --detach "$PUBLISHED"
       - name: Build, check internal links, upload the Pages artifact
         uses: withastro/action@3eafd002e65cc31b4f0eae0bb05450d521562247 # v6.1.3
@@ -86,7 +72,7 @@ jobs:
             npm run check-links
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule'
+    if: github.ref == 'refs/heads/main'
     needs: published
     runs-on: ubuntu-24.04
     timeout-minutes: 10
