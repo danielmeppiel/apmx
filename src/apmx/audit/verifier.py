@@ -484,9 +484,8 @@ def _missing(receipt: Receipt, missing: list[str], nested: dict[str, str]) -> li
     first = sorted(missing, key=lambda digest: (digest != changes, digest != definition))[:3]
     listed = ", ".join(names.get(digest, f"sha256:{digest[:12]}..") for digest in first)
     if receipt.facts["evidence"] == "absent":
-        listed = (
-            "everything (the list of changes, the factory's definition, inputs, logs, transcripts)"
-        )
+        own = "the list of changes, " if changes else ""
+        listed = f"everything ({own}the factory's definition, inputs, logs, transcripts)"
     elif len(missing) > len(first):
         listed += f" and {len(missing) - len(first)} more"
     meaning = "Nothing here contradicts the receipt, but the missing files can't be checked."
