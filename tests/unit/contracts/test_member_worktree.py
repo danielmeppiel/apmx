@@ -233,7 +233,8 @@ def test_after_crossed_merges_the_agent_has_to_merge_the_target(tmp_path, target
     output = child.communicate(timeout=90)[0].decode()
     assert child.returncode == 22, output
     assert f"Merge the newest {target} into the branch." in team.seen(2)["prompt"]
-    assert ("Fetch it first" in team.seen(2)["prompt"]) is remote
+    fetch = "Fetch it first; if you have no login for that, ask a person to fetch it."
+    assert (fetch in team.seen(2)["prompt"]) is remote
     assert last_run(team)["base"] == before
     code, output = team.run()
     assert code == 0, output

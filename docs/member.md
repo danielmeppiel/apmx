@@ -28,8 +28,8 @@ it. Without one, the base is the commit of the first start. When the target has 
 fetch it and tell the agent to merge it. APMX then takes the new base, reads contract
 and checks from it, and the same agent goes on. After crossed merges, the branch and the
 target can have several last commits in common. Then APMX tells the agent to merge the
-newest target, and to fetch it first if it's a remote branch. It has no Git login, so for a
-private repository fetch it yourself. An agent can move its local copy of the
+newest target, and to fetch it first if it's a remote branch. The agent has no Git login, so
+for a private repository it asks a person to fetch it. An agent can move its local copy of the
 target branch, so only the base that GitHub works out itself is proof.
 
 - **The factory comes from the base commit** or from a package (`--from`), never from
