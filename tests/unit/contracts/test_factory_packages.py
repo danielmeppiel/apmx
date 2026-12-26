@@ -134,7 +134,7 @@ def test_a_package_with_two_parents_stays_in(factory, caller) -> None:
         (factory / "own/apm.yml").write_text(_manifest("own", f"org/deep#{ref}"))
         _project(caller, "org/own#main")
         text = _said(_plan(*JOB))
-        assert "apm.yml it brings org/deep, which is in it." in text
+        assert "apm.yml it brings org/deep, which the number covers." in text
         assert (before in text) is (ref == COMMIT)
 
 
@@ -145,7 +145,7 @@ def test_the_projects_lock_decides_what_a_branch_means(factory, caller, apm) -> 
     _project(caller, f"org/job#{COMMIT}")
     apm(caller)
     text = _said(_plan(*JOB))
-    assert "with apm.lock.yaml, apm.yml it brings org/deep, which is in it." in text
+    assert "with apm.lock.yaml, apm.yml it brings org/deep, which the number covers." in text
     assert "Nothing of this project" not in text and "Fingerprint sha256:" in text
 
 
@@ -154,7 +154,7 @@ def test_a_project_package_that_fulfils_an_import_counts(factory, caller) -> Non
     shutil.copytree(factory / "style", factory / "mine")
     _project(caller, f"org/mine#{COMMIT}")
     text = _said(_plan(*JOB))
-    assert "apm.yml it brings org/deep, org/mine, which is in it." in text
+    assert "apm.yml it brings org/deep, org/mine, which the number covers." in text
     assert before not in text and "only this project" not in text
 
 
