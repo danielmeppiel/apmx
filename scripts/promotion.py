@@ -360,7 +360,11 @@ by 0.9.0 are open, keep the old entry next to the new one.
 `sha256`, change both. The digest is in the `.sha256` file below.
 4. **An administrator merges it.** The gate refuses it, as it refuses every change by a person.
 
-TO CHECK before the release: whether every fingerprint stays the same.
+**No fingerprint changes, so `factories.allow` stays as it is.** We ran the same factories with the \
+published 0.9.0 and with this version, and [the numbers were \
+equal]({repository}/actions/runs/51991503998): a package, a package in a project with packages of its \
+own, a folder with a skill, and our demo factory with five contracts. On Linux, with a stand-in \
+for the agent.
 
 ### Not proven
 
