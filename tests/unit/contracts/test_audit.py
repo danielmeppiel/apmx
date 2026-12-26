@@ -370,6 +370,10 @@ def test_without_the_list_of_changes_a_receipt_is_incomplete_not_invalid(
     assert f"[!] INCOMPLETE   Outputs: {listed} is missing" in result.output
     named = "everything (the list of changes" if everything else "changes.jsonl"
     assert f"missing in evidence/: {named}" in result.output
+    count = len(verifier.references(receipt)) if everything else 1
+    assert (
+        f"; at least {count} evidence file" in rows["Integrity"] and " of " not in rows["Integrity"]
+    )
     assert rows["Checks"].startswith("[+]") and rows["Dependencies"].startswith("[+]")
     assert _audit(plain_receipt, "--explain").exit_code == 2
 
@@ -457,30 +461,71 @@ def test_tampering_each_line_kind_names_its_row(plain_receipt, index, change, ro
     assert f"[x] INVALID   {row}: {reason}" in result.output
 
 
-def test_verification_summary_must_bind_every_other_line(plain_receipt) -> None:
-    statements = _lines(plain_receipt)
-    subjects = statements[0]["subject"]
+def _summary(statements: list[dict], subjects: list[dict], lines: list[str]) -> dict:
     digest = statements[0]["predicate"]["buildDefinition"]["externalParameters"]["factory"][
         "definition"
     ]["sha256"]
+    return verifier.statement(
+        subjects,
+        verifier.VSA,
+        {
+            "verifier": {"id": "https://github.com/acme/platform/.github/workflows/run.yml@x"},
+            "timeVerified": "2026-10-21T18:52:30Z",
+            "resourceUri": "git+https://github.com/acme/shop@" + "a" * 40,
+            "policy": {"uri": f"apmx:factory/{digest}", "digest": {"sha256": digest}},
+            "inputAttestations": [
+                {"uri": f"receipt.intoto.jsonl#{n}", "digest": {"sha256": value}}
+                for n, value in enumerate(lines, 1)
+            ],
+            "verificationResult": "PASSED",
+            "verifiedLevels": [],
+        },
+    )
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["with-list", "without-list"])
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("base", "Invalid base descriptor."),
+        ("two-bases", "Expected exactly one base descriptor."),
+        ("other-list", "The verification summary is about another change."),
+        ("other-name", "The verification summary is about another change."),
+    ],
+)
+def test_what_is_wrong_without_the_list_is_invalid_not_incomplete(
+    plain_receipt, listed, fault, reason
+) -> None:
+    statements = _lines(plain_receipt)
+    subjects = statements[0]["subject"]
+    digest = subjects[0]["digest"]["sha256"]
+    entries = statements[0]["predicate"]["buildDefinition"]["resolvedDependencies"]
+    base = next(item for item in entries if verifier.role(item) == "base")
+    if fault == "base":
+        base["digest"] = {"gitTree": "not a tree"}
+    elif fault == "two-bases":
+        entries.append(base)
+    else:
+        named = {"changes.jsonl": "1" * 64 if fault == "other-list" else digest}
+        if fault == "other-name":
+            named |= {"a/changes.jsonl": digest, "a/b/changes.jsonl": digest}
+        about = [{"name": name, "digest": {"sha256": value}} for name, value in named.items()]
+        digests = [verifier.line_digest(item) for item in statements]
+        statements.append(_summary(statements, about, digests))
+    plain_receipt.chmod(0o600)
+    plain_receipt.write_bytes(verifier.bundle_bytes(statements))
+    if not listed:
+        (plain_receipt.parent / "evidence/sha256" / digest).unlink()
+    result = _audit(plain_receipt)
+    assert result.exit_code == 1, result.output
+    assert f"[x] INVALID   Outputs: {reason}" in result.output
+
+
+def test_verification_summary_must_bind_every_other_line(plain_receipt) -> None:
+    statements = _lines(plain_receipt)
 
     def summary(lines: list[str]) -> dict:
-        return verifier.statement(
-            subjects,
-            verifier.VSA,
-            {
-                "verifier": {"id": "https://github.com/acme/platform/.github/workflows/run.yml@x"},
-                "timeVerified": "2026-10-21T18:52:30Z",
-                "resourceUri": "git+https://github.com/acme/shop@" + "a" * 40,
-                "policy": {"uri": f"apmx:factory/{digest}", "digest": {"sha256": digest}},
-                "inputAttestations": [
-                    {"uri": f"receipt.intoto.jsonl#{n}", "digest": {"sha256": value}}
-                    for n, value in enumerate(lines, 1)
-                ],
-                "verificationResult": "PASSED",
-                "verifiedLevels": [],
-            },
-        )
+        return _summary(statements, statements[0]["subject"], lines)
 
     digests = [verifier.line_digest(item) for item in statements]
     plain_receipt.chmod(0o600)

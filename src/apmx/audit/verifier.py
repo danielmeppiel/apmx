@@ -577,7 +577,13 @@ def _integrity(receipt: Receipt, schemas: Path | None) -> None:
     else:
         here = set(present)
         absent = [digest for digest in wanted if digest not in here]
-        detail += f"; {len(absent)} of {len(wanted)} evidence files missing"
+        if receipt.changes is None and CHANGES in subjects_of(receipt.provenance):
+            # The list names more files: how many, nobody can say without it.
+            detail += (
+                f"; at least {len(absent)} evidence file{'s' if len(absent) != 1 else ''} missing"
+            )
+        else:
+            detail += f"; {len(absent)} of {len(wanted)} evidence files missing"
         receipt.missing = _missing(receipt, absent, nested)
     _standards(receipt, schemas)
     receipt.details["Integrity"] = detail
@@ -946,9 +952,13 @@ def _outputs(receipt: Receipt) -> None:
     for item in receipt.statements:
         if item is not receipt.vsa:
             require(subjects_of(item) == subject, "The statements name another list of changes.")
-    if receipt.changes is None:
-        raise Missing("Outputs", f"{blob_path(subject[CHANGES])} is missing: the list of changes")
-    prefix = vsa_prefix(receipt.vsa, receipt.files) if receipt.vsa is not None else ""
+    if receipt.vsa is not None:
+        named = subjects_of(receipt.vsa)
+        require(
+            set(named) == {CHANGES, named_prefix(receipt.vsa) + CHANGES}
+            and named[CHANGES] == subject[CHANGES],
+            "The verification summary is about another change.",
+        )
     dependencies = receipt.provenance["predicate"]["buildDefinition"]["resolvedDependencies"]
     bases = [item for item in dependencies if role(item) == "base"]
     require(len(bases) == 1, "Expected exactly one base descriptor.")
@@ -964,6 +974,10 @@ def _outputs(receipt: Receipt) -> None:
         "gitCommit": digest.get("gitCommit"),
         "gitTree": digest.get("gitTree"),
     }
+    # Only what needs the list comes after this: what is wrong without it stays wrong.
+    if receipt.changes is None:
+        raise Missing("Outputs", f"{blob_path(subject[CHANGES])} is missing: the list of changes")
+    prefix = vsa_prefix(receipt.vsa, receipt.files) if receipt.vsa is not None else ""
     names, removed = sorted(receipt.subjects), sorted(receipt.deleted)
     receipt.facts.update(
         changeList=subject[CHANGES],
