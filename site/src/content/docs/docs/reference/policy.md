@@ -34,7 +34,7 @@ INCOMPLETE (exit 2), never a pass.
 factories:
   allow:
     # Definition digest of the factory you reviewed (shown by `apmx audit` Factory row / facts.definitionSha256).
-    - "danielmeppiel/apmx-demo-factory#v1.0.0@sha256:0bec0549b9af1e093c5204610163203ca6a58ea7602ad1021cdd381c042b039e"
+    - "danielmeppiel/apmx-demo-factory#v1.0.0@sha256:77a71a565eaabccb84d1158270a200191c518010f1ca0e5cde70ac7706ca41b5"
   require_signed: true
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml@refs/tags/v0.9.0   # optional @ref

@@ -20,8 +20,9 @@ After a run, get the full value from any of:
 - `apmx audit --format json`, key `facts.definitionSha256`;
 - the `definition-sha256` output of `run.yml`.
 
-The Factory row of `apmx audit` shows it shortened:
-`definition sha256:0bec0549b9af..`.
+The Factory row of `apmx audit` shows its first 12 characters. After v0.9.0, every
+factory has a new digest once, because APMX's own limits are no longer part of it.
+So outputs of older versions on this page show another number than the examples:
 
 ```text title="apmx audit receipt.intoto.jsonl --explain factory (v0.7.1)"
 Factory
@@ -42,7 +43,7 @@ Add `<package>@sha256:<definition digest>` to `factories.allow`:
 ```yaml title="apm-policy.yml"
 factories:
   allow:
-    - danielmeppiel/apmx-demo-factory@sha256:0bec0549b9af1e093c5204610163203ca6a58ea7602ad1021cdd381c042b039e
+    - danielmeppiel/apmx-demo-factory@sha256:77a71a565eaabccb84d1158270a200191c518010f1ca0e5cde70ac7706ca41b5
 ```
 
 The name before `@sha256:` is a label shown in the Factory row; only the
@@ -182,6 +183,8 @@ When your factories move to a new APMX release:
    newer gate accepts no signer in another repository without it.
 4. While both releases still deliver, list two signer entries, one per
    commit, and remove the old one when its deliveries are merged.
+5. Coming from v0.9.0 or earlier, add each factory's new digest next to the old one,
+   once: [`--plan` of the new version prints it](#approve-a-factory-before-its-first-run).
 
 A delivery signed at another commit fails Identity with
 `signed by <workflow> at <commit>, policy requires <workflow_sha>`. A signer
