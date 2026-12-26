@@ -95,8 +95,8 @@ Predicate type `https://slsa.dev/provenance/v1`.
 `resolvedDependencies[]`. Each stage has `contractSha256`, `needs`,
 `produces`, `checks`, `resources` (every `checks/` file with its path, SHA-256
 and size), `capabilities` (the selected skills and instructions, each with its
-kind and source path), `limits`, `budget` and
-`selectionSchema`. `resolvedDependencies` are the APM lock entries, including
+kind and source path), `budget` and
+`selectionSchema`; up to v0.9.0 also `limits`. `resolvedDependencies` are the APM lock entries, including
 the factory package itself.
 
 The **definition digest** is the SHA-256 of this canonical JSON with a final

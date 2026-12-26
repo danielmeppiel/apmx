@@ -56,7 +56,7 @@ include the harness, the model, clocks, paths or the package label.
 
 `apmx FACTORY --plan` prints it
 [before the first run](/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
-The audit's Factory row shows it as `definition sha256:0bec0549b9af..`.
+The audit's Factory row shows its first 12 characters, as `definition sha256:77a71a565eaa..`.
 
 ## Share it as an APM package
 
