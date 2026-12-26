@@ -532,8 +532,8 @@ is `factories` as `empty`; apmx still applies its rules and runs
   **base branch**. For a signer in another repository, and outside a PR, there
   is no default: without `ref` nothing it signed is accepted, and the Identity
   row says what to add. Whoever can push to the branch named here can have
-  anything signed, so protect it. Deliveries signed by earlier versions follow
-  the same rule.
+  anything signed, so protect it. Deliveries signed by v0.9.0 or earlier
+  aren't accepted at all: see [Moving from v0.9.0 or earlier](#moving-from-v090-or-earlier).
 - `workflow_sha` (40 hex) pins the signer workflow's code. Whoever controls the
   workflow's repository can move a tag or a branch, so `@<ref>` alone does not
   pin the reviewed `run.yml`; `workflow_sha` does. Pin the **commit**: `git

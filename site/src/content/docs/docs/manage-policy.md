@@ -178,13 +178,17 @@ When your factories move to a new APMX release:
 2. In a clone of `danielmeppiel/apmx`, run `git rev-parse <tag>^{commit}` and
    put the result in `workflow_sha`. The annotated tag object's SHA is also
    accepted.
-3. Coming from v0.8.0 or earlier, move the gate's `setup` action to the new
-   release in the same change. v0.8.0 cannot load a policy with `ref`, and a
-   newer gate accepts no signer in another repository without it.
-4. While both releases still deliver, list two signer entries, one per
-   commit, and remove the old one when its deliveries are merged.
-5. Coming from v0.9.0 or earlier, add each factory's new digest next to the old one,
-   once: [`--plan` of the new version prints it](#approve-a-factory-before-its-first-run).
+3. Coming from v0.9.0 or earlier, the old and the new release can't deliver side by
+   side: neither gate finds the other's signatures. So move the gate's `setup` action,
+   `run.yml` and the policy together. In the policy, the new signer entry and each
+   factory's new digest replace the old ones;
+   [`--plan` of the new version prints the digest](#approve-a-factory-before-its-first-run).
+   A signer in another repository also needs `ref`, which v0.8.0 and earlier didn't have.
+   The steps, and what to do with open deliveries:
+   [Moving from v0.9.0 or earlier](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#moving-from-v090-or-earlier).
+4. Later releases that share the new signature format can deliver side by side. While
+   both do, list two signer entries, one per commit, and remove the old one when its
+   deliveries are merged.
 
 A delivery signed at another commit fails Identity with
 `signed by <workflow> at <commit>, policy requires <workflow_sha>`. A signer
