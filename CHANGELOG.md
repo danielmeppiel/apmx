@@ -20,8 +20,9 @@
   `apmx audit` and `--plan` say that they don't count. A package that the project brings and
   the factory uses does count, in the version that the project gets. If it isn't clear
   whether the factory uses a package, it counts. If a project has packages of its own,
-  v0.9.0's gate refuses the new receipts: change the gate, `run.yml` and the policy
-  together. See [One number for many
+  `apmx audit` of v0.9.1 and earlier refuses a new receipt that has its evidence, for
+  example on your machine: update it, too. Their gate accepts it, once the policy has the
+  new number. See [One number for many
   projects?](https://danielmeppiel.github.io/apmx/docs/manage-policy/#one-number-for-many-projects).
 
 ### Fixed
