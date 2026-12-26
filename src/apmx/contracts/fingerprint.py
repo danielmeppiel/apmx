@@ -65,8 +65,15 @@ def planned(stages: Stages) -> Fingerprint:
     unclear = next((split.doubt for split in splits if split.doubt), "")
     used = everything if any(split.keys is None for split in splits) else set()
     used = used.union(*(split.keys or () for split in splits))
-    shared = {key for split in splits for key in split.shared}
     kept, _ = read_lock(first.project_root)
+    shared = {key for split in splits for key in split.shared}
+    if package and kept:  # Its lock decides what a branch or a tag stands for.
+        shared |= {
+            key
+            for key in used
+            if kept.get_dependency(key)
+            and not is_full_commit_sha(lock.get_dependency(key).resolved_ref or "")
+        }
     doubts = _doubts(stages, imports_root / "apm_modules", kept, lock, used)
     if unclear and not first.apm_backend:
         doubts += (f"{unclear}. Run apm install in this project.",)

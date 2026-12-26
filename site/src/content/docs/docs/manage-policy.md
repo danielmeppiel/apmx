@@ -112,8 +112,9 @@ package stays in, and the preview says why.
 **A changed check changes the number,** whichever way it comes: its name or command in the
 contract, a file under the factory's `checks/`, or a script of a skill, also when the
 project brings another version of it. A project replaces a package if it directly depends
-on one that has the name in the factory's `imports`, or on another version of one that the
-factory names by a branch. If the factory names a full commit, APM refuses a project that
+on one that has the name in the factory's `imports`. It also does if it gets another
+version of one that the factory names by a branch: because it depends on it, directly or
+through another package, or because its lock pins it. If the factory names a full commit, APM refuses a project that
 names another commit of it. To see the number of a project that brings one of these
 packages, run the preview in a copy of that project.
 
@@ -121,7 +122,14 @@ packages, run the preview in a copy of that project.
 the tools on the machine and what a check loads from the network. The project's `apm.yml`
 and lock are such files, too. If a check runs or reads a script outside `checks/`, a change
 to that script doesn't change the number, so keep everything that a check relies on under
-`checks/`.
+`checks/`. For a factory in a folder, the number doesn't show either whether a file under
+`checks/` is executable, because Windows doesn't know that.
+
+**The number doesn't approve the project's own instructions,** such as `AGENTS.md`, nor
+files that the project's packages put into it. An agent can read them like any other file
+of the project. An ordinary run starts Copilot without them, but a
+[member](https://github.com/danielmeppiel/apmx/blob/main/docs/member.md) may load them: it
+works in the whole worktree.
 
 **A `checks/` folder of the project** can't mix with a package's. If it holds anything, also
 an unrelated file, APMX refuses the preview and the run (exit 22). An empty one is fine.

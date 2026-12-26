@@ -114,6 +114,7 @@ def test_the_projects_unrelated_packages_are_listed_but_do_not_count(factory, ca
     assert text.endswith(f"Fingerprint sha256:{before}")
     assert "Packages in it: org/deep, org/job, org/style." in text
     assert "only this project uses them: org/more, org/own. The receipt lists them." in text
+    assert "can still read files that they put into this project." in text
     assert _run(caller, *JOB) == before
     (receipt,) = _receipts(caller)
     names = {item["name"] for item in verifier.inspect(receipt)[0].bom["components"]}
@@ -133,8 +134,19 @@ def test_a_package_with_two_parents_stays_in(factory, caller) -> None:
         (factory / "own/apm.yml").write_text(_manifest("own", f"org/deep#{ref}"))
         _project(caller, "org/own#main")
         text = _said(_plan(*JOB))
-        assert "apm.yml it brings org/deep, which the factory uses." in text
+        assert "apm.yml it brings org/deep, which is in it." in text
         assert (before in text) is (ref == COMMIT)
+
+
+def test_the_projects_lock_decides_what_a_branch_means(factory, caller, apm) -> None:
+    """The project has the factory installed, and its lock keeps org/deep where it was."""
+    (factory / "style/apm.yml").write_text(_manifest("style", "org/deep#main"))
+    _refused(_plan(*JOB), "org/deep#main isn't a full commit, so it can move.")
+    _project(caller, f"org/job#{COMMIT}")
+    apm(caller)
+    text = _said(_plan(*JOB))
+    assert "with apm.lock.yaml, apm.yml it brings org/deep, which is in it." in text
+    assert "Nothing of this project" not in text and "Fingerprint sha256:" in text
 
 
 def test_a_project_package_that_fulfils_an_import_counts(factory, caller) -> None:
@@ -142,7 +154,7 @@ def test_a_project_package_that_fulfils_an_import_counts(factory, caller) -> Non
     shutil.copytree(factory / "style", factory / "mine")
     _project(caller, f"org/mine#{COMMIT}")
     text = _said(_plan(*JOB))
-    assert "apm.yml it brings org/deep, org/mine, which the factory uses." in text
+    assert "apm.yml it brings org/deep, org/mine, which is in it." in text
     assert before not in text and "only this project" not in text
 
 

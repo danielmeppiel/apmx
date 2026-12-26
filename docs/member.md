@@ -36,6 +36,9 @@ target branch, so only the base that GitHub works out itself is proof.
   the worktree's files. Give a local factory's path relative to the worktree. It
   must hold one contract, and that contract produces one patch, such as
   `produces: changes.diff`.
+- **The project can steer the agent, too.** Copilot starts in the worktree and isn't told to
+  leave out custom instructions, as in an ordinary run. So it may load the project's own,
+  such as `AGENTS.md`. The factory's fingerprint doesn't cover them.
 - **The change is a commit.** When the agent ends, APMX commits what it left, except
   files that `.gitignore` names: the agent must commit those itself. The patch
   is made from Git's objects between the base and that commit. An unfinished merge or

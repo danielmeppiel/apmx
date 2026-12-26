@@ -2337,7 +2337,7 @@ class ContractLogger:
         elif planned.shared:
             say(
                 f"This project decides it, too: with {files} it brings "
-                f"{', '.join(planned.shared)}, which the factory uses. Another project can have "
+                f"{', '.join(planned.shared)}, which is in it. Another project can have "
                 "another one."
             )
         else:
@@ -2350,7 +2350,8 @@ class ContractLogger:
         if planned.others:
             say(
                 f"Not in it, because only this project uses them: {', '.join(planned.others)}. "
-                "The receipt lists them."
+                "The receipt lists them. The agent and the checks can still read files that they "
+                "put into this project."
             )
         self._show(_DisplayLine(f"Fingerprint  sha256:{planned.sha256}", level=0))
 

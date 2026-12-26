@@ -8,8 +8,8 @@ with the factory, where another version of it changes the fingerprint.
 
 import posixpath
 import re
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, replace
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..deps.lockfile import LockedDependency, LockFile
@@ -30,33 +30,37 @@ def plain(name: str) -> str:
     )
 
 
-class _Doubt(Exception):
-    """Why it can't be known what a package uses."""
-
-
 @dataclass(frozen=True)
 class _Inventory:
     lock: LockFile
     root: Path  # the folder that holds apm_modules
     limits: ContractLimits
     verified: frozenset[str]  # packages whose bytes this plan has already compared with the lock
+    read: dict[str, tuple[list[LockedDependency], str]] = field(default_factory=dict)
 
     def place(self, dep: LockedDependency) -> Path:
         return dep.to_dependency_ref().get_install_path(self.root / "apm_modules")
 
-    def children(self, dep: LockedDependency) -> Iterator[LockedDependency]:
-        """What APM installs for this package. It ignores a package's devDependencies."""
-        key, place = dep.get_unique_key(), self.place(dep)
+    def children(self, dep: LockedDependency) -> tuple[list[LockedDependency], str]:
+        """What APM installs for this package, and why that may not be all.
+
+        APM ignores a package's devDependencies.
+        """
+        key = dep.get_unique_key()
+        if key not in self.read:
+            self.read[key] = self._read(key, dep)
+        return self.read[key]
+
+    def _read(self, key: str, dep: LockedDependency) -> tuple[list[LockedDependency], str]:
+        place, found = self.place(dep), []
         try:
             if key not in self.verified and dep.source != "local":
                 verify_inventory_package(self.root, dep, self.lock)
             if not (place / "apm.yml").exists() and (place / "SKILL.md").is_file():
-                return
+                return found, ""
             manifest, _, _ = read_project_manifest(place, self.limits)
-        except (ContractError, OSError) as exc:
-            raise _Doubt(
-                f"{plain(key)} isn't installed as its lock says, or can't be read"
-            ) from exc
+        except (ContractError, OSError):
+            return found, f"{plain(key)} isn't installed as its lock says, or can't be read"
         for declared in (manifest.dependencies or {}).get("apm", []):
             if declared.is_local and dep.source == "local":
                 child = self._beside(key, declared.local_path)
@@ -64,8 +68,9 @@ class _Inventory:
                 child = self.lock.get_dependency(_key(dep, declared))
             if child is None:
                 said = plain(declared.local_path or declared.get_unique_key())
-                raise _Doubt(f"the lock doesn't show what {plain(key)} means by {said}")
-            yield child
+                return found, f"the lock doesn't show what {plain(key)} means by {said}"
+            found.append(child)
+        return found, ""
 
     def _beside(self, parent: str, path: str | None) -> LockedDependency | None:
         """A folder that a package in a folder names."""
@@ -83,10 +88,9 @@ class _Inventory:
             if dep.get_unique_key() in found:
                 continue
             found.add(dep.get_unique_key())
-            try:
-                pending.extend(self.children(dep))
-            except _Doubt as exc:
-                doubt = doubt or str(exc)
+            children, unknown = self.children(dep)
+            pending.extend(children)
+            doubt = doubt or unknown
         return found, doubt
 
 
