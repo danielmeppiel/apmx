@@ -12,6 +12,19 @@
   See [Approve a factory before its first
   run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 
+### Fixed
+
+- **A factory with skills in its own repository gets its receipt.** So does every factory
+  or project that uses two packages from one repository at the same commit. Before, the
+  checks passed, but the run ended with exit 23, also in `run.yml`: APM gives such packages
+  one name, and an inventory allows no name twice. No fingerprint changes. The gate needs
+  this version, too: 0.9.0 refuses these new receipts. A receipt that was lost this way can
+  be [written again from the run's folder](docs/evidence.md#export-again-without-inference).
+- **`apmx audit` finds an imported skill whatever its folder is called.** It refused a
+  signed delivery (`reinstalled skill ... does not match`) if a contract imported a package
+  whose folder has another name, one with several skills, or one by its path. It now
+  compares each skill with the reinstalled package itself.
+
 ## 0.9.0 - 2026-12-25
 
 **0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent
