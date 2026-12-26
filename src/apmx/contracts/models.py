@@ -47,23 +47,9 @@ class ContractLimits:
     """Admission and supervision limits, not native-host confinement."""
 
     source_bytes: int = 256 * 1024
-    input_files: int = 16
-    input_bytes: int = 16 * 1024 * 1024
-    baseline_files: int = 10_000
-    baseline_bytes: int = 128 * 1024 * 1024
-    file_bytes: int = 8 * 1024 * 1024
-    resource_files: int = 256
-    resource_bytes: int = 8 * 1024 * 1024
-    output_bytes: int = 4 * 1024 * 1024
-    output_files: int = 16
-    output_total_bytes: int = 16 * 1024 * 1024
-    check_count: int = 8
-    attempt_seconds: float = 1200
-    check_seconds: float = 180
     cleanup_seconds: float = 6
     frame_bytes: int = 1024 * 1024
     transcript_bytes: int = 4 * 1024 * 1024
-    chain_contracts: int = 64
 
 
 @dataclass(frozen=True)

@@ -101,22 +101,16 @@ def write_file(context: ExportContext, name: object, content: object) -> dict:
     if not isinstance(content, str):
         raise ContractError("write_file requires text content.", code="tool_arguments")
     raw = content.encode("utf-8")
-    maximum = (
-        context.limits.output_bytes if relative in context.outputs else context.limits.file_bytes
-    )
-    if len(raw) > maximum:
-        raise ContractError("Working file exceeds its byte limit.", code="tool_file_limit")
     original_mode = None
     if target.exists():
-        _, original = workspace._read(context.producer, relative, maximum)
-        original_mode = original.mode
+        original_mode = workspace._entry(context.producer, relative).mode
     target.parent.mkdir(parents=True, exist_ok=True)
     context.path(relative)
     with _writable_copy(context.producer, relative, original_mode):
         atomic_write_text(
             target, content, normalize_line_endings=False, new_file_mode=0o644, durable=True
         )
-    _, observed = workspace._read(context.producer, relative, maximum)
+    observed = workspace._entry(context.producer, relative)
     if observed.sha256 != hashlib.sha256(raw).hexdigest():
         raise ContractError("Working file changed during publication.", code="tool_file_changed")
     return {"path": relative, "sha256": observed.sha256, "size": observed.size}
@@ -125,7 +119,7 @@ def write_file(context: ExportContext, name: object, content: object) -> dict:
 def delete_file(context: ExportContext, name: object) -> dict:
     """Remove one regular private working file, never a directory or caller file."""
     relative, target = context.path(name)
-    _, original = workspace._read(context.producer, relative, context.limits.file_bytes)
+    original = workspace._entry(context.producer, relative)
     context.path(relative)
     with _writable_copy(context.producer, relative, original.mode):
         target.unlink()
@@ -149,17 +143,11 @@ def _base(context: ExportContext) -> dict[str, tuple[bytes, FileEntry]]:
 def _working(context: ExportContext) -> dict[str, tuple[bytes, FileEntry]]:
     values = {}
     pending = [context.producer]
-    count = total = 0
     excluded = {name.casefold() for name in context.outputs}
     originals = {entry.relative_path for entry in context.files}
     while pending:
         with os.scandir(pending.pop()) as entries:
             for item in entries:
-                count += 1
-                if count > context.limits.baseline_files:
-                    raise ContractError(
-                        "Export workspace exceeds the file limit.", code="export_limit"
-                    )
                 path = Path(item.path)
                 name = path.relative_to(context.producer).as_posix()
                 if item.name.casefold() == ".git" and path.parent != context.producer:
@@ -180,13 +168,7 @@ def _working(context: ExportContext) -> dict[str, tuple[bytes, FileEntry]]:
                     pending.append(path)
                     continue
                 context.path(name)
-                raw, entry = workspace._read(context.producer, name, context.limits.file_bytes)
-                total += entry.size
-                if total > context.limits.baseline_bytes:
-                    raise ContractError(
-                        "Export workspace exceeds the byte limit.", code="export_limit"
-                    )
-                values[name] = (raw, entry)
+                values[name] = workspace._read(context.producer, name)
     names = {name.casefold() for name in values}
     if len(names) != len(values):
         raise ContractError("Export paths collide by case.", code="export_path")
@@ -268,7 +250,6 @@ def export_changes(context: ExportContext, output: object) -> dict:
             "HEAD",
             "--",
             ".",
-            maximum_bytes=context.limits.output_bytes,
         )
     if _base(context) != base or _working(context) != current:
         raise ContractError("Working files changed during export.", code="export_drift")

@@ -68,9 +68,7 @@ def test_git_export_uses_actual_files_not_producer_index(prepared):
     assert receipt["base_tree"] != receipt["result_tree"]
     for excluded in (b"implementation.md", b"checks/", b"job.contract.md", b".git/index"):
         assert excluded not in patch
-    artifact = workspace.capture_output(
-        snapshot, plan.contract.produces, store.directory, plan.limits
-    )
+    artifact = workspace.capture_output(snapshot, plan.contract.produces, store.directory)
     candidate = workspace.prepare_check_workspace(snapshot, artifact, store.directory, "apply")
     local_git(candidate, "apply", "--", "changes.diff")
     assert (candidate / "src/calc.py").read_bytes() == b"def answer():\r\n    return 2\r\n"
@@ -193,7 +191,7 @@ def readonly_context(prepared):
     name = "src/calc.py"
     for root in (context.baseline, context.producer):
         (root / name).chmod(stat.S_IRUSR)
-    _, original = workspace._read(context.baseline, name, context.limits.file_bytes)
+    _, original = workspace._read(context.baseline, name)
     return replace(
         context,
         files=tuple(original if item.relative_path == name else item for item in context.files),
@@ -205,12 +203,10 @@ def readonly_context(prepared):
 def test_readonly_private_edits_and_export_preserve_baseline(prepared, windows_readonly, operation):
     context = readonly_context(prepared)
     name = "src/calc.py"
-    before = workspace._read(context.baseline, name, context.limits.file_bytes)
+    before = workspace._read(context.baseline, name)
     if operation == "overwrite":
         write_file(context, name, "def answer():\r\n    return 2\r\n")
-        assert workspace._read(context.producer, name, context.limits.file_bytes)[1].mode == (
-            before[1].mode
-        )
+        assert workspace._read(context.producer, name)[1].mode == (before[1].mode)
     else:
         delete_file(context, name)
         assert not (context.producer / name).exists()
@@ -218,20 +214,20 @@ def test_readonly_private_edits_and_export_preserve_baseline(prepared, windows_r
     assert receipt["changed_files"] == [name]
     patch = (context.producer / "changes.diff").read_bytes()
     assert b"old mode " not in patch and b"\nnew mode " not in patch
-    assert workspace._read(context.baseline, name, context.limits.file_bytes) == before
+    assert workspace._read(context.baseline, name) == before
     assert any(action == "unlink" and "tree" in path.parts for action, path in windows_readonly)
 
 
 @pytest.mark.windows_compat
 def test_failed_readonly_replacement_restores_original_bytes_and_permissions(prepared, monkeypatch):
     context = readonly_context(prepared)
-    before = workspace._read(context.producer, "src/calc.py", context.limits.file_bytes)
+    before = workspace._read(context.producer, "src/calc.py")
     monkeypatch.setattr(
         atomic_io, "_replace_atomic_file", Mock(side_effect=OSError("storage failed"))
     )
     with pytest.raises(OSError, match="storage failed"):
         write_file(context, "src/calc.py", "replacement\n")
-    assert workspace._read(context.producer, "src/calc.py", context.limits.file_bytes) == before
+    assert workspace._read(context.producer, "src/calc.py") == before
     assert not list((context.producer / "src").glob("apm-atomic-*"))
 
 
@@ -351,10 +347,8 @@ def test_stdio_protocol_calls_real_tools_and_captures_receipts(prepared):
     assert {tool["name"] for tool in replies[2]["result"]["tools"]} == set(artifact_tools.TOOLS)
     assert all(not item["result"].get("isError") for item in replies[-2:])
     invoke(server, "write_file", {"path": "implementation.md", "content": "Report.\n"})
-    artifact = workspace.capture_output(
-        snapshot, plan.contract.produces, store.directory, plan.limits
-    )
-    captured = artifact_tools.capture_exports(store.directory, artifact, snapshot, plan.limits)
+    artifact = workspace.capture_output(snapshot, plan.contract.produces, store.directory)
+    captured = artifact_tools.capture_exports(store.directory, artifact, snapshot)
     assert len(captured) == 1
     receipt = json.loads((store.directory / captured[0].relative_path).read_bytes())
     assert receipt["patch_sha256"] == artifact.files[0].sha256
@@ -371,9 +365,9 @@ def test_protocol_errors_fail_closed(prepared, frame):
     assert server.state["failed"] is True
 
 
-@pytest.mark.parametrize("fault", ["arguments", "unknown-tool", "limit", "cancelled", "publish"])
+@pytest.mark.parametrize("fault", ["arguments", "unknown-tool", "cancelled", "publish"])
 def test_tool_errors_or_inflight_cancellation_prevent_later_admission(prepared, monkeypatch, fault):
-    plan, snapshot, store, context = prepared
+    _plan, snapshot, store, context = prepared
     server = ArtifactServer(context)
     if fault == "cancelled":
         monkeypatch.setattr(
@@ -382,9 +376,6 @@ def test_tool_errors_or_inflight_cancellation_prevent_later_admission(prepared, 
         with pytest.raises(KeyboardInterrupt):
             invoke(server, "write_file", {"path": "src/calc.py", "content": "x"})
     else:
-        if fault == "limit":
-            server.state["operations"] = 64
-            server.save()
         if fault == "publish":
             monkeypatch.setattr(
                 "apmx.runtime.artifact_mcp.write_file", Mock(side_effect=OSError("failed"))
@@ -398,7 +389,7 @@ def test_tool_errors_or_inflight_cancellation_prevent_later_admission(prepared, 
         )
         assert response["isError"] is True
     with pytest.raises(ContractError, match="did not finish"):
-        artifact_tools.capture_exports(store.directory, None, snapshot, plan.limits)
+        artifact_tools.capture_exports(store.directory, None, snapshot)
 
 
 def test_frozen_dispatch_uses_bundled_executable_without_a_public_flag(prepared, monkeypatch):
@@ -584,10 +575,7 @@ def test_a_second_tool_server_keeps_the_first_ones_exports_and_errors(prepared):
     assert (state["errors"], state["operations"]) == (1, 3)
 
 
-def test_server_write_limit_and_undeclared_export_are_reported(prepared):
-    context = replace(prepared[3], limits=replace(prepared[3].limits, file_bytes=2))
-    with pytest.raises(ContractError, match="byte limit"):
-        write_file(context, "src/calc.py", "longer")
+def test_an_undeclared_export_is_reported(prepared):
     server = ArtifactServer(prepared[3])
     response = invoke(server, "export_changes", {"output": "not-declared"})
     assert response["isError"] and server.state["error"] == "undeclared_output"

@@ -1875,8 +1875,7 @@ class ContractLogger:
             command += " --allow-host-access"
         self._plan_footer(command)
         self._write(
-            f"Time limits: run {plan.limits.attempt_seconds:g}s; "
-            f"each check {plan.limits.check_seconds:g}s",
+            "Time limit: only a budget in the contract, if it has one",
             severity="detail",
             detail=True,
             indent=0,
@@ -2289,7 +2288,7 @@ class ContractLogger:
                 if plan.allow_unproven_inputs
                 else "strict VERIFIED-only; native outputs block"
             ),
-            f"Limits: {first.limits.chain_contracts} discovered contracts; "
+            "Limits: "
             + (
                 "retries only within the explicit per-contract budgets above."
                 if any(node.plan.contract.budget is not None for node in plan.nodes)

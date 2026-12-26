@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from . import patches
-from .models import ContractError, ContractLimits
+from .models import ContractError
 from .process import local_git
 
 # At every level: what GitHub, agent tools and editors read as rules, rights or hooks.
@@ -78,29 +78,20 @@ def make_patch(repository: Path, base: str, head: str, target: Path) -> None:
     outside = [path for path in paths if not path.startswith(prefix)]
     if outside:
         raise _refuse(f"The change isn't supported: {outside[0]} is outside {prefix}")
-    limit = ContractLimits().output_bytes
-    try:
-        raw = local_git(
-            repository,
-            *_DIFF,
-            "-p",
-            "--binary",
-            "--full-index",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--relative",
-            base,
-            head,
-            "--",
-            maximum_bytes=limit,
-        )
-    except ContractError as exc:
-        if exc.code != "git_output_limit":
-            raise
-        raise _refuse(
-            f"The change isn't supported: its patch is larger than {limit >> 20} MiB."
-        ) from exc
+    raw = local_git(
+        repository,
+        *_DIFF,
+        "-p",
+        "--binary",
+        "--full-index",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--relative",
+        base,
+        head,
+        "--",
+    )
     for section in re.split(rb"^(?=diff --git )", raw, flags=re.MULTILINE)[1:]:
         files = patches.parse(section)
         if (

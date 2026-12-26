@@ -454,8 +454,8 @@ def supervise_process(
     started = time.monotonic()
     if os.name != "nt":
         return ProcessObservation(None, error="The native Windows adapter requires Windows.")
-    if not math.isfinite(request.timeout_seconds) or not math.isfinite(limits.cleanup_seconds):
-        return ProcessObservation(None, error="Process deadlines must be finite.")
+    if math.isnan(request.timeout_seconds) or not math.isfinite(limits.cleanup_seconds):
+        return ProcessObservation(None, error="Process deadlines must be numbers.")
     if request.timeout_seconds <= 0:
         return ProcessObservation(None, stop_reason="timeout")
     if limits.cleanup_seconds <= 0:

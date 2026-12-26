@@ -75,9 +75,6 @@ SCHEMAS = {
 BUNDLED_SCHEMAS = Path(__file__).resolve().parent / "schemas"
 ROWS = ("Integrity", "Factory", "Checks", "Outputs")
 ASSURANCE = "Unsigned content binding and format compatibility, not authenticated attestation."
-MAX_BUNDLE = 16 * 1024 * 1024
-MAX_LINES = 4096
-MAX_FILE = 16 * 1024 * 1024
 _HEX = re.compile(r"[0-9a-f]{64}")
 _GIT = re.compile(r"[0-9a-f]{40}")
 _STAGE_KEYS = {
@@ -208,7 +205,7 @@ def safe_path(name: object) -> bool:
     )
 
 
-def read(root: Path, name: str, limit: int = MAX_FILE) -> bytes:
+def read(root: Path, name: str) -> bytes:
     relative = PurePosixPath(name)
     require(
         isinstance(name, str)
@@ -225,7 +222,7 @@ def read(root: Path, name: str, limit: int = MAX_FILE) -> bytes:
         path = path / part
         require(not path.is_symlink(), "Symlink reference refused.")
     info = path.stat()
-    require(stat.S_ISREG(info.st_mode) and info.st_size <= limit, "Unbounded file.")
+    require(stat.S_ISREG(info.st_mode), "Not a regular file.")
     raw = path.read_bytes()
     require(len(raw) == info.st_size, "File changed while reading.")
     return raw
@@ -365,7 +362,7 @@ def references(receipt: Receipt) -> list[str]:
 
 
 def _parse_lines(receipt: Receipt) -> None:
-    require(0 < len(receipt.lines) <= MAX_LINES, "The bundle has no statements or too many.")
+    require(bool(receipt.lines), "The bundle has no statements.")
     for number, line in enumerate(receipt.lines, 1):
         envelope = document(line)
         require(
@@ -419,8 +416,7 @@ def _integrity(receipt: Receipt, schemas: Path | None) -> None:
     if receipt.evidence is not None and receipt.evidence.is_dir():
         require(not receipt.evidence.is_symlink(), "Evidence directory is a symlink.")
         store = receipt.evidence / "sha256"
-        for count, path in enumerate(store.iterdir() if store.is_dir() else (), 1):
-            require(count <= 100_000, "Unbounded evidence store.")
+        for path in store.iterdir() if store.is_dir() else ():
             require(_HEX.fullmatch(path.name) is not None, f"Unexpected evidence file {path.name}.")
             receipt.blob(path.name)
     else:
@@ -872,7 +868,6 @@ def delivered_outputs(receipt: Receipt) -> dict[str, str]:
 
 
 def load_lines(raw: bytes) -> list[bytes]:
-    require(len(raw) <= MAX_BUNDLE, "The bundle is larger than 16 MiB.")
     require(raw.endswith(b"\n"), "The bundle does not end with a newline.")
     lines = raw[:-1].split(b"\n")
     require(all(lines), "The bundle has an empty line.")
@@ -914,7 +909,7 @@ def inspect(
     receipt = Receipt(path, evidence=evidence if evidence is not None else path.parent / EVIDENCE)
     try:
         with _row("Integrity"):
-            receipt.lines = load_lines(read(path.parent, path.name, MAX_BUNDLE))
+            receipt.lines = load_lines(read(path.parent, path.name))
     except Failure as failure:
         return receipt, failure
     return _inspect(receipt, schemas, require_capability)

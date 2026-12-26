@@ -39,7 +39,7 @@ def _plain(name: str) -> str:
 def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Fingerprint:
     """The fingerprint of these admitted contracts, in the order in which they run."""
     first = stages[0][0]
-    source, limits = first.source, first.limits
+    source = first.source
     package = source is not None and source.package_ref is not None
     local = package and source.assurance == "observed-local-source"
     if local and not first.apm_backend:
@@ -47,7 +47,7 @@ def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Finge
             doubts=("The package is a local folder, which has no commit. Give a Git package.",)
         )
     imports_root = first.imports_root or first.project_root
-    lock, digest = read_lock(imports_root, limits)
+    lock, digest = read_lock(imports_root)
     if digest != first.lock_digest:
         raise ContractError("The APM lock changed. Plan again.", code="plan_changed")
     # A run lets APM install what this preview reads from where it is installed already.
@@ -67,7 +67,7 @@ def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Finge
         facts = records._json_value({**records.plan_facts(plan), "baseline": baseline})
         entries.append((plan.contract, facts))
     dependencies = evidence.lock_dependencies(lock) if lock else []
-    kept, _ = read_lock(first.project_root, limits)
+    kept, _ = read_lock(first.project_root)
     files, packages = _project(stages, package, kept, lock)
     return Fingerprint(
         evidence.digest(evidence.definition(entries, dependencies)),

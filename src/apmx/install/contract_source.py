@@ -66,12 +66,12 @@ def _private_root(caller_root: Path, original_root: Path | None) -> Iterator[Pat
 def _original_bytes(root: Path, limits: ContractLimits) -> tuple[bytes, bytes | None]:
     manifest = _read_bytes(root / "apm.yml", maximum=limits.source_bytes, root=root)
     path = resolve_lockfile_path_for_read(root, read_only=True)
-    lock = _read_bytes(path, maximum=limits.file_bytes, root=root) if path.exists() else None
+    lock = _read_bytes(path, root=root) if path.exists() else None
     return manifest, lock
 
 
-def _selected_source(stage: Path, requested: DependencyReference, limits: ContractLimits):
-    lock, _ = read_lock(stage, limits)
+def _selected_source(stage: Path, requested: DependencyReference):
+    lock, _ = read_lock(stage)
     matches = (
         []
         if lock is None
@@ -106,7 +106,6 @@ def _selected_source(stage: Path, requested: DependencyReference, limits: Contra
             stage,
             locked,
             lock,
-            limits,
             error_code="source_changed",
         )
     return root.resolve(), locked, managed_metadata
@@ -214,7 +213,7 @@ def prepare_contract_source(
         caller_package, _, caller_manifest_digest = read_project_manifest(
             caller_root, limits, allow_missing=True
         )
-        caller_lock, caller_lock_digest = read_lock(caller_root, limits)
+        caller_lock, caller_lock_digest = read_lock(caller_root)
         declarations = list((caller_package.dependencies or {}).get("apm", []))
         declarations.extend((caller_package.dev_dependencies or {}).get("apm", []))
         selection = select_manifest_dependency(package_ref, declarations, caller_lock)
@@ -233,7 +232,7 @@ def prepare_contract_source(
             _validate_source_pin(declared, locked)
             installed = locked.to_dependency_ref().get_install_path(caller_root / "apm_modules")
             if not requested.is_local and (installed.exists() or installed.is_symlink()):
-                _selected_source(caller_root, requested, limits)
+                _selected_source(caller_root, requested)
         original = None
         original_hash = None
         manifest = lock_bytes = None
@@ -243,9 +242,9 @@ def prepare_contract_source(
             if has_symlink_component(Path(path.anchor), path):
                 raise ContractError("Local package contains a symlink.", code="source_escape")
             original = path.resolve()
-            original_hash = source_hash(original, limits)
+            original_hash = source_hash(original)
             manifest, lock_bytes = _original_bytes(original, limits)
-            read_lock(original, limits)
+            read_lock(original)
             contracts = _entry_contracts(original, contract_relative_path, factory, limits)
             resources = _resource_subdirectory(original, contract_relative_path, factory)
             requested = DependencyReference.parse(str(original))
@@ -281,14 +280,14 @@ def prepare_contract_source(
             and selection.status == DependencySelectionStatus.MATCHED
             and caller_lock is not None
         ):
-            root, locked, managed_metadata = _selected_source(caller_root, requested, limits)
+            root, locked, managed_metadata = _selected_source(caller_root, requested)
             _entry_contracts(root, contract_relative_path, factory, limits)
             yield ContractSource(
                 root,
                 contract_relative_path,
                 package_ref,
                 locked.resolved_commit,
-                source_hash(root, limits),
+                source_hash(root),
                 "locked-package-hash",
                 imports_root=caller_root,
                 managed_metadata=managed_metadata,
@@ -299,7 +298,7 @@ def prepare_contract_source(
         with _private_root(caller_root, original) as stage:
             if caller_manifest_digest is not None:
                 frozen = apm_backend.snapshot_manifest(caller_root, stage, limits)
-                established, _ = read_lock(stage, limits)
+                established, _ = read_lock(stage)
                 staged_package, _, _ = read_project_manifest(stage, limits)
                 staged_declarations = list((staged_package.dependencies or {}).get("apm", []))
                 staged_declarations.extend((staged_package.dev_dependencies or {}).get("apm", []))
@@ -330,7 +329,7 @@ def prepare_contract_source(
                         on_preparation=on_preparation,
                         verbose=verbose,
                     )
-                installed_lock, _ = read_lock(stage, limits)
+                installed_lock, _ = read_lock(stage)
                 apm_backend.require_preserved_pins(established, installed_lock)
             else:
                 if caller_lock is not None:
@@ -355,14 +354,14 @@ def prepare_contract_source(
                         verbose=verbose,
                     )
             _, _, current_manifest = read_project_manifest(caller_root, limits, allow_missing=True)
-            _, current_lock = read_lock(caller_root, limits)
+            _, current_lock = read_lock(caller_root)
             if (current_manifest, current_lock) != (caller_manifest_digest, caller_lock_digest):
                 raise ContractError(
                     "Consumer declarations changed during preparation.", code="plan_changed"
                 )
-            root, locked, managed_metadata = _selected_source(stage, requested, limits)
+            root, locked, managed_metadata = _selected_source(stage, requested)
             _entry_contracts(root, contract_relative_path, factory, limits)
-            if original and source_hash(original, limits) != original_hash:
+            if original and source_hash(original) != original_hash:
                 raise ContractError(
                     "Original package changed during preparation.", code="source_changed"
                 )
@@ -371,9 +370,9 @@ def prepare_contract_source(
                 contract_relative_path,
                 package_ref,
                 locked.resolved_commit,
-                original_hash or source_hash(root, limits),
+                original_hash or source_hash(root),
                 "observed-local-source" if original else "observed-resolved-source",
-                prepared_hash=source_hash(root, limits),
+                prepared_hash=source_hash(root),
                 original_root=original,
                 original_manifest=manifest,
                 original_lock=lock_bytes,
@@ -404,7 +403,7 @@ def prepare_imports(
     admit_caller_policy(caller_root, limits=limits)
     contract = parse_contract(contract_path, limits=limits)
     package, _, manifest_digest = read_project_manifest(caller_root, limits, allow_missing=True)
-    lock, lock_digest = read_lock(caller_root, limits)
+    lock, lock_digest = read_lock(caller_root)
     declarations = list((package.dependencies or {}).get("apm", []))
     declarations.extend((package.dev_dependencies or {}).get("apm", []))
     consumer = bool(declarations or lock is not None)

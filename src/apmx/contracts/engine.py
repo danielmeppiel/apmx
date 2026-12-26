@@ -85,7 +85,7 @@ def _run_checks(
             request = check_request(
                 check.command,
                 check_root,
-                min(plan.limits.check_seconds, _remaining(deadline)),
+                _remaining(deadline),
             )
             observation = process.supervise_process(
                 request,
@@ -97,6 +97,7 @@ def _run_checks(
                 limits=plan.limits,
             )
         decoder.finish()
+        workspace.forget_files()
         integrity_ok = integrity_ok and workspace.verify_check_integrity(
             snapshot, artifact, check_root
         )
@@ -277,10 +278,8 @@ def run_attempt(
     seat = producer = None
     refused = ""
     completed = False
-    # A member may wait long for its team, so only a budget limits its time.
-    deadline = time.monotonic() + (math.inf if member else plan.limits.attempt_seconds)
-    if shared_deadline is not None:
-        deadline = min(deadline, shared_deadline)
+    # APMX sets no time of its own: a contract's budget does, and the job around it.
+    deadline = math.inf if shared_deadline is None else shared_deadline
     try:
         logger.attach_run(store.run_id, store.directory)
         events.emit(
@@ -355,6 +354,7 @@ def run_attempt(
                 limits=plan.limits,
             )
         decoder.finish()
+        workspace.forget_files()
         if seat:
             decoder.add_requests(seat.mail.hired)
         completed = decoder.completion_seen and decoder.native_exit_code == 0
@@ -402,7 +402,7 @@ def run_attempt(
                 artifact, refused = seat.deliver()
             else:
                 artifact = workspace.capture_output(
-                    snapshot, plan.contract.produces, store.directory, plan.limits
+                    snapshot, plan.contract.produces, store.directory
                 )
             store.update("capture", artifact=artifact)
         if not stop_reason and "artifact_tools" in request.control_observations:
@@ -412,7 +412,6 @@ def run_attempt(
                 store.directory,
                 artifact,
                 snapshot,
-                plan.limits,
                 subagent_failures=decoder.subagent_tool_failures,
             )
         if not stop_reason:

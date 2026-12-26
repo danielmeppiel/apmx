@@ -26,8 +26,6 @@ from pathlib import Path
 ZERO = "0" * 40
 EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 REGULAR = ("100644", "100755")
-MAX_FILES = 10_000
-MAX_BYTES = 16 * 1024 * 1024
 _INDEX = re.compile(r"index ([0-9a-f]{40})\.\.([0-9a-f]{40})(?: (100644|100755))?")
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?")
 
@@ -103,65 +101,61 @@ def _hunks(lines: list[str], i: int) -> int | None:
 
 def parse(raw: bytes) -> tuple[FilePatch, ...] | None:
     """File sections of an ``export_changes``-format patch, or None if it is not one."""
+    if not raw.startswith(b"diff --git ") or not raw.endswith(b"\n"):
+        return None
+    files: dict[str, FilePatch] = {}
+    # Inside a hunk every line has a sign before it, so this can only begin a section.
+    starts = [match.start() for match in re.finditer(rb"^diff --git ", raw, re.MULTILINE)]
+    for start, end in zip(starts, [*starts[1:], len(raw)], strict=True):
+        entry = _section(raw[start:end])
+        if entry is None or entry.path in files:
+            return None
+        files[entry.path] = entry
+    return tuple(files.values())
+
+
+def _section(raw: bytes) -> FilePatch | None:
     try:
-        text = raw.decode("utf-8")
+        lines = raw.decode("utf-8").split("\n")[:-1]
     except UnicodeDecodeError:
         return None
-    if not text.startswith("diff --git ") or not text.endswith("\n"):
+    path = _header_path(lines[0][len("diff --git ") :])
+    if path is None:
         return None
-    lines = text.split("\n")[:-1]
-    files: list[FilePatch] = []
-    seen: set[str] = set()
-    i = 0
-    while i < len(lines):
-        if not lines[i].startswith("diff --git "):
+    i = 1
+    created = deleted = None
+    if i < len(lines) and lines[i].startswith(("new file mode ", "deleted file mode ")):
+        kind, _, mode = lines[i].rpartition(" ")
+        if mode not in REGULAR:
             return None
-        path = _header_path(lines[i][len("diff --git ") :])
-        if path is None or path in seen or len(files) >= MAX_FILES:
-            return None
-        seen.add(path)
+        created, deleted = (mode, None) if kind == "new file mode" else (None, mode)
         i += 1
-        created = deleted = None
-        if i < len(lines) and lines[i].startswith(("new file mode ", "deleted file mode ")):
-            kind, _, mode = lines[i].rpartition(" ")
-            if mode not in REGULAR:
-                return None
-            created, deleted = (mode, None) if kind == "new file mode" else (None, mode)
-            i += 1
-        match = _INDEX.fullmatch(lines[i]) if i < len(lines) else None
-        if match is None:
+    match = _INDEX.fullmatch(lines[i]) if i < len(lines) else None
+    if match is None:
+        return None
+    old, new, mode = match.groups()
+    i += 1
+    if created:
+        if old != ZERO or new == ZERO or mode:
             return None
-        old, new, mode = match.groups()
-        i += 1
-        if created:
-            if old != ZERO or new == ZERO or mode:
-                return None
-            entry = FilePatch(path, None, new, created)
-        elif deleted:
-            if old == ZERO or new != ZERO or mode:
-                return None
-            entry = FilePatch(path, old, None, deleted)
-        else:
-            if ZERO in (old, new) or old == new or not mode:
-                return None
-            entry = FilePatch(path, old, new, mode)
-        tab = "\t" if " " in path else ""
-        before = "/dev/null" if created else f"a/{path}{tab}"
-        after = "/dev/null" if deleted else f"b/{path}{tab}"
-        if i < len(lines) and lines[i].startswith("--- "):
-            if lines[i : i + 2] != [f"--- {before}", f"+++ {after}"]:
-                return None
-            i = _hunks(lines, i + 2)
-            if i is None:
-                return None
-        elif (
-            (created and new != EMPTY_BLOB)
-            or (deleted and old != EMPTY_BLOB)
-            or not (created or deleted)
-        ):
+        entry = FilePatch(path, None, new, created)
+    elif deleted:
+        if old == ZERO or new != ZERO or mode:
             return None
-        files.append(entry)
-    return tuple(files)
+        entry = FilePatch(path, old, None, deleted)
+    else:
+        if ZERO in (old, new) or old == new or not mode:
+            return None
+        entry = FilePatch(path, old, new, mode)
+    if i == len(lines):
+        empty = new if created else old if deleted else None
+        return entry if empty == EMPTY_BLOB else None
+    tab = "\t" if " " in path else ""
+    before = "/dev/null" if created else f"a/{path}{tab}"
+    after = "/dev/null" if deleted else f"b/{path}{tab}"
+    if lines[i : i + 2] != [f"--- {before}", f"+++ {after}"]:
+        return None
+    return entry if _hunks(lines, i + 2) == len(lines) else None
 
 
 def unsafe(path: str) -> bool:
@@ -212,7 +206,6 @@ def _git_apply(work: Path, raw: bytes, env: dict[str, str]) -> str | None:
             env=env,
             capture_output=True,
             check=False,
-            timeout=60,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"git apply is unavailable ({type(exc).__name__})") from exc
@@ -231,9 +224,9 @@ def _target(work: Path, path: str) -> Path:
 
 def _walk(work: Path) -> set[str]:
     found = set()
-    for count, path in enumerate(work.rglob("*"), 1):
-        if count > MAX_FILES * 4 or path.is_symlink():
-            raise Mismatch("applying the patches produced a symlink or too many files")
+    for path in work.rglob("*"):
+        if path.is_symlink():
+            raise Mismatch("applying the patches produced a symlink")
         if not path.is_dir():
             found.add(path.relative_to(work).as_posix())
     return found
@@ -279,7 +272,7 @@ def apply(state: dict[str, tuple[str, bytes]], patch: Patch) -> dict[str, tuple[
                 result[item.path] = None
                 continue
             info = target.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+            if not stat.S_ISREG(info.st_mode):
                 raise Mismatch(f"{patch.name} gives no regular {item.path}")
             raw = target.read_bytes()
             if blob_id(raw) != item.new:

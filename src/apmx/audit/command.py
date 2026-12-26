@@ -116,8 +116,8 @@ def _rehash_outputs(receipt: verifier.Receipt, directory: Path) -> tuple[bool, s
             info = path.stat()
         except FileNotFoundError:
             return False, f"{relative} is missing from --outputs"
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 16 * 1024 * 1024:
-            return False, f"{relative} in --outputs is not a bounded regular file"
+        if not stat.S_ISREG(info.st_mode):
+            return False, f"{relative} in --outputs is not a regular file"
         if verifier.sha256(path.read_bytes()) != digest:
             return False, f"{relative} differs from its receipt subject (SHA-256)"
     count = len(expected)

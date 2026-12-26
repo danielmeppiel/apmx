@@ -83,7 +83,7 @@ digest. The receipt file itself never gains a signature line. See the
 | Question | Where the receipt answers it |
 | --- | --- |
 | What went in? | The CycloneDX line lists the APM package components from the retained APM lock. Selected skills and instructions are bound as capabilities (kind, source path, package identity, body digest). The provenance's `resolvedDependencies` carries the inputs (such as `request.md`), `apm.yml` and `apm.lock.yaml`. |
-| Which factory state built it? | `externalParameters.factory.definition.sha256`: the SHA-256 of the `apmx-definition/1` document: stage contracts, checks, checker resources, selected capabilities, limits, budgets and resolved APM dependencies. |
+| Which factory state built it? | `externalParameters.factory.definition.sha256`: the SHA-256 of the `apmx-definition/1` document: stage contracts, checks, checker resources, selected capabilities, budgets and resolved APM dependencies. |
 | Which harness and model? | `internalParameters.stages[]`, as each harness reported them. Recorded, not enforced. |
 | Which checks passed, on what? | One Test Result line per check, naming the checker files by digest. |
 | Can one component be fixed? | Change one pin, run again, approve the new definition digest, and revoke the old skill content with `factories.revoked`. |

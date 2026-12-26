@@ -46,7 +46,7 @@ def _contract(package):
 
 def test_native_package_import_record_and_retained_bytes(fixture):
     caller, package = fixture
-    before = source_hash(package, LIMITS)
+    before = source_hash(package)
     with prepare_contract_source(
         str(package), _contract(package), caller_root=caller, planning=False, limits=LIMITS
     ) as source:
@@ -61,7 +61,7 @@ def test_native_package_import_record_and_retained_bytes(fixture):
         assert b"apm_version: 0.33.0" in lock.read_bytes()
         assert hashlib.sha256(lock.read_bytes()).hexdigest() == record["lock_sha256"]
         assert "depth: 2" in lock.read_text()
-    assert source_hash(package, LIMITS) == before
+    assert source_hash(package) == before
 
 
 def test_consumer_lock_wins_for_packaged_contract(fixture, tmp_path, monkeypatch):
@@ -230,7 +230,7 @@ def test_package_name_not_skill_symbol_is_the_import_binding(fixture):
         contract.write_text(
             contract.read_text().replace("  - handoff-style", "  - separate-skill-name")
         )
-        updated = replace(source, prepared_hash=source_hash(source.root, LIMITS))
+        updated = replace(source, prepared_hash=source_hash(source.root))
         with pytest.raises(ContractError, match="one installed APM package"):
             plan_contract(Path(_contract(package)), caller, harness="copilot", source=updated)
 
@@ -270,27 +270,6 @@ def test_unselected_local_packages_are_not_copied_from_tracked_caller(fixture):
         for path in snapshot.producer.rglob("*"):
             if path.is_file() and ".git" not in path.parts:
                 assert b"UNSELECTED_PACKAGE_SENTINEL" not in path.read_bytes()
-
-
-def test_aggregate_resources_are_bounded(fixture):
-    caller, package = fixture
-    references = package / "skills/handoff-style/references"
-    references.mkdir()
-    for name in ("one.txt", "two.txt"):
-        (references / name).write_text("data")
-    with (
-        prepare_contract_source(
-            str(package), _contract(package), caller_root=caller, planning=False, limits=LIMITS
-        ) as source,
-        pytest.raises(ContractError, match="limit"),
-    ):
-        plan_contract(
-            Path(_contract(package)),
-            caller,
-            harness="copilot",
-            source=source,
-            limits=replace(LIMITS, resource_files=2),
-        )
 
 
 @pytest.mark.parametrize(
@@ -408,7 +387,7 @@ def test_unavailable_publisher_ref_fails_closed_under_consumer_pins(fixture, tmp
         "name: packaged-handoff\nversion: 0.1.0\ndependencies:\n  apm:\n"
         f"    - git: {url}\n      ref: publisher-version-does-not-exist\n"
     )
-    source_before = source_hash(package, LIMITS)
+    source_before = source_hash(package)
     with (
         pytest.raises(ContractError) as rejected,
         prepare_contract_source(
@@ -417,13 +396,13 @@ def test_unavailable_publisher_ref_fails_closed_under_consumer_pins(fixture, tmp
     ):
         pass
     assert rejected.value.code == "apm_install_failed"
-    assert source_hash(package, LIMITS) == source_before
+    assert source_hash(package) == source_before
     assert all((caller / name).read_bytes() == data for name, data in before.items())
     (package / "apm.yml").write_text(
         "name: packaged-handoff\nversion: 0.1.0\ndependencies:\n  apm:\n"
         f"    - git: {url}\n      ref: {revision}\n"
     )
-    source_before = source_hash(package, LIMITS)
+    source_before = source_hash(package)
     with prepare_contract_source(
         str(package), _contract(package), caller_root=caller, planning=False, limits=LIMITS
     ) as source:
@@ -446,7 +425,7 @@ def test_unavailable_publisher_ref_fails_closed_under_consumer_pins(fixture, tmp
             assert plan.imported_skills[0].resolved_commit == revision
             assert plan.imported_skills[0].version == "9.0.0"
             assert plan.imported_skills[0].verified_package_hash
-    assert source_hash(package, LIMITS) == source_before
+    assert source_hash(package) == source_before
     assert all((caller / name).read_bytes() == data for name, data in before.items())
 
 
@@ -459,7 +438,7 @@ def test_native_source_bootstrap_accepts_null_consumer_dependencies(fixture, mon
     manifest = caller / "apm.yml"
     manifest.write_text("name: consumer\nversion: 1.0.0\ndependencies: null\n")
     before = manifest.read_bytes()
-    source_before = source_hash(package, LIMITS)
+    source_before = source_hash(package)
     stages = []
     private_root = preparation._private_root
 
@@ -479,4 +458,4 @@ def test_native_source_bootstrap_accepts_null_consumer_dependencies(fixture, mon
         assert (source.imports_root / "apm.lock.yaml").is_file()
     assert manifest.read_bytes() == before
     assert not (caller / "apm.lock.yaml").exists()
-    assert source_hash(package, LIMITS) == source_before
+    assert source_hash(package) == source_before

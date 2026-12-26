@@ -38,6 +38,7 @@ A walk-through is in [run a factory in CI](/apmx/docs/run-in-ci/).
 | `model` | string | `""` | Passed to Copilot; empty means its default. Newer models may need a newer `run.yml`, because it names the Copilot CLI's version. |
 | `attest` | boolean | `true` | Sign the receipt of record. Needs `id-token: write` and `attestations: write`. |
 | `checks-requirements` | string | `""` | A pip requirements file inside the factory or package (for example `checks/requirements.txt`), installed into a fresh virtual environment in `produce` and `check` only. Hashes are required when the file has any. Only the checks see it. |
+| `timeout-minutes` | number | `360` | The time limit of the `produce` and of the `check` job, each. The other jobs have a fixed limit of 60 minutes. |
 | `hermetic-actor` | boolean | `false` | APMX's own CI only: replace the agent CLI with a hermetic fixture (no model). |
 | `request` | string | `""` | Text written to `request-file` in the run root before the factory runs (in `produce` and `check`). Untrusted prompt input. A contract must list `request-file` in its `needs`, or the `check` job fails. |
 | `request-file` | string | `request.md` | The path inside the run root for `request`. |
@@ -108,7 +109,7 @@ jobs:
 
 The factory needs one contract that produces one file, the patch. The branch
 must contain the newest commit of the branch you start from. Text files only,
-up to 4 MiB of patch and 1,024 files, the most that GitHub signs at once. The gate then accepts the branch's own pull request. To
+up to 1,024 files, the most that GitHub signs at once. The gate then accepts the branch's own pull request. To
 check again, start a new run. All rules:
 [Check a branch](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#check-a-branch).
 

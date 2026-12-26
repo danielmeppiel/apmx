@@ -15,7 +15,7 @@ from test_opencode_stream import frame
 
 from apmx.cli import main
 from apmx.contracts import chain, engine, records, resolution, workspace
-from apmx.contracts.models import ContractError, ContractLimits, Outcome, ProcessRequest
+from apmx.contracts.models import ContractError, Outcome, ProcessRequest
 from apmx.core.contract_logger import ContractLogger
 from apmx.runtime.factory import RuntimeFactory
 
@@ -267,14 +267,10 @@ def test_no_result_reuse_on_second_invocation(
     assert {r.run_id for r in first.runs}.isdisjoint(r.run_id for r in second.runs)
 
 
-def test_graph_limit_and_ignored_harness_context(caller: Path) -> None:
+def test_harness_context_is_no_contract(caller: Path) -> None:
     two_nodes(caller)
     write_contract(caller, ".agents/skills/hidden.contract.md", (), "first.txt")
     assert len(resolution.resolve(Path("a-target.contract.md"), caller).catalog) == 2
-    with pytest.raises(ContractError, match="At most"):
-        resolution.resolve(
-            Path("a-target.contract.md"), caller, limits=ContractLimits(chain_contracts=1)
-        )
 
 
 @pytest.mark.parametrize(
@@ -684,16 +680,16 @@ def test_view_failure_is_not_a_completed_aggregate(
     two_nodes(caller)
     calls = producer(monkeypatch)
     capture = workspace.capture_chain_view
-    write = workspace._write
+    copy = workspace._copy_captures
 
-    def fail_write(root, entry, raw):
+    def fail_copy(captures, root, **options):
         if (
             fault == "write"
             and root.name == "artifacts.pending"
             and root.parent.parent.name == "chains"
         ):
             raise OSError("view storage unavailable")
-        return write(root, entry, raw)
+        return copy(captures, root, **options)
 
     def mutate(directory, completed, bindings):
         assert len(completed) == len(bindings) == 2
@@ -711,7 +707,7 @@ def test_view_failure_is_not_a_completed_aggregate(
             view.root.symlink_to(moved, target_is_directory=True)
         return view
 
-    monkeypatch.setattr(workspace, "_write", fail_write)
+    monkeypatch.setattr(workspace, "_copy_captures", fail_copy)
     monkeypatch.setattr(workspace, "capture_chain_view", mutate)
     result = CliRunner().invoke(
         main,
