@@ -1,2 +1,6 @@
 name: run-workflow-package
 version: 1.0.0
+dependencies:
+  apm:
+    - ./skills/house-style
+    - ./skills/json
