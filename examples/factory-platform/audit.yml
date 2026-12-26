@@ -13,6 +13,7 @@ permissions: { contents: read, attestations: read }
 jobs:
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15   # a pull request can only cost time; end that
     steps:
       - id: token   # read-only: the platform's attestations and the org policy
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0

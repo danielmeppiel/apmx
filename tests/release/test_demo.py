@@ -80,7 +80,11 @@ def test_reset_preserves_evidence_and_recreates_identical_consumers(kit: Path) -
 def recorded_package(kit: Path, run: str = "20261007T120000Z-abcdef123456") -> Path:
     directory = kit / "checkout-copilot/.apm/chains" / run
     directory.mkdir(parents=True)
-    subject = [{"name": "src/app.py", "digest": {"sha256": "c" * 64}}]
+    changes = {"path": "src/app.py", "before": None, "after": ["100644", "c" * 64]}
+    listed = directory / "evidence/sha256" / ("b" * 64)
+    listed.parent.mkdir(parents=True)
+    listed.write_text(json.dumps(changes) + "\n")
+    subject = [{"name": "changes.jsonl", "digest": {"sha256": listed.name}}]
     statements = [
         {
             "_type": "https://in-toto.io/Statement/v1",

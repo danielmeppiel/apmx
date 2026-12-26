@@ -495,9 +495,10 @@ def proof(root: Path, harness: str | None, run: str | None) -> None:
         print("  ABOM: inline CycloneDX statement (official APM inventory, not a model input)")
         print(f"  CycloneDX version: {json.dumps(bom['specVersion'])}")
         print(f"  Bundle lines: {len(statements)}; check statements: {kinds.count(kinds[1])}")
-        print("  Delivered files and their SHA-256 subjects:")
-        for subject in statement["subject"]:
-            print("    " + json.dumps(subject, ensure_ascii=True, sort_keys=True))
+        print("  The subject is the list of changes; each file before and after, by SHA-256:")
+        listed = statement["subject"][0]["digest"]["sha256"]
+        changes = (package.parent / "evidence/sha256" / listed).read_text(encoding="ascii")
+        print("".join(f"    {line}\n" for line in changes.splitlines()), end="")
         print(
             "Hashes bind recorded bytes; this unsigned package does not authenticate its builder."
         )

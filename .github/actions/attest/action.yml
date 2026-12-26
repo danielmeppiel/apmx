@@ -3,10 +3,10 @@ description: >
   Sign an apmx receipt of record with GitHub artifact attestations (Sigstore,
   keyless). The receipt is first audited with `apmx audit --offline`, and
   complete evidence is required; only a VALID receipt is signed. Two
-  attestations are created over the delivered files: a SLSA Verification
-  Summary v1 that binds every receipt statement by the SHA-256 of its bundle
-  line, and the bundle itself, so `apmx audit` can fetch the statements by a
-  file's digest and a PR needs no receipt file. Run it in a job that runs no
+  attestations are created over the receipt's list of changes, however many files
+  it has: a SLSA Verification Summary v1 that binds every receipt statement by
+  the SHA-256 of its bundle line, and the bundle itself, so `apmx audit` can fetch
+  the statements by the list's digest and a PR needs no receipt file. Run it in a job that runs no
   agent and no candidate code: it needs `id-token: write` and
   `attestations: write`. Requires apmx on PATH
   (danielmeppiel/apmx/.github/actions/setup).
@@ -68,7 +68,7 @@ runs:
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
       with:
         subject-checksums: ${{ steps.predicate.outputs.subjects }}
-        predicate-type: https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v2
+        predicate-type: https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v3
         predicate-path: ${{ steps.predicate.outputs.bundle }}
         github-token: ${{ inputs.github-token }}
     - id: summary

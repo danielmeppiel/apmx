@@ -14,6 +14,7 @@ permissions: { contents: read, attestations: read }
 jobs:
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15   # a pull request can only cost time; end that
     steps:
       - uses: actions/checkout@v4
         with:

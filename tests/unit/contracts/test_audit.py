@@ -315,6 +315,25 @@ def test_tampered_evidence_fails_integrity(plain_receipt) -> None:
     assert "[x] INVALID   Integrity: Evidence blob" in result.output
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda raw: raw + raw,
+        lambda raw: raw.replace(b"100644", b"120000"),
+        lambda raw: raw.replace(b"result.txt", b"../result.txt"),
+        lambda raw: raw.replace(b":", b": "),
+        lambda raw: raw.replace(b'"before":null', b'"before":["100644","x"]'),
+        lambda raw: raw[:-1],
+    ],
+    ids=["twice", "link", "outside", "spaces", "no-digest", "cut"],
+)
+def test_a_malformed_list_of_changes_is_refused(plain_receipt, change) -> None:
+    raw = verifier.change_line("result.txt", None, ("100644", "a" * 64))
+    assert verifier.read_changes(raw) and not verifier.read_changes(b"")
+    with pytest.raises(ValueError):
+        verifier.read_changes(change(raw))
+
+
 def test_missing_evidence_is_a_warning_that_says_what_is_missing(plain_receipt) -> None:
     receipt, _ = verifier.inspect(plain_receipt)
     total = len(verifier.references(receipt))
@@ -325,12 +344,38 @@ def test_missing_evidence_is_a_warning_that_says_what_is_missing(plain_receipt) 
     assert "missing in evidence/: definition.json\n" in result.output
     assert "a check could be left out" in result.output
 
-    shutil.rmtree(plain_receipt.parent / "evidence")
-    report = json.loads(_audit(plain_receipt, "--format", "json").output)
-    row = next(row for row in report["rows"] if row["name"] == "Integrity")
-    assert (report["result"], report["exitCode"], row["status"]) == ("valid", 0, "warn")
-    assert f"{total} of {total} evidence files" in row["detail"] and "everything" in row["notes"][0]
-    assert report["facts"]["evidence"] == "absent"
+    listed = verifier.subjects_of(receipt.provenance)[verifier.CHANGES]
+    for blob in (plain_receipt.parent / "evidence/sha256").iterdir():
+        if blob.name != listed:
+            blob.unlink()
+    result = _audit(plain_receipt)
+    assert result.exit_code == 0 and f"{total - 1} of {total} evidence files" in result.output
+
+
+@pytest.mark.parametrize("everything", [False, True])
+def test_without_the_list_of_changes_a_receipt_is_incomplete_not_invalid(
+    plain_receipt, everything
+) -> None:
+    receipt, _ = verifier.inspect(plain_receipt)
+    listed = f"evidence/sha256/{verifier.subjects_of(receipt.provenance)[verifier.CHANGES]}"
+    if everything:
+        shutil.rmtree(plain_receipt.parent / "evidence")
+    else:
+        (plain_receipt.parent / listed).unlink()
+    result = _audit(plain_receipt, "--outputs", plain_receipt.parent / "outputs")
+    rows = _rows(result.output)
+    assert result.exit_code == 2, result.output
+    assert rows["Outputs"] == f"[!] Outputs       {listed} is missing: the list of changes"
+    assert "Copy the whole run folder and audit again" in result.output
+    assert f"[!] INCOMPLETE   Outputs: {listed} is missing" in result.output
+    named = "everything (the list of changes" if everything else "changes.jsonl"
+    assert f"missing in evidence/: {named}" in result.output
+    count = len(verifier.references(receipt)) if everything else 1
+    assert (
+        f"; at least {count} evidence file" in rows["Integrity"] and " of " not in rows["Integrity"]
+    )
+    assert rows["Checks"].startswith("[+]") and rows["Dependencies"].startswith("[+]")
+    assert _audit(plain_receipt, "--explain").exit_code == 2
 
 
 def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
@@ -372,7 +417,7 @@ def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
             0,
             lambda data: data["subject"][0]["digest"].update(sha256="0" * 64),
             "Outputs",
-            "A Test Result names different subjects.",
+            "The statements name another list of changes.",
         ),
         (
             1,
@@ -392,7 +437,7 @@ def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
             1,
             lambda data: data["subject"][0].update(name="elsewhere.txt"),
             "Outputs",
-            "A Test Result names different subjects.",
+            "The statements name another list of changes.",
         ),
         (
             2,
@@ -404,7 +449,7 @@ def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
             2,
             lambda data: data["subject"][0]["digest"].update(sha256="1" * 64),
             "Outputs",
-            "The CycloneDX statement names different subjects.",
+            "The statements name another list of changes.",
         ),
     ],
 )
@@ -416,30 +461,71 @@ def test_tampering_each_line_kind_names_its_row(plain_receipt, index, change, ro
     assert f"[x] INVALID   {row}: {reason}" in result.output
 
 
-def test_verification_summary_must_bind_every_other_line(plain_receipt) -> None:
-    statements = _lines(plain_receipt)
-    subjects = statements[0]["subject"]
+def _summary(statements: list[dict], subjects: list[dict], lines: list[str]) -> dict:
     digest = statements[0]["predicate"]["buildDefinition"]["externalParameters"]["factory"][
         "definition"
     ]["sha256"]
+    return verifier.statement(
+        subjects,
+        verifier.VSA,
+        {
+            "verifier": {"id": "https://github.com/acme/platform/.github/workflows/run.yml@x"},
+            "timeVerified": "2026-10-21T18:52:30Z",
+            "resourceUri": "git+https://github.com/acme/shop@" + "a" * 40,
+            "policy": {"uri": f"apmx:factory/{digest}", "digest": {"sha256": digest}},
+            "inputAttestations": [
+                {"uri": f"receipt.intoto.jsonl#{n}", "digest": {"sha256": value}}
+                for n, value in enumerate(lines, 1)
+            ],
+            "verificationResult": "PASSED",
+            "verifiedLevels": [],
+        },
+    )
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["with-list", "without-list"])
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("base", "Invalid base descriptor."),
+        ("two-bases", "Expected exactly one base descriptor."),
+        ("other-list", "The verification summary is about another change."),
+        ("other-name", "The verification summary is about another change."),
+    ],
+)
+def test_what_is_wrong_without_the_list_is_invalid_not_incomplete(
+    plain_receipt, listed, fault, reason
+) -> None:
+    statements = _lines(plain_receipt)
+    subjects = statements[0]["subject"]
+    digest = subjects[0]["digest"]["sha256"]
+    entries = statements[0]["predicate"]["buildDefinition"]["resolvedDependencies"]
+    base = next(item for item in entries if verifier.role(item) == "base")
+    if fault == "base":
+        base["digest"] = {"gitTree": "not a tree"}
+    elif fault == "two-bases":
+        entries.append(base)
+    else:
+        named = {"changes.jsonl": "1" * 64 if fault == "other-list" else digest}
+        if fault == "other-name":
+            named |= {"a/changes.jsonl": digest, "a/b/changes.jsonl": digest}
+        about = [{"name": name, "digest": {"sha256": value}} for name, value in named.items()]
+        digests = [verifier.line_digest(item) for item in statements]
+        statements.append(_summary(statements, about, digests))
+    plain_receipt.chmod(0o600)
+    plain_receipt.write_bytes(verifier.bundle_bytes(statements))
+    if not listed:
+        (plain_receipt.parent / "evidence/sha256" / digest).unlink()
+    result = _audit(plain_receipt)
+    assert result.exit_code == 1, result.output
+    assert f"[x] INVALID   Outputs: {reason}" in result.output
+
+
+def test_verification_summary_must_bind_every_other_line(plain_receipt) -> None:
+    statements = _lines(plain_receipt)
 
     def summary(lines: list[str]) -> dict:
-        return verifier.statement(
-            subjects,
-            verifier.VSA,
-            {
-                "verifier": {"id": "https://github.com/acme/platform/.github/workflows/run.yml@x"},
-                "timeVerified": "2026-10-21T18:52:30Z",
-                "resourceUri": "git+https://github.com/acme/shop@" + "a" * 40,
-                "policy": {"uri": f"apmx:factory/{digest}", "digest": {"sha256": digest}},
-                "inputAttestations": [
-                    {"uri": f"receipt.intoto.jsonl#{n}", "digest": {"sha256": value}}
-                    for n, value in enumerate(lines, 1)
-                ],
-                "verificationResult": "PASSED",
-                "verifiedLevels": [],
-            },
-        )
+        return _summary(statements, statements[0]["subject"], lines)
 
     digests = [verifier.line_digest(item) for item in statements]
     plain_receipt.chmod(0o600)

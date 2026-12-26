@@ -50,7 +50,6 @@ refuse capture. No list is silently truncated.
 with the project: the disk holds several copies of it, and memory holds the change, not
 the project. APMX hashes a file once and again only when the system says that it changed.
 GitHub has limits of its own: 100 MB for one file, 2 GB for one push, 6 hours for one job.
-A [signed receipt](audit.md) can cover at most 1,024 changed files.
 
 Tested with made-up files, up to 300,000 files and a change of 60,000; not yet with a
 real agent in a project of this size.

@@ -11,6 +11,20 @@
   your own job or as an input of `run.yml`. Tested with
   generated files, not yet with a real agent in a project of this size. See
   [docs/workspace.md](docs/workspace.md).
+- **Breaking: one signature for a change of any size.** The signing job signs one
+  digest: of the list of all changed files with mode and SHA-256, before and after. The
+  gate writes the same list from Git and looks up that digest, so GitHub's 1,024 files
+  for one signature no longer limit a delivery. An added, left out or edited file means
+  that no signature is found; the gate then names the files, by comparing with the PR's
+  signed commit. When main moves, an agent rarely has to work again: see [what a team
+  does](docs/audit.md#your-project-keeps-moving-while-an-agent-works-for-weeks-what-a-team-does).
+  The signatures and the receipt have a new format. The gate and `apmx audit` of v0.9.1
+  or earlier can't read it, nor this version the old one: [move over in one pull
+  request](docs/audit.md#moving-from-v091-or-earlier). The list is in the receipt's
+  `evidence/`. Without it `apmx audit` is INCOMPLETE (exit 2); other missing evidence is
+  still only a warning.
+- **The gate's templates have `timeout-minutes: 15`.** Without it, a pull request can hold a
+  runner for 6 hours. Add the line to the job in your own `audit.yml`.
 - **Breaking: each factory in `factories.allow` needs one new approval, once,** because
   its definition digest no longer contains APMX's limits. `apmx FACTORY --plan` prints the
   new one. A later change of a limit won't need that.
@@ -19,10 +33,7 @@
   A project's unrelated APM packages no longer change it. The receipt still lists them, and
   `apmx audit` and `--plan` say that they don't count. A package that the project brings and
   the factory uses does count, in the version that the project gets. If it isn't clear
-  whether the factory uses a package, it counts. If a project has packages of its own,
-  `apmx audit` of v0.9.1 and earlier refuses a new receipt that has its evidence, for
-  example on your machine: update it, too. Their gate accepts it, once the policy has the
-  new number. See [One number for many
+  whether the factory uses a package, it counts. See [One number for many
   projects?](https://danielmeppiel.github.io/apmx/docs/manage-policy/#one-number-for-many-projects).
 
 ### Fixed
