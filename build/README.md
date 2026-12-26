@@ -277,7 +277,8 @@ retaining notice-verified candidate archives for one day and smoke reports for
 seven days. Windows protocol actors stay on their runners. This workflow has
 read-only repository permissions, no release token and no publication step.
 Candidate artifacts are not published releases, even when their version matches
-an existing release.
+an existing release. `main` carries the next version's development number, such as
+`0.10.0.dev0`, and the release pull request sets the final one.
 
 ## Manual public experimental promotion
 

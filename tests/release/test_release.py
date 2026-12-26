@@ -191,6 +191,12 @@ class ReleaseTests(unittest.TestCase):
         for tag in ("v0.2.0", "main", "v0.1.0;echo", "v01.1.0"):
             with self.assertRaises(ValueError):
                 read_project(self.root, tag)
+        stable = project.read_text()
+        project.write_text(stable.replace("0.1.0", "0.2.0.dev0"))
+        self.assertEqual(read_project(self.root), "0.2.0.dev0")
+        with self.assertRaisesRegex(ValueError, "development version"):
+            read_project(self.root, "v0.2.0.dev0")
+        project.write_text(stable)
         project.write_text(project.read_text().replace('name = "apmx"', 'name = "apm"'))
         with self.assertRaises(ValueError):
             read_project(self.root)
