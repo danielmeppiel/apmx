@@ -82,8 +82,26 @@ weak checks still passes.
 **The agent can read your checks:** the files in `checks/`, and after a rejection
 also what they printed. So it can write for the check instead of for the task. Don't
 count on a check being secret; let it try enough different inputs. The agent can't
-change what decides: APMX runs its own copy. `run.yml` repeats the checks on another
-machine, and with `factories.allow` the gate accepts only the checks you approved.
+change the files in `checks/`: APMX runs its own copy. `run.yml` repeats the checks
+on another machine, and with `factories.allow` the gate accepts only the checks you
+approved.
+
+**The work can change every other file that a check uses,** such as
+`tools/check.py` or `conftest.py`. The factory's fingerprint covers only `checks/`,
+so it stays the same. A check that runs or loads such a file can be changed by the
+work it is meant to check, and then passes. Do one of these:
+
+- **Keep everything a check relies on under `checks/`.** For pytest that includes
+  its settings, such as `checks/pytest.ini`. Otherwise it also loads a
+  `conftest.py` that the work adds in the top folder.
+- **Compare those files with the start.** In a check's folder, Git's last commit
+  holds the files the contract started from. If the work is a patch, run this after
+  the check has applied it. It rejects the work if one of the files was changed or
+  added:
+
+  ```sh
+  test -z "$(git status --porcelain --ignored -- conftest.py tools)"
+  ```
 
 ## What checks don't tell you
 
