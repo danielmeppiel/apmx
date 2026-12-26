@@ -108,7 +108,7 @@ class PromotionTests(unittest.TestCase):
 
     def test_v091_notes_name_the_signer_commit_to_set(self):
         notes = promotion.release_notes("0.9.1", "a" * 40)
-        self.assertIn("this version's commit, `" + "a" * 40 + "`", notes)
+        self.assertIn("as `workflow_sha`: `" + "a" * 40 + "`", notes)
         self.assertNotIn("## Changes in v0.9.0", notes)
         self.assertNotIn("{", notes)
 
