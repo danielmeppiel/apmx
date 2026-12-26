@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+## 0.9.1
+
+Good work no longer loses its receipt, and the gate no longer refuses it, for the reasons
+under *Fixed*. **Update the gate first, then `run.yml`:** the gate of 0.9.0 refuses some of
+the new receipts. No factory's fingerprint changes.
+
+### Fixed
+
+- **A factory with skills in its own repository gets its receipt.** So does every factory
+  or project that uses two packages from one repository at the same commit. Before, the
+  checks passed, but the run ended with exit 23, also in `run.yml`: APM gives such packages
+  one name, and an inventory allows no name twice. No fingerprint changes. The gate needs
+  this version, too: 0.9.0 refuses these new receipts. A receipt that was lost this way can
+  be [written again from the run's folder](docs/evidence.md#export-again-without-inference).
+- **`apmx audit` finds an imported skill whatever its folder is called.** It refused a
+  signed delivery (`reinstalled skill ... does not match`) if a contract imported a package
+  whose folder has another name, one with several skills, or one by its path. It now
+  compares each skill with the reinstalled package itself.
+- **A check's file name no longer costs you the receipt.** A check that passed got no
+  receipt (exit 23) if its script was called `checks/regression.py`, `acceptance.py`,
+  `documents.py`, `documentation.py` or `documented_checkout.py`: APMX expected a report
+  in the format of its own example. Now only what a check prints counts. A report that is
+  damaged or was cut off is still refused.
+- **An apostrophe in a check's shell comment or here-document no longer costs you the
+  receipt.** With `# don't stop` in its command, a check that passed got none (exit 23).
+- **A member with several common ancestors is told to merge the target branch.** After
+  crossed merges, its branch and the target can have more than one last commit in common.
+  APMX took one of them, and could make a wrong patch on the member's machine. Now it
+  tells the agent to merge the newest target branch first. GitHub's check never relied on
+  that patch.
+
 ### Added
 
 - **`--plan` prints the factory's fingerprint,** so a person can approve a factory
@@ -23,26 +54,8 @@
 - The guide says what a crashing check does, that an agent can read the checks, that
   a check should rely only on files under `checks/`, and that a program may outlive
   its check.
-
-### Fixed
-
-- **A factory with skills in its own repository gets its receipt.** So does every factory
-  or project that uses two packages from one repository at the same commit. Before, the
-  checks passed, but the run ended with exit 23, also in `run.yml`: APM gives such packages
-  one name, and an inventory allows no name twice. No fingerprint changes. The gate needs
-  this version, too: 0.9.0 refuses these new receipts. A receipt that was lost this way can
-  be [written again from the run's folder](docs/evidence.md#export-again-without-inference).
-- **`apmx audit` finds an imported skill whatever its folder is called.** It refused a
-  signed delivery (`reinstalled skill ... does not match`) if a contract imported a package
-  whose folder has another name, one with several skills, or one by its path. It now
-  compares each skill with the reinstalled package itself.
-- **A check's file name no longer costs you the receipt.** A check that passed got no
-  receipt (exit 23) if its script was called `checks/regression.py`, `acceptance.py`,
-  `documents.py`, `documentation.py` or `documented_checkout.py`: APMX expected a report
-  in the format of its own example. Now only what a check prints counts. A report that is
-  damaged or was cut off is still refused.
-- **An apostrophe in a check's shell comment or here-document no longer costs you the
-  receipt.** With `# don't stop` in its command, a check that passed got none (exit 23).
+- Every pull request and every push to `main` now tests the whole way of a factory package
+  with its own skills: checks, signature and gate, with a stand-in for the agent.
 
 ## 0.9.0 - 2026-12-25
 

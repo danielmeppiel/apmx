@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import promotion
-from scripts.release import TARGETS, archive_bundle, digest, make_manifest
+from scripts.release import ROOT, TARGETS, archive_bundle, digest, make_manifest, read_project
 from tests.release.test_backend import add_backend_fixture
 
 
@@ -105,6 +105,17 @@ class PromotionTests(unittest.TestCase):
         self.assertIn("blob/v0.9.0/docs/member.md", notes)
         self.assertNotIn("imported skill metadata", notes)
         self.assertIn("Factory execution asks for consent", notes)
+
+    def test_v091_notes_name_the_signer_commit_to_set(self):
+        notes = promotion.release_notes("0.9.1", "a" * 40)
+        self.assertIn("as `workflow_sha`: `" + "a" * 40 + "`", notes)
+        self.assertNotIn("## Changes in v0.9.0", notes)
+        self.assertNotIn("{", notes)
+
+    def test_a_version_without_its_own_note_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "v9.9.9 has no release note"):
+            promotion.release_notes("9.9.9", "a" * 40)
+        promotion.release_notes(read_project(ROOT), "a" * 40)
 
     def test_v042_notes_preserve_failed_v041_candidate_truth(self):
         notes = promotion.release_notes("0.4.2", "a" * 40)

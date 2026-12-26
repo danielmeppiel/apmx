@@ -61,7 +61,7 @@ allows none.
 
 ## Approve a factory before its first run
 
-*After v0.9.0.* Read the factory first: its contracts, its checks, its `apm.yml`, and
+*Since v0.9.1.* Read the factory first: its contracts, its checks, its `apm.yml`, and
 the skills and instructions that it imports, at the commits named there. They steer
 the agent, too. Then let `--plan` print the fingerprint. No agent and no check runs. The Copilot CLI
 must be installed, but it isn't started.
@@ -167,7 +167,7 @@ The signer entry pins APMX's `run.yml` by commit:
 factories:
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928   # git rev-parse v0.9.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.1^{commit}`
       repo: acme/factories   # where the factory ran: its attestations are stored there
       ref: refs/heads/main   # the branch there that may call run.yml (needs apmx 0.9.0)
 ```

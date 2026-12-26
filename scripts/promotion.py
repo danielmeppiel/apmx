@@ -325,6 +325,126 @@ See the [v0.9.0 changelog]({repository}/blob/v0.9.0/CHANGELOG.md).
 )
 
 
+NOTES_0_9_1 = """\
+## Changes in v0.9.1: Good work keeps its receipt
+
+In 0.9.0, a run could pass every check and still end without a receipt (exit 23), or the gate \
+could refuse its signed work. Four causes are fixed. **Update the gate first, then `run.yml`:** \
+the gate of 0.9.0 refuses some of the new receipts. No factory's fingerprint changes.
+
+| You were hit if | What happened |
+| --- | --- |
+| a check's command names `checks/acceptance.py`, `checks/documentation.py`, \
+`checks/documented_checkout.py`, `checks/documents.py` or `checks/regression.py` | no receipt |
+| a check's command has a lone apostrophe, for example in the comment `# don't stop` | no receipt |
+| your factory or project uses two packages from the same repository at the same commit, for \
+example skills in the factory's own repository | no receipt, also in `run.yml` |
+| a contract imports a skill whose folder has another name, a package with several skills, or a \
+package by its path | the audit and the gate refuse the work: `reinstalled skill ... does not \
+match` |
+
+**The note for 0.9.0 listed these as known faults and told you to rename files or folders, or to \
+change commands. None of that is needed any more.** If you did it, leave it: changing it back \
+changes the factory's fingerprint.
+
+Work of the last kind that `run.yml` of 0.9.0 has signed isn't lost. The new gate accepts it.
+
+### Get a lost receipt back
+
+You don't have to run the agent or the checks again. This is only for runs of 0.9.0 that ended \
+with exit 23 for one of the first three reasons, and only while the run's folder is there. Run it \
+in the project. You need Git and [uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```sh
+# Only needed if the factory or the project uses APM packages: takes APM from the installed apmx 0.9.0.
+export APMX_APM_BACKEND="$(dirname "$(realpath "$(command -v apmx)")")/libexec/apm/apm"
+RECORD="$(realpath .apm/runs/RUN/record.json)"
+git clone --branch v0.9.1 https://github.com/danielmeppiel/apmx ../apmx-0.9.1 &&
+cd ../apmx-0.9.1 &&
+uv run --frozen --python 3.12 python -c 'import sys; from pathlib import Path; from apmx.contracts.evidence import export_package; record = Path(sys.argv[1]); print(export_package(record, record.parent))' "$RECORD"
+```
+
+`RUN` is the folder in the run's `Outputs` line. If that line names `.apm/chains/...`, take the \
+`record.json` there. For a single contract with a `budget`, take the one in \
+`.apm/controllers/...`.
+
+- **The receipt is unsigned,** like every local one. After a run in `run.yml` the folder is gone, \
+so start that run again.
+- It covers the files kept from the run, not the project's files as they are now. It names 0.9.1 \
+as the builder's version, although 0.9.0 did the run.
+- If a check's report was cut off, the receipt makes no claims about single tests.
+- [Tried on Linux]({repository}/actions/runs/52001265561) for all three reasons, with a stand-in \
+for the agent and a commit from before this release. The command with the tag `v0.9.1` hasn't been \
+tried yet. macOS and Windows haven't been tried.
+
+### Also new
+
+- **See a factory's fingerprint before its first run.** `apmx FACTORY --plan` ends with it. So a \
+person can read a factory, approve it and only then run it. If the number isn't fixed yet, for \
+example because a package is named by a tag, the preview says why. [How to approve a \
+factory]({site}/docs/manage-policy/#approve-a-factory-before-its-first-run).
+- **No receipt if the factory changed while it ran.** If the fingerprint of the finished work \
+isn't the one from the start of the run, the run ends with exit 23 and `fingerprint_changed`. \
+Start it again.
+- **The audit warns when evidence is missing.** If files in `evidence/` are gone, `apmx audit` \
+names the first ones. Before, the row stayed green. The verdict and the exit code stay the same, \
+but the SARIF output has a new warning. Missing files of rejected attempts count too, and the \
+signing step refuses such a receipt. So always copy the whole run folder.
+- **A member is told when it must merge first.** After crossed merges, a member's branch and its \
+target can have several last commits in common. 0.9.0 could then make a wrong patch on the \
+member's machine. Now APMX tells the agent to merge the newest target branch.
+- **The guide says more about checks:** what a crashing check does, that an agent can read them, \
+and how to keep the work from changing them, for example with pytest. [Read \
+it]({site}/docs/agent-contracts/).
+
+### What to do
+
+Coming from 0.8.0 or earlier? Those versions have security gaps. Follow the steps in the [note for \
+0.9.0]({repository}/releases/tag/v0.9.0), but with this version's number, commit and digest.
+
+From 0.9.0, in this order. If all of it is in one repository, one pull request is enough.
+
+1. **Gate workflow:** `danielmeppiel/apmx/.github/actions/setup@v0.9.1`. If you set `version` and \
+`sha256`, change both. The digest for each machine is in its `.sha256` file below.
+2. **`apm-policy.yml`, under `signers`:** add an entry with this version's commit as \
+`workflow_sha`: `{commit}`. If `workflow` ends in `@refs/tags/v0.9.0`, write `v0.9.1` in the new \
+entry. Keep the old entry while pull requests signed by 0.9.0 are open. If your organization's \
+policy lists signers, its owner makes the same change there.
+3. **Factory workflow:** call `danielmeppiel/apmx/.github/workflows/run.yml@v0.9.1`. If it is in \
+another repository, change it only after steps 1 and 2 are merged.
+
+The gate refuses these pull requests, as it refuses every change made by a person. So an \
+administrator reads and merges them.
+
+**`factories.allow` stays as it is.** We ran the same factories with the published 0.9.0 and with \
+this version, and [the numbers were equal]({repository}/actions/runs/52004100386): a package, a \
+package in a project with packages of its own, a folder with a skill, and our demo factory with \
+five contracts. On Linux, with a stand-in for the agent.
+
+### Not fixed
+
+- The audit still refuses a factory in a folder whose own `apm.yml` names a package with \
+instructions.
+- A package in a local folder that is needed directly and by another package still gets no receipt.
+- A contract that imports a skill and also the bundle that contains it is still refused.
+
+### Not proven
+
+- There was no new run with a real agent for this version. Tests use a stand-in.
+- `run.yml` called by the tag `v0.9.1`.
+- The same fingerprint on Windows, for a package that Git writes with other line endings there.
+
+What the [note for 0.9.0]({repository}/releases/tag/v0.9.0) lists as not possible or not proven \
+still holds, except for what is named above. GitHub signs at most 1,024 changed files; larger \
+changes come in a later version.
+
+See the [v0.9.1 changelog]({repository}/blob/v0.9.1/CHANGELOG.md).
+
+""".replace("{site}", "https://danielmeppiel.github.io/apmx").replace(
+    "{repository}", f"https://github.com/{REPOSITORY}"
+)
+
+
 def release_notes(version: str, commit: str) -> str:
     current_results = tuple(map(int, version.split("."))) >= (0, 4, 0)
     record_notes = (
@@ -525,6 +645,10 @@ def release_notes(version: str, commit: str) -> str:
         )
     if version == "0.9.0":
         patch_notes = NOTES_0_9_0
+    if version == "0.9.1":
+        patch_notes = NOTES_0_9_1.replace("{commit}", commit)
+    if not patch_notes and version != "0.3.0":
+        raise ValueError(f"v{version} has no release note of its own in scripts/promotion.py")
     # Old news: later notes would mix it with what this release breaks.
     old_notes = (
         "## What's new since v0.2.0\n\n"
