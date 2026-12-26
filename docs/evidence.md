@@ -124,8 +124,10 @@ Where each fact lives, and why:
   ran, by digest, with the check name, command, stage and definition in
   `annotations`; no separate configuration file. `url` names the raw checker
   report or log in `evidence/`. Generic checks are suite-level observations
-  without invented per-test names; the software-factory checker profiles are
-  validated against reconstructed candidate files at export.
+  without invented per-test names. A software-factory subject report that a check
+  prints is validated against reconstructed candidate files at export; a damaged or
+  cut-off one means no receipt. Only what a check prints decides that, never its
+  file name.
 - **Rejected attempts** become provenance `byproducts`: a record of each, by
   digest, with its outputs, check results and models in `evidence/`.
 - **Subagents** become provenance `byproducts` too, one `subagents` entry per
