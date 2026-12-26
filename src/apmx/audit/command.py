@@ -155,7 +155,10 @@ def _structural(audit: Audit, receipt: verifier.Receipt, failure: verifier.Failu
         elif failed_at is not None and verifier.ROWS.index(name) > verifier.ROWS.index(failed_at):
             audit.rows[name] = Row(name, "skipped", "not evaluated (earlier failure)")
         else:
-            audit.rows[name] = Row(name, "pass", _ascii(receipt.details[name]))
+            missing = receipt.missing if name == "Integrity" else []
+            status = "warn" if missing else "pass"
+            notes = [_ascii(note) for note in missing]
+            audit.rows[name] = Row(name, status, _ascii(receipt.details[name]), notes)
     audit.facts.update(receipt.facts)
     if failure is None:
         audit.facts["stages"] = stages.factory_stages(receipt)

@@ -71,8 +71,19 @@ agent's conversation:
 | 1 | reject: the run is REJECTED, and a budget may retry it |
 | anything else, or a timeout | not a pass: the run is UNPROVEN and is not retried |
 
+**A Python check that crashes also exits with 1,** so it counts as a rejection.
+With a budget, the agent then tries again, even if the fault is in the check. If
+your check can't decide, for example because its own test data is broken, let it
+exit with 2.
+
 A passing check is evidence only of what that check tests. Code that passes
 weak checks still passes.
+
+**The agent can read your checks:** the files in `checks/`, and after a rejection
+also what they printed. So it can write for the check instead of for the task. Don't
+count on a check being secret; let it try enough different inputs. The agent can't
+change what decides: APMX runs its own copy. `run.yml` repeats the checks on another
+machine, and with `factories.allow` the gate accepts only the checks you approved.
 
 ## What checks don't tell you
 
@@ -122,7 +133,7 @@ budget:
 - **No budget:** exactly one attempt.
 - **With a budget:** up to `max_attempts` attempts, sharing one `max_seconds`
   deadline. Only a REJECTED candidate (a check exited 1) is retried. Each
-  retry gets the previous checks' exit codes.
+  retry gets the previous checks' exit codes and what they printed.
 - Producing the same rejected bytes again stops as `no_progress`.
 - APMX does not cap model charges.
 

@@ -12,6 +12,16 @@
   See [Approve a factory before its first
   run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 
+### Changed
+
+- **`apmx audit` warns when evidence files are missing.** The Integrity row is `[!]`
+  instead of `[+]`, names the first missing files and says what can't be checked.
+  Verdict and exit code stay the same. Missing files of a rejected attempt and of
+  subagents are now noticed too, and the signing step refuses a receipt without them.
+  A complete receipt gets the same result as before.
+- The guide says what a crashing check does, that an agent can read the checks, and
+  that a program may outlive its check.
+
 ## 0.9.0 - 2026-12-25
 
 **0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent

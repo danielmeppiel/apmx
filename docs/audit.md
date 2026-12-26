@@ -11,7 +11,10 @@ Receipt   .apm/chains/20261021T184925Z-67361d3ba1d4/receipt.intoto.jsonl   (newe
 [i] Policy        none found
                   no apm-policy.yml in shop
                   no git origin, so no organization policy
-[+] Integrity     11 statements intact and well-formed; line digests computed; evidence not present (optional)
+[!] Integrity     11 statements intact and well-formed; line digests computed; 31 of 31 evidence files missing
+                  missing in evidence/: everything (the factory's definition, inputs, logs, transcripts)
+                  Nothing here contradicts the receipt, but the missing files can't be checked. Copy the whole run folder for that.
+                  Without the factory's definition, the list of checks wasn't compared with it: a check could be left out.
 [+] Factory       definition sha256:0bec0549b9af..  danielmeppiel/apmx-demo-factory#v1.0.0  5 contracts, 9 checks
 [+] Checks        9/9 passed (in-toto test-result)
 [+] Dependencies  2 APM dependencies   apm audit --ci: clean (content, lock, drift)
@@ -598,7 +601,7 @@ never launched for a receipt that is already invalid.
 | Row | What it checks |
 | --- | --- |
 | Policy | Which policy applies, from where, and the `factories` enforcement; `none found` is reported, never assumed. |
-| Integrity | (Since v0.8.0 this row includes the schema checks; v0.7.1 reports them as a separate Standards row.) Every line is a canonical unsigned DSSE envelope of an in-toto statement; one provenance, one CycloneDX, at most one VSA, whose `inputAttestations` bind exactly the other lines by SHA-256. Every `evidence/sha256/<hex>` blob present matches its name (evidence is optional). Then every statement is well-formed against its standard: in-toto Statement v1 (upstream protobuf bindings), SLSA Provenance v1, in-toto Test Result v0.1, SLSA VSA v1, and CycloneDX 1.5 against the pinned JSON Schema. A schema failure is an Integrity failure. |
+| Integrity | (Since v0.8.0 this row includes the schema checks; v0.7.1 reports them as a separate Standards row.) Every line is a canonical unsigned DSSE envelope of an in-toto statement; one provenance, one CycloneDX, at most one VSA, whose `inputAttestations` bind exactly the other lines by SHA-256. Every `evidence/sha256/<hex>` file that is there matches its name; a changed one is INVALID. Missing ones, also those that only a rejected attempt's record names, make the row `[!]`; the verdict stays VALID. Then every statement is well-formed against its standard: in-toto Statement v1 (upstream protobuf bindings), SLSA Provenance v1, in-toto Test Result v0.1, SLSA VSA v1, and CycloneDX 1.5 against the pinned JSON Schema. A schema failure is an Integrity failure. |
 | Factory | Build type `.../build/factory/v2`, the factory definition digest and stages; with the definition in `evidence/`, its stages, checks and outputs agree; capability bindings agree with the CycloneDX inventory. With `factories.allow`, the digest must be on the list. |
 | Checks | One PASSED Test Result per declared check of the final candidate, whose configuration names the check, command, stage and definition. |
 | Dependencies | Dependency trust, delegated to APM (see below). Named Ingredients on v0.7.1. |
