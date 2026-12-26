@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import promotion
-from scripts.release import TARGETS, archive_bundle, digest, make_manifest, read_project
+from scripts.release import ROOT, TARGETS, archive_bundle, digest, make_manifest, read_project
 from tests.release.test_backend import add_backend_fixture
 
 
@@ -115,7 +115,7 @@ class PromotionTests(unittest.TestCase):
     def test_a_version_without_its_own_note_is_refused(self):
         with self.assertRaisesRegex(ValueError, "v9.9.9 has no release note"):
             promotion.release_notes("9.9.9", "a" * 40)
-        promotion.release_notes(read_project(promotion.ROOT), "a" * 40)
+        promotion.release_notes(read_project(ROOT), "a" * 40)
 
     def test_v042_notes_preserve_failed_v041_candidate_truth(self):
         notes = promotion.release_notes("0.4.2", "a" * 40)
