@@ -202,10 +202,11 @@ capabilities without a retained lock refuses export rather than claiming zero
 dependencies. The command exits **23** while its canonical execution record
 remains COMPLETE; `--plan` never exports. See [execution outcomes](results.md).
 
-One observed APM limitation (0.30.0 through the pinned 0.33.0) is overlapping
-direct and transitive local references: the official export can contain
-duplicate components with the same `bom-ref`. CycloneDX rejects the duplicate
-inventory, and APMX reports delivery failure rather than deduplicating it.
+APM before 1.0 gives packages of one repository at the same commit one `bom-ref`, which
+CycloneDX rejects. APMX appends the package's folder to it, as APM 1.0 does:
+`pkg:github/OWNER/REPO@COMMIT#FOLDER`. Nothing else in the inventory changes. One case is
+left: a package in a local folder that is needed both directly and by another package can
+be listed twice. APMX then reports delivery failure rather than deduplicating it.
 
 ## Export again without inference
 

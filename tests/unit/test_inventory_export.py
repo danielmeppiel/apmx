@@ -130,3 +130,33 @@ def test_evidence_binding_matches_official_backend_inventory(fields: dict) -> No
     assert not _matches_component({**component, "bom-ref": "unrelated"}, dependency)
     assert not _matches_component({**component, "name": "different"}, dependency)
     assert not _matches_component({**component, "purl": component["purl"] + "?extra=1"}, dependency)
+
+
+def test_packages_of_one_repository_at_one_commit_stay_apart() -> None:
+    from apmx.contracts.evidence import _matches_component
+    from apmx.deps.lockfile import LockedDependency, LockFile
+
+    lock = LockFile()
+    for version, folder in (("1", None), ("2", "skills/style"), ("3", "a b"), ("4", "deep")):
+        lock.add_dependency(
+            LockedDependency(
+                "team/job",
+                resolved_commit="b" * 40,
+                version=version,
+                virtual_path=folder,
+                is_virtual=bool(folder),
+            )
+        )
+    identity = apm_backend.backend_identity(apm_backend.locate_backend())
+    raw = apm_backend.export_cyclonedx(MANIFEST, lock.to_yaml().encode(), expected_backend=identity)
+    components = json.loads(raw)["components"]
+    (name,) = {component["purl"] for component in components}
+    assert {component["version"]: component["bom-ref"] for component in components} == {
+        "1": name,
+        "2": f"{name}#skills/style",
+        "3": f"{name}#a%20b",
+        "4": f"{name}#deep",
+    }
+    for component in components:
+        owners = [dep for dep in lock.dependencies.values() if _matches_component(component, dep)]
+        assert component["version"] in [dep.version for dep in owners]
