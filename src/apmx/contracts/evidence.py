@@ -47,13 +47,6 @@ BUILDER = "https://github.com/danielmeppiel/apmx"
 ENV_PRODUCER = "APMX_REPLAY_PRODUCER"
 ENV_BASE_REPOSITORY = "APMX_BASE_REPOSITORY"
 ENV_BASE_COMMIT = "APMX_BASE_COMMIT"
-REPORTED_CHECKERS = {
-    "checks/documents.py",
-    "checks/acceptance.py",
-    "checks/regression.py",
-    "checks/documentation.py",
-    "checks/documented_checkout.py",
-}
 
 
 def _json(document: object) -> bytes:
@@ -584,11 +577,6 @@ def _report(run: RunResult, check_index: int, data: dict) -> tuple[dict | None, 
     raw, _ = _read(run.run_directory, "transcript.log", ContractLimits().transcript_bytes)
     report = check_subjects.read_report(raw.decode("utf-8"), check.name)
     if report is None:
-        if any(word in REPORTED_CHECKERS for word in shlex.split(check.command)):
-            raise ContractError(
-                "This check requires its actual subject report; it is missing or truncated.",
-                code="check_subject_unavailable",
-            )
         return None, "Suite-level invocation over the declared artifacts; no per-test claims."
     if report.get("status") != ("passed" if check.normalized == 0 else "failed"):
         raise ContractError(

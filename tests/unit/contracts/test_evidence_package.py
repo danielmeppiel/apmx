@@ -4,11 +4,13 @@ import base64
 import hashlib
 import importlib.util
 import json
+import shlex
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
-from test_chain import caller, producer
+from test_chain import caller, producer, write_contract
 from test_engine import _fake_adapter
 from test_execution_result import _complete_plan, _execute
 from test_repair import budgeted_contract, run
@@ -129,6 +131,46 @@ def test_run_without_dependencies_exports_bundle_outputs_and_evidence(
     assert json.loads(raw)["resolvedDependencies"] == []
     receipt, failure = verifier.inspect(bundle)
     assert failure is None and receipt.facts["evidence"] == "complete"
+
+
+def _run_check(caller, monkeypatch, name: str, code: str):
+    """A finished run whose only check is the user's own script ``name``."""
+    path = write_contract(caller, "job.contract.md", ("seed.txt",), "answer.txt")
+    old = path.read_text().split("exact: ")[1].splitlines()[0]
+    command = f"{shlex.quote(sys.executable)} -B {name}"
+    path.write_text(path.read_text().replace(old, json.dumps(command)))
+    (caller / "checks").mkdir()
+    (caller / name).write_text(code)
+    producer(monkeypatch)
+    result = run(path, caller)
+    assert result.outcome is Outcome.COMPLETE
+    return result
+
+
+@pytest.mark.parametrize(
+    "name", ["documents", "acceptance", "regression", "documentation", "documented_checkout"]
+)
+def test_an_ordinary_check_gets_its_receipt_whatever_its_name(caller, monkeypatch, name) -> None:
+    result = _run_check(caller, monkeypatch, f"checks/{name}.py", "print('all good')\n")
+    bundle = evidence.export_package(result.run_directory / "record.json", caller / "package")
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and receipt.facts["evidence"] == "complete"
+    (test,) = receipt.tests
+    assert not {"passedTests", "failedTests"} & test["predicate"].keys()
+    (configuration,) = test["predicate"]["configuration"]
+    assert configuration["annotations"]["scope"].startswith("Suite-level")
+
+
+def test_a_cut_off_report_still_costs_the_receipt(caller, monkeypatch) -> None:
+    code = (
+        "import json\n"
+        "print(json.dumps({'observed': 'x' * 20000, 'schema': 'software-factory-check/1'}))\n"
+    )
+    result = _run_check(caller, monkeypatch, "checks/mine.py", code)
+    with pytest.raises(ContractError) as refused:
+        evidence.export_package(result.run_directory / "record.json", caller / "package")
+    assert refused.value.code == "check_subject_unavailable"
+    assert not (caller / "package/receipt.intoto.jsonl").exists()
 
 
 def _replayed_subagent(brief: str) -> tuple[dict, ...]:

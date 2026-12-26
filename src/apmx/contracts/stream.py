@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -21,6 +22,8 @@ from .models import ContractError, ContractLimits
 from .subagents import SubagentLog
 
 TEXT_LINE_BYTES = 16 * 1024
+# The field that makes a check's JSON line a subject report; the file name doesn't matter.
+SUBJECT_REPORT = re.compile(rb'"schema"\s?:\s?"software-factory-')
 _DISPLAY_CHARS = 4096
 _CORRELATED_MESSAGES = 64
 _PUBLIC_PHASES = frozenset({"commentary", "final_answer"})
@@ -210,6 +213,8 @@ class ContractStreamDecoder:
         self._unknown: set[str] = set()
         self._omission_notices: set[str] = set()
         self._closed = False
+        self._report_line = b""
+        self._report_seen = source != "checker"
         self._stdout = (
             _Lines(
                 min(self.limits.frame_bytes, 1024 * 1024),
@@ -236,11 +241,25 @@ class ContractStreamDecoder:
         if self._closed:
             return
         if stream == "stdout":
+            self._notice_report(chunk)
             self._stdout.feed(chunk)
         elif stream == "stderr":
             self._stderr.feed(chunk)
         else:
             raise ValueError("Contract stream must be stdout or stderr.")
+
+    def _notice_report(self, chunk: bytes) -> None:
+        """Say once that a check printed a report, even in a line too long to be kept."""
+        if self._report_seen:
+            return
+        for index, part in enumerate(chunk.split(b"\n")):
+            line = part if index else self._report_line + part
+            if line.startswith(b"{") and SUBJECT_REPORT.search(line):
+                self._report_seen = True
+                self._emit("subject_report")
+                return
+            # The line's first byte, and enough of its end to find a field cut in two.
+            self._report_line = line[:1] + line[1:][-64:]
 
     def finish(self) -> None:
         """Flush trailing complete text/JSON exactly once."""
