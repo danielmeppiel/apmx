@@ -23,7 +23,7 @@ from .subagents import SubagentLog
 
 TEXT_LINE_BYTES = 16 * 1024
 # The field that makes a check's JSON line a subject report; the file name doesn't matter.
-SUBJECT_REPORT = re.compile(rb'"schema"\s?:\s?"software-factory-')
+SUBJECT_REPORT = re.compile(rb'"schema"\s*:\s*"software-factory-')
 _DISPLAY_CHARS = 4096
 _CORRELATED_MESSAGES = 64
 _PUBLIC_PHASES = frozenset({"commentary", "final_answer"})

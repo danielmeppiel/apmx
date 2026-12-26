@@ -668,7 +668,11 @@ def _check_statement(
         for row in data["baseline"]["files"]
         if row["relative_path"].startswith("checks/")
     }
-    named = [word for word in shlex.split(check.command) if word in resources]
+    try:
+        words = shlex.split(check.command)
+    except ValueError:  # Fine for the shell, such as an apostrophe in a comment.
+        words = []
+    named = [word for word in words if word in resources]
     configuration = []
     for name in dict.fromkeys(named):
         digest = store.put(_retained(run.run_directory / "baseline", resources[name]))

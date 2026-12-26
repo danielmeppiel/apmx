@@ -19,6 +19,8 @@
   `documents.py`, `documentation.py` or `documented_checkout.py`: APMX expected a report
   in the format of its own example. Now only what a check prints counts. A report that is
   damaged or was cut off is still refused.
+- **An apostrophe in a check's shell comment or here-document no longer costs you the
+  receipt.** With `# don't stop` in its command, a check that passed got none (exit 23).
 
 ## 0.9.0 - 2026-12-25
 

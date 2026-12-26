@@ -133,11 +133,11 @@ def test_run_without_dependencies_exports_bundle_outputs_and_evidence(
     assert failure is None and receipt.facts["evidence"] == "complete"
 
 
-def _run_check(caller, monkeypatch, name: str, code: str):
+def _run_check(caller, monkeypatch, name: str, code: str, after: str = ""):
     """A finished run whose only check is the user's own script ``name``."""
     path = write_contract(caller, "job.contract.md", ("seed.txt",), "answer.txt")
     old = path.read_text().split("exact: ")[1].splitlines()[0]
-    command = f"{shlex.quote(sys.executable)} -B {name}"
+    command = f"{shlex.quote(sys.executable)} -B {name}{after}"
     path.write_text(path.read_text().replace(old, json.dumps(command)))
     (caller / "checks").mkdir()
     (caller / name).write_text(code)
@@ -159,6 +159,19 @@ def test_an_ordinary_check_gets_its_receipt_whatever_its_name(caller, monkeypatc
     assert not {"passedTests", "failedTests"} & test["predicate"].keys()
     (configuration,) = test["predicate"]["configuration"]
     assert configuration["annotations"]["scope"].startswith("Suite-level")
+
+
+@pytest.mark.parametrize("after", ["  # don't stop", " <<EOF\nit's fine\nEOF"])
+def test_an_apostrophe_that_only_the_shell_understands_keeps_the_receipt(
+    caller, monkeypatch, after
+) -> None:
+    result = _run_check(caller, monkeypatch, "checks/mine.py", "print('all good')\n", after)
+    bundle = evidence.export_package(result.run_directory / "record.json", caller / "package")
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and receipt.facts["evidence"] == "complete"
+    (configuration,) = receipt.tests[0]["predicate"]["configuration"]
+    assert configuration["name"] == "contract.contract.md"
+    assert configuration["annotations"]["command"].endswith(after)
 
 
 def test_a_cut_off_report_still_costs_the_receipt(caller, monkeypatch) -> None:

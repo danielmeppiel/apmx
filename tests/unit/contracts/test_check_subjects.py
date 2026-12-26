@@ -40,6 +40,8 @@ def test_only_exact_checker_attribution_can_supply_a_report() -> None:
     )
     assert check_subjects.read_report(transcript, "exact") == report
     assert check_subjects.read_report(transcript, "missing") is None
+    spaced = transcript.replace('"schema": ', '"schema":  ')
+    assert check_subjects.read_report(spaced, "exact") == report
 
 
 @pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
