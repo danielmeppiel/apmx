@@ -417,7 +417,7 @@ The gate refuses these pull requests, as it refuses every change made by a perso
 administrator reads and merges them.
 
 **`factories.allow` stays as it is.** We ran the same factories with the published 0.9.0 and with \
-this version, and [the numbers were equal]({repository}/actions/runs/51991503998): a package, a \
+this version, and [the numbers were equal]({repository}/actions/runs/52004100386): a package, a \
 package in a project with packages of its own, a folder with a skill, and our demo factory with \
 five contracts. On Linux, with a stand-in for the agent.
 
