@@ -231,6 +231,9 @@ def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, m
     assert (store / named).read_bytes() == brief.encode("utf-8")
     receipt, failure = verifier.inspect(bundle)
     assert failure is None and receipt.facts["evidence"] == "complete"
+    (store / named).unlink()
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and "a brief" in receipt.missing[0]
 
     with (result.run_directory / "subagents/events.jsonl").open("ab") as stream:
         stream.write(b'{"event":"invented"}\n')
@@ -397,6 +400,11 @@ def test_rejected_attempts_become_byproducts_in_evidence(caller, monkeypatch) ->
     assert (caller / "package/outputs/answer.txt").read_bytes() == b"good"
     receipt, failure = verifier.inspect(bundle)
     assert failure is None and receipt.facts["rejectedAttempts"] == 1
+    assert receipt.facts["evidence"] == "complete" and receipt.missing == []
+    bad.unlink()
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and receipt.facts["evidence"] == "partial"
+    assert receipt.missing[0] == f"missing in evidence/: answer.txt ({rejected[0]['name']})"
 
 
 def test_git_tree_matches_git_write_tree(tmp_path) -> None:

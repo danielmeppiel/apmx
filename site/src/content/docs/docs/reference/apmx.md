@@ -197,7 +197,7 @@ local factory, or the calling directory for a contract or `--from`.
 | `artifacts/` | every stage's declared outputs; what the run's `Outputs` line points at |
 | `receipt.intoto.jsonl` | the receipt (COMPLETE runs only) |
 | `outputs/` | the delivered files, at their project paths |
-| `evidence/sha256/` | content-addressed evidence; required by `apmx check` and the trusted signer, optional for a structural `apmx audit` |
+| `evidence/sha256/` | content-addressed evidence; required by `apmx check` and the trusted signer; without it `apmx audit` warns |
 | `record.json` | the run record (not part of the receipt) |
 
 Agents work on private copies of the project; your files are not modified by

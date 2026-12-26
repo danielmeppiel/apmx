@@ -121,8 +121,8 @@ packages, run the preview in a copy of that project.
 **What is not in it:** the content of the files in `needs`, all other files of the project,
 the tools on the machine and what a check loads from the network. The project's `apm.yml`
 and lock are such files, too. If a check runs or reads a script outside `checks/`, a change
-to that script doesn't change the number, so keep everything that a check relies on under
-`checks/`. For a factory in a folder, the number doesn't show either whether a file under
+to that script doesn't change the number, so [keep everything that a check relies on under
+`checks/`](/apmx/docs/agent-contracts/#checks-are-your-own-commands). For a factory in a folder, the number doesn't show either whether a file under
 `checks/` is executable, because Windows doesn't know that.
 
 **The number doesn't approve the project's own instructions,** such as `AGENTS.md`, nor

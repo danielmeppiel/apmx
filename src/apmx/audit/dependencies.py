@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from apmx.contracts.models import ContractError, ContractLimits, ProcessRequest
+from apmx.contracts.imports import read_project_manifest, resolve_installed_skills
+from apmx.contracts.models import ContractError, ContractLimits, LeafContract, ProcessRequest
 from apmx.contracts.process import supervise_process
 from apmx.contracts.stream import safe_text
 from apmx.deps.lockfile import LockFile
@@ -206,6 +207,19 @@ def _drifted(recorded: bytes, reinstalled: bytes) -> list[str]:
     return sorted(changed)
 
 
+def _imported(stage: Path, name: str, limits: ContractLimits) -> set[tuple]:
+    """What a contract that imports ``name`` gets from the reinstalled packages, as a run does."""
+    contract = LeafContract(stage, "", "", (), "", (), imports=(name,))
+    try:
+        manifest, _, _ = read_project_manifest(stage, limits)
+        skills, _ = resolve_installed_skills(contract, stage, manifest, limits=limits)
+    except ContractError:
+        return set()
+    return {
+        (item.source_digest, item.resolved_commit, item.verified_package_hash) for item in skills
+    }
+
+
 def _components(raw: bytes) -> list[str]:
     bom = json.loads(raw)
     return sorted(
@@ -356,12 +370,15 @@ def audit_dependencies(
                     f"{label}: reinstalled content differs from the receipt ({name})",
                     facts={**facts, "drifted": [Path(item).name for item in drifted]},
                 )
-            for binding in receipt.bindings:
-                body = stage / ".agents/skills" / binding["capability"] / "SKILL.md"
-                if not body.is_file() or _sha(body.read_bytes()) != binding["bodySha256"]:
+            for name in dict.fromkeys(binding["capability"] for binding in receipt.bindings):
+                if _imported(stage, name, limits) != {
+                    (binding["bodySha256"], binding["commit"], binding["packageHash"])
+                    for binding in receipt.bindings
+                    if binding["capability"] == name
+                }:
                     return Dependencies(
                         FAIL,
-                        f"{label}: reinstalled skill {binding['capability']} does not "
+                        f"{label}: reinstalled skill {name} does not "
                         "match the receipt's bodySha256",
                         facts=facts,
                     )

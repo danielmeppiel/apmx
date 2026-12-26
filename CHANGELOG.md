@@ -33,6 +33,15 @@
   v0.9.0's gate refuses the new receipts: change the gate, `run.yml` and the policy
   together. See [One number for many
   projects?](https://danielmeppiel.github.io/apmx/docs/manage-policy/#one-number-for-many-projects).
+- **`apmx audit` warns when evidence files are missing.** The Integrity row is `[!]`
+  instead of `[+]`, names the first missing files and says what can't be checked.
+  Verdict and exit code stay the same. `--format sarif` has a new warning for it, which
+  matters if your pipeline counts warnings. Missing files of a rejected attempt and of
+  subagents are now noticed too, and the signing step refuses a receipt without them.
+  A complete receipt gets the same result as before.
+- The guide says what a crashing check does, that an agent can read the checks, that
+  a check should rely only on files under `checks/`, and that a program may outlive
+  its check.
 
 ### Fixed
 
@@ -42,6 +51,16 @@
   names the program and says what to do.
 - **APMX no longer signals a process group after it was empty.** The system can give the
   number to another program, which APMX could then have ended.
+- **A factory with skills in its own repository gets its receipt.** So does every factory
+  or project that uses two packages from one repository at the same commit. Before, the
+  checks passed, but the run ended with exit 23, also in `run.yml`: APM gives such packages
+  one name, and an inventory allows no name twice. No fingerprint changes. The gate needs
+  this version, too: 0.9.0 refuses these new receipts. A receipt that was lost this way can
+  be [written again from the run's folder](docs/evidence.md#export-again-without-inference).
+- **`apmx audit` finds an imported skill whatever its folder is called.** It refused a
+  signed delivery (`reinstalled skill ... does not match`) if a contract imported a package
+  whose folder has another name, one with several skills, or one by its path. It now
+  compares each skill with the reinstalled package itself.
 - **A check's file name no longer costs you the receipt.** A check that passed got no
   receipt (exit 23) if its script was called `checks/regression.py`, `acceptance.py`,
   `documents.py`, `documentation.py` or `documented_checkout.py`: APMX expected a report

@@ -29,7 +29,7 @@ from urllib.parse import quote, urlparse
 
 from ..audit import verifier as bundle
 from ..deps.lockfile import LockedDependency, LockFile
-from ..install.apm_backend import export_cyclonedx
+from ..install.apm_backend import component_folder, export_cyclonedx
 from ..utils.path_security import has_symlink_component
 from . import check_subjects, patches, records, subagents
 from .frontend import parse_contract
@@ -89,7 +89,8 @@ def _matches_component(component: dict, dependency: LockedDependency) -> bool:
         and purl.scheme == "pkg"
         and purl.path == expected
         and not (purl.netloc or purl.query or purl.fragment)
-        and component.get("bom-ref") == component.get("purl")
+        and component.get("bom-ref")
+        in (component.get("purl"), component.get("purl") + component_folder(dependency))
     )
 
 
@@ -202,6 +203,8 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, LockFile | None, lis
                 for component in bom.get("components", [])
                 if _matches_component(component, dep)
             ]
+            if len(matches) > 1:  # The repository itself is a package, too.
+                matches = [item for item in matches if item["bom-ref"] != item["purl"]]
             if len(matches) != 1:
                 raise ContractError(
                     "The official ABOM cannot identify this selected capability unambiguously.",
