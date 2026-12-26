@@ -1,6 +1,7 @@
 ---
 needs: [notes.md, request.md]
 produces: handoff.json
+imports: [house-style, handoff-format]
 verify:
   identity: python3 checks/check.py handoff.json
 ---

@@ -882,7 +882,10 @@ Without `target-repository`, `run.yml` behaves as before: the caller's
 repository, no deliver job. `run-selftest-platform.yml` exercises the
 platform model with this repository as both platform and target. It uses
 `deliver: bundle` and pushes from its own job, because a `GITHUB_TOKEN` passed
-to `run.yml` becomes each called job's own read-only token.
+to `run.yml` becomes each called job's own read-only token. Its factory package brings
+its own skills. The test runs for every pull request from this repository and every push
+to `main`: a stand-in for the agent, the checks, the signature and the gate, which accepts
+the delivery and refuses it with a changed line.
 
 ## Dependencies: APM owns dependency trust
 
