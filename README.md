@@ -9,7 +9,7 @@ Share not just the skills for doing the work, but the goals and checks for
 accepting it.**
 
 **Install** the experimental
-[v0.9.0 release](https://github.com/danielmeppiel/apmx/releases/tag/v0.9.0)
+[v0.9.1 release](https://github.com/danielmeppiel/apmx/releases/tag/v0.9.1)
 with the [native installation guide](docs/install.md#install-a-prebuilt-archive).
 It runs contracts through native Copilot or the native
 [OpenCode profile](docs/opencode.md); authenticate in your chosen harness, whose
@@ -219,7 +219,7 @@ failed after a COMPLETE run. See [results](docs/results.md).
 ## Accept factory PRs on trusted evidence
 
 Run the factory in CI with [`run.yml`](.github/workflows/run.yml)
-(`uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0`). The agent,
+(`uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.1`). The agent,
 the checks of record (`apmx check`) and the signature each run in a separate
 job. The signature comes from a **trusted signer**: today the `attest` job of
 `run.yml`, a GitHub Actions workflow signing through Sigstore. If the work is
@@ -233,7 +233,7 @@ factories:
   require_signed: true
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928   # git rev-parse v0.9.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.1^{commit}`
       repo: acme/factories
       ref: refs/heads/main   # the branch there that may call it (since 0.9.0)
 ```
@@ -252,7 +252,7 @@ checks the statements it binds against the policy read from the PR base, and
 refuses a PR built on a stale base:
 
 ```yaml
-- uses: danielmeppiel/apmx/.github/actions/setup@v0.9.0   # installs apmx 0.9.0
+- uses: danielmeppiel/apmx/.github/actions/setup@v0.9.1   # installs apmx 0.9.1
 - run: apmx audit
   env: { GH_TOKEN: "${{ github.token }}" }
 ```

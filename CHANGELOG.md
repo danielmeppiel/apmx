@@ -2,16 +2,6 @@
 
 ## [Unreleased]
 
-### Added
-
-- **`--plan` prints the factory's fingerprint,** so a person can approve a factory
-  before its first run. It is the definition digest that the receipt will have. The
-  preview also names the project's files that decide it. If a later run could have
-  another one, for example because a package is named by a tag, it says so instead. A
-  run whose finished work has another fingerprint than at its start gets no receipt.
-  See [Approve a factory before its first
-  run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
-
 ### Changed
 
 - **No fixed limits on size or time.** The limits on files, bytes, patches, inputs,
@@ -33,15 +23,6 @@
   v0.9.0's gate refuses the new receipts: change the gate, `run.yml` and the policy
   together. See [One number for many
   projects?](https://danielmeppiel.github.io/apmx/docs/manage-policy/#one-number-for-many-projects).
-- **`apmx audit` warns when evidence files are missing.** The Integrity row is `[!]`
-  instead of `[+]`, names the first missing files and says what can't be checked.
-  Verdict and exit code stay the same. `--format sarif` has a new warning for it, which
-  matters if your pipeline counts warnings. Missing files of a rejected attempt and of
-  subagents are now noticed too, and the signing step refuses a receipt without them.
-  A complete receipt gets the same result as before.
-- The guide says what a crashing check does, that an agent can read the checks, that
-  a check should rely only on files under `checks/`, and that a program may outlive
-  its check.
 
 ### Fixed
 
@@ -55,6 +36,15 @@
   program, and runs the checks.
 - **APMX no longer signals a process group after it was empty.** The system can give the
   number to another program, which APMX could then have ended.
+
+## 0.9.1
+
+Good work no longer loses its receipt, and the gate no longer refuses it, for the reasons
+under *Fixed*. **Update the gate first, then `run.yml`:** the gate of 0.9.0 refuses some of
+the new receipts. No factory's fingerprint changes.
+
+### Fixed
+
 - **A factory with skills in its own repository gets its receipt.** So does every factory
   or project that uses two packages from one repository at the same commit. Before, the
   checks passed, but the run ended with exit 23, also in `run.yml`: APM gives such packages
@@ -72,6 +62,35 @@
   damaged or was cut off is still refused.
 - **An apostrophe in a check's shell comment or here-document no longer costs you the
   receipt.** With `# don't stop` in its command, a check that passed got none (exit 23).
+- **A member with several common ancestors is told to merge the target branch.** After
+  crossed merges, its branch and the target can have more than one last commit in common.
+  APMX took one of them, and could make a wrong patch on the member's machine. Now it
+  tells the agent to merge the newest target branch first. GitHub's check never relied on
+  that patch.
+
+### Added
+
+- **`--plan` prints the factory's fingerprint,** so a person can approve a factory
+  before its first run. It is the definition digest that the receipt will have. The
+  preview also names the project's files that decide it. If a later run could have
+  another one, for example because a package is named by a tag, it says so instead. A
+  run whose finished work has another fingerprint than at its start gets no receipt.
+  See [Approve a factory before its first
+  run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
+
+### Changed
+
+- **`apmx audit` warns when evidence files are missing.** The Integrity row is `[!]`
+  instead of `[+]`, names the first missing files and says what can't be checked.
+  Verdict and exit code stay the same. `--format sarif` has a new warning for it, which
+  matters if your pipeline counts warnings. Missing files of a rejected attempt and of
+  subagents are now noticed too, and the signing step refuses a receipt without them.
+  A complete receipt gets the same result as before.
+- The guide says what a crashing check does, that an agent can read the checks, that
+  a check should rely only on files under `checks/`, and that a program may outlive
+  its check.
+- Every pull request and every push to `main` now tests the whole way of a factory package
+  with its own skills: checks, signature and gate, with a stand-in for the agent.
 
 ## 0.9.0 - 2026-12-25
 

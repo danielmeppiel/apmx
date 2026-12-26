@@ -16,7 +16,7 @@ recorded, or on the change between two commits, and writes a new receipt: the
 **receipt of record**. No agent runs.
 
 <details>
-<summary>Full <code>apmx check --help</code> (v0.9.0)</summary>
+<summary>Full <code>apmx check --help</code> (v0.9.1)</summary>
 
 ```text
 Usage: apmx check [OPTIONS] PRODUCER_RECEIPT [FACTORY]
