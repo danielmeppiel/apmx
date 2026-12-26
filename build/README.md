@@ -397,3 +397,39 @@ actionlint .github/workflows/*.yml
 ```
 
 Those checks are not evidence of a functional frozen application build.
+
+## The website
+
+The [website](https://danielmeppiel.github.io/apmx/) is built from one commit,
+`PUBLISHED` in `.github/workflows/site.yml`: the newest release and reviewed
+corrections to its pages. Merging anything else into `main` doesn't change it.
+
+One pull request changes the site. **After a release** it starts from the tag, because the
+tagged commit still holds placeholders for its own commit and digests. **For a
+correction** it starts from `PUBLISHED`, so nothing unreleased comes along.
+
+```sh
+git fetch origin
+git checkout --no-track -b docs/site-v0.9.1 v0.9.1      # for a correction: the commit in PUBLISHED
+# put in the release's commit and digests, or correct the text; then commit
+online=$(git rev-parse HEAD)
+git merge origin/main
+perl -pi -e "s/^  PUBLISHED: \w+/  PUBLISHED: $online/" .github/workflows/site.yml
+git commit -am "site: publish v0.9.1"
+git push origin HEAD:refs/heads/docs/site-v0.9.1
+```
+
+**Read what goes online before you merge.** "Files changed" compares with `main`, not with
+the release. The job *the published site* prints the right link in its summary:
+`https://github.com/danielmeppiel/apmx/compare/<release>...<PUBLISHED>`.
+
+**Merge it with a merge commit.** After a squash or rebase the published commit isn't in
+`main`. The site stays as it was, but *Site check* and every pull request for the site fail.
+To repair it, merge the same branch again, this time with a merge commit, then start *Site*
+on `main` by hand: `gh workflow run site.yml --ref main`.
+
+`scripts/site_check.sh` decides what may go online. It refuses a commit that isn't part of
+the branch, that isn't based on the newest release (by version number), that still holds
+placeholders, or that differs from the release in anything but `site/`, `docs/`, `examples/`,
+`README.md` and `CHANGELOG.md`. The workflow *Site check* runs it once a day, and also looks
+whether that commit is the one online.

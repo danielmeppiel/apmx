@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`--plan` prints the factory's fingerprint,** so a person can approve a factory
+  before its first run. It is the definition digest that the receipt will have. The
+  preview also names the project's files that decide it. If a later run could have
+  another one, for example because a package is named by a tag, it says so instead. A
+  run whose finished work has another fingerprint than at its start gets no receipt.
+  See [Approve a factory before its first
+  run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
+
 ### Changed
 
 - **No fixed limits on size or time.** The limits on files, bytes, patches, inputs,
@@ -23,8 +33,8 @@
 - **The gate's templates have `timeout-minutes: 15`.** Without it, a pull request can hold a
   runner for 6 hours. Add the line to the job in your own `audit.yml`.
 - **Breaking: each factory in `factories.allow` needs one new approval, once,** because
-  its definition digest no longer contains APMX's limits. A later change of a limit won't
-  need that.
+  its definition digest no longer contains APMX's limits. `apmx FACTORY --plan` prints the
+  new one. A later change of a limit won't need that.
 
 ## 0.9.0 - 2026-12-25
 

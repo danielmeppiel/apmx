@@ -107,7 +107,9 @@ the factory package itself.
 The **definition digest** is the SHA-256 of this canonical JSON with a final
 newline. It does not include the harness, the model, clocks, paths or the
 package label, so the same factory has the same digest on Copilot CLI and
-OpenCode.
+OpenCode. If the project a package runs in has APM packages of its own, they are in
+`resolvedDependencies` too, and the digest holds for that project only.
+[`--plan` prints it before a run](/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 
 ## Check results
 

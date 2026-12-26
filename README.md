@@ -15,6 +15,9 @@ It runs contracts through native Copilot or the native
 [OpenCode profile](docs/opencode.md); authenticate in your chosen harness, whose
 installation and model access remain external prerequisites.
 
+This page and `docs/` describe `main`, which can be ahead of the release; the
+[website](https://danielmeppiel.github.io/apmx/) describes the newest release.
+
 ## Three commands
 
 ```sh

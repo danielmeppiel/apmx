@@ -46,7 +46,7 @@ writes the file for you (its `request-file` defaults to `request.md`).
 ## The factory definition digest
 
 APMX computes one SHA-256 over the factory definition: contracts, checks,
-checker files, skill pins, budgets, limits and dependencies. It does not
+checker files, skill pins, budgets and dependencies. It does not
 include the harness, the model, clocks, paths or the package label.
 
 - The same factory has the same digest on GitHub Copilot CLI and on
@@ -54,6 +54,8 @@ include the harness, the model, clocks, paths or the package label.
 - Your policy approves a digest, not a name (`factories.allow`). That is the
   **Trust** promise.
 
+`apmx FACTORY --plan` prints it
+[before the first run](/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 The audit's Factory row shows it as `definition sha256:0bec0549b9af..`.
 
 ## Share it as an APM package

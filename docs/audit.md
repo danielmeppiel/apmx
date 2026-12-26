@@ -162,7 +162,10 @@ over in **one pull request**, merged by your usual review:
 - in `audit.yml`, `timeout-minutes: 15` for the job `audit`: the templates up to v0.9.0
   don't have it, and without it a pull request can hold a runner for 6 hours;
 - in `apm-policy.yml`, the signer's new `ref` or `workflow_sha`, and each factory's
-  new digest: the `definition-sha256` that a run with the new version prints.
+  new fingerprint. A person can approve it again without a run: with the new version,
+  it's the last line of `apmx FACTORY --plan`. [The
+  steps](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run)
+  also say when there is none yet; then take the `definition-sha256` that a run prints.
 
 Merge or close open deliveries first, or run their factories again afterwards. If
 the signer is in another repository, change both together. In between, deliveries

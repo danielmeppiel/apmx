@@ -109,7 +109,7 @@ Where each fact lives, and why:
 
 - **Factory definition.** `externalParameters.factory.definition` is the
   SHA-256 of the canonical definition (sorted, compact ASCII JSON with a final
-  LF), exactly as in v1, so `factories.allow` pins keep working. The definition
+  LF). The definition
   itself is a byproduct in `evidence/` (`apmx audit --explain factory`). It
   covers exact contract bytes, declared checks, checker resources, selected
   capability content and pins, repair budgets and resolved APM
