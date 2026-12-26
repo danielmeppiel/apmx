@@ -315,13 +315,21 @@ def test_tampered_evidence_fails_integrity(plain_receipt) -> None:
     assert "[x] INVALID   Integrity: Evidence blob" in result.output
 
 
-def test_evidence_is_optional(plain_receipt) -> None:
-    import shutil as _shutil
+def test_missing_evidence_is_a_warning_that_says_what_is_missing(plain_receipt) -> None:
+    receipt, _ = verifier.inspect(plain_receipt)
+    total = len(verifier.references(receipt))
+    (plain_receipt.parent / "evidence/sha256" / receipt.definition_sha256).unlink()
+    result = _audit(plain_receipt)
+    assert result.exit_code == 0 and "[+] VALID" in result.output, result.output
+    assert "[!] Integrity" in result.output and f"1 of {total} evidence files" in result.output
+    assert "missing in evidence/: definition.json\n" in result.output
+    assert "a check could be left out" in result.output
 
-    _shutil.rmtree(plain_receipt.parent / "evidence")
-    result = _audit(plain_receipt, "--format", "json")
-    report = json.loads(result.output)
-    assert report["result"] == "valid", result.output
+    shutil.rmtree(plain_receipt.parent / "evidence")
+    report = json.loads(_audit(plain_receipt, "--format", "json").output)
+    row = next(row for row in report["rows"] if row["name"] == "Integrity")
+    assert (report["result"], report["exitCode"], row["status"]) == ("valid", 0, "warn")
+    assert f"{total} of {total} evidence files" in row["detail"] and "everything" in row["notes"][0]
     assert report["facts"]["evidence"] == "absent"
 
 

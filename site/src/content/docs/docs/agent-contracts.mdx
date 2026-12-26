@@ -71,8 +71,32 @@ agent's conversation:
 | 1 | reject: the run is REJECTED, and a budget may retry it |
 | anything else, or a timeout | not a pass: the run is UNPROVEN and is not retried |
 
+**A Python check that crashes also exits with 1,** so it counts as a rejection.
+With a budget, the agent then tries again, even if the fault is in the check. If
+your check can't decide, for example because its own test data is broken, let it
+exit with 2.
+
 A passing check is evidence only of what that check tests. Code that passes
 weak checks still passes.
+
+**The agent can read your checks:** the files in `checks/`, and after a rejection
+also what they printed. So it can write for the check instead of for the task. Don't
+count on a check being secret; let it try enough different inputs. Its changes to
+`checks/` in the project don't count, because APMX runs its own copy. On one computer
+that doesn't stop a hostile agent. Only `run.yml` does: it repeats the checks on
+another machine.
+
+**Keep everything a check relies on under `checks/`,** also helpers and settings. The
+work can change any other file, such as `tools/check.py` or `conftest.py`, and the
+factory's fingerprint stays the same. A check that uses such a file can be changed by
+the work it is meant to check.
+
+- **With pytest,** put a `pytest.ini` under `checks/` and run `pytest checks`. Don't
+  use `python -m pytest`: it searches the top folder first, so the work can bring its
+  own `pytest.py`.
+- **Don't load the work's code into the check.** Loaded code can end the check early
+  with exit 0, and that counts as passed. Start it as a separate program and judge
+  its output.
 
 ## What checks don't tell you
 
@@ -122,7 +146,7 @@ budget:
 - **No budget:** exactly one attempt.
 - **With a budget:** up to `max_attempts` attempts, sharing one `max_seconds`
   deadline. Only a REJECTED candidate (a check exited 1) is retried. Each
-  retry gets the previous checks' exit codes.
+  retry gets the previous checks' exit codes and what they printed.
 - Producing the same rejected bytes again stops as `no_progress`.
 - APMX does not cap model charges.
 

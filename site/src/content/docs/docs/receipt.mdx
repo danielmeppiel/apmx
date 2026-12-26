@@ -32,7 +32,7 @@ under the calling directory for a package run with `--from`:
       - **receipt.intoto.jsonl** the bundle
       - outputs/ the delivered files
         - handoff.json
-      - evidence/ optional
+      - evidence/ logs, inputs and the factory's definition
         - sha256/
           - ...
 </FileTree>
@@ -41,7 +41,7 @@ under the calling directory for a package run with `--from`:
 | --- | --- | --- |
 | `receipt.intoto.jsonl` | One standard in-toto bundle: one statement per line | everyone; `apmx audit` |
 | `outputs/` | The delivered files, at their project paths | you, the pull request |
-| `evidence/sha256/` | Content-addressed copies of what the statements name by digest | forensics; `apmx check` and the trusted signer (which requires complete evidence); optional for a structural `apmx audit` |
+| `evidence/sha256/` | Content-addressed copies of what the statements name by digest | looking into a run; `apmx check` and the trusted signer (which requires complete evidence). Without them `apmx audit` warns |
 
 A single contract writes to `.apm/runs/<id>/` instead, or
 `.apm/controllers/<id>/` when it has a budget. The

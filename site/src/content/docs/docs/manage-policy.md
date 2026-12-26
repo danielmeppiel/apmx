@@ -101,7 +101,8 @@ apmx ../review/path/to/factory --plan
 | A folder | its contracts, **every** file under `checks/`, and its APM lock if a contract has `imports` | exactly these files |
 
 A project's own `checks/` can't mix with a package's: APMX refuses to run then. The
-content of the files in `needs` and all other files of the project don't count. For a
+content of the files in `needs` and all other files of the project don't count, also
+if [a check uses them](/apmx/docs/agent-contracts/#checks-are-your-own-commands). For a
 project with APM packages, run the preview in a copy of that project.
 
 The same factory has another number as a folder than as a package, because the
