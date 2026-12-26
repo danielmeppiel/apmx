@@ -479,7 +479,8 @@ is `factories` as `empty`; apmx still applies its rules and runs
 
 - `allow`: entries use the `dependencies.allow` grammar with an optional
   definition pin, `<package pattern>[@sha256:<definition digest>]`. The digest
-  is the SHA-256 of the receipt's canonical factory definition, named by the
+  is the SHA-256 of the receipt's canonical factory definition, which leaves out
+  packages that only the project uses. It is named by the
   provenance's `externalParameters.factory.definition` (the Factory row and
   `facts.definitionSha256` show it), and it is what apmx matches. A pinned
   entry's package is a label; an unpinned pattern such as `acme/*` allows
@@ -891,9 +892,11 @@ run's exact `apm.yml` and `apm.lock.yaml` inline (`resolvedDependencies` with
 `content`, bound by digest), so this row works in a PR with no receipt file.
 For an audit, apmx:
 
-1. Checks that the retained lock projects to the definition's
+1. Checks that the retained lock has every package of the definition's
    `resolvedDependencies` (when the definition is present in `evidence/`; the
-   signed summary vouches for it otherwise). With zero dependencies, the row reads
+   signed summary vouches for it otherwise). More packages than those are allowed only for a
+   packaged factory: the project's own, which the factory doesn't use. The row counts them,
+   and `--explain dependencies` names them. All packages are audited. With zero dependencies, the row reads
    `0 APM dependencies` and nothing is launched.
 2. Stages the manifest and lock in a fresh temporary project and runs the
    **bundled, pinned** APM: `apm install --frozen --only apm --target

@@ -133,7 +133,7 @@ def test_a_package_with_two_parents_stays_in(factory, caller) -> None:
         (factory / "own/apm.yml").write_text(_manifest("own", f"org/deep#{ref}"))
         _project(caller, "org/own#main")
         text = _said(_plan(*JOB))
-        assert "apm.yml bring org/deep, which the factory uses." in text
+        assert "apm.yml it brings org/deep, which the factory uses." in text
         assert (before in text) is (ref == COMMIT)
 
 
@@ -142,7 +142,7 @@ def test_a_project_package_that_fulfils_an_import_counts(factory, caller) -> Non
     shutil.copytree(factory / "style", factory / "mine")
     _project(caller, f"org/mine#{COMMIT}")
     text = _said(_plan(*JOB))
-    assert "apm.yml bring org/deep, org/mine, which the factory uses." in text
+    assert "apm.yml it brings org/deep, org/mine, which the factory uses." in text
     assert before not in text and "only this project" not in text
 
 

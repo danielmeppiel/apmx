@@ -96,14 +96,15 @@ Predicate type `https://slsa.dev/provenance/v1`.
 `produces`, `checks`, `resources` (every `checks/` file with its path, SHA-256
 and size), `capabilities` (the selected skills and instructions, each with its
 kind and source path), `budget` and
-`selectionSchema`; up to v0.9.0 also `limits`. `resolvedDependencies` are the APM lock entries, including
-the factory package itself.
+`selectionSchema`; up to v0.9.0 also `limits`. `resolvedDependencies` are the entries of the APM
+lock that the factory uses, including the factory package itself. Up to v0.9.0 they were all
+entries. The run's whole lock is in the provenance, and the inventory lists all its packages.
 
 The **definition digest** is the SHA-256 of this canonical JSON with a final
 newline. It does not include the harness, the model, clocks, paths or the
 package label, so the same factory has the same digest on Copilot CLI and
-OpenCode. If the project a package runs in has APM packages of its own, they are in
-`resolvedDependencies` too, and the digest holds for that project only.
+OpenCode. [What the factory uses](/apmx/docs/manage-policy/#one-number-for-many-projects)
+explains which packages count.
 [`--plan` prints it before a run](/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 
 ## Check results

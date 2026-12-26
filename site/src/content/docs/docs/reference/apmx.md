@@ -173,7 +173,8 @@ Runs are local and not sandboxed; APMX does not cap model charges.
 
 ```text title="End of apmx --from danielmeppiel/apmx-demo-factory#e8e9c5a7b1f11c668860a22d98022591d77cea97 --plan"
 It holds for any agent and model, run with the same APMX as this preview (0.9.0).
-No file of this project is in it: it holds for every project without APM packages.
+Nothing of this project is in it. It holds for every project that doesn't replace one of the factory's packages.
+Packages in it: danielmeppiel/apmx-demo-factory, wshobson/agents/plugins/python-development/skills/python-testing-patterns.
 Fingerprint  sha256:77a71a565eaabccb84d1158270a200191c518010f1ca0e5cde70ac7706ca41b5
 ```
 

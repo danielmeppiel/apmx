@@ -2336,8 +2336,9 @@ class ContractLogger:
             )
         elif planned.shared:
             say(
-                f"This project decides it, too: its {files} bring {', '.join(planned.shared)}, "
-                "which the factory uses. Another project can have another one."
+                f"This project decides it, too: with {files} it brings "
+                f"{', '.join(planned.shared)}, which the factory uses. Another project can have "
+                "another one."
             )
         else:
             say(

@@ -24,6 +24,13 @@
 - **Breaking: each factory in `factories.allow` needs one new approval, once,** because
   its definition digest no longer contains APMX's limits. `apmx FACTORY --plan` prints the
   new one. A later change of a limit won't need that.
+- **One approval of a packaged factory holds for all projects.** Its definition digest
+  covers the factory: contracts, checks and their files, its own packages and its skills.
+  A project's unrelated APM packages no longer change it. The receipt still lists them, and
+  `apmx audit` and `--plan` say that they don't count. A package that the project brings and
+  the factory uses does count, in the version that the project gets. If it isn't clear
+  whether the factory uses a package, it counts. See [One number for many
+  projects?](https://danielmeppiel.github.io/apmx/docs/manage-policy/#one-number-for-many-projects).
 
 ## 0.9.0 - 2026-12-25
 
