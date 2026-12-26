@@ -6,7 +6,7 @@ section and one workflow step.
 
 1. **Produce in CI.** The factory repository (here `acme/factories`) calls
    [`run.yml`](../../.github/workflows/run.yml)
-   (`danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0`): the agent runs in one job,
+   (`danielmeppiel/apmx/.github/workflows/run.yml@v0.9.1`): the agent runs in one job,
    `apmx check` reruns the checks in a fresh job without the agent, and a
    trusted signer, the attest job, signs a SLSA Verification Summary over the
    delivered files, and the receipt bundle it binds, with the workflow's

@@ -325,6 +325,60 @@ See the [v0.9.0 changelog]({repository}/blob/v0.9.0/CHANGELOG.md).
 )
 
 
+NOTES_0_9_1 = """\
+## Changes in v0.9.1
+
+TO CHECK before the release: the fix for the lost receipt (#85) goes here, as the first point.
+
+**See a factory's fingerprint before its first run.** `apmx FACTORY --plan` now ends with it. So \
+a person can read a factory, approve it and only then run it. If the number isn't fixed yet, \
+for example because a package is named by a tag, the preview says why. [How to approve a \
+factory]({site}/docs/manage-policy/#approve-a-factory-before-its-first-run).
+
+**No receipt if the factory changed while it ran.** APMX compares the fingerprint of the \
+finished work with the one from the start of the run. If they differ, the run ends with exit 23 \
+and `fingerprint_changed`. Start it again.
+
+**A member is told when it must merge first.** After crossed merges, a member's branch and its \
+target can have several last commits in common. 0.9.0 could then make a wrong patch on the \
+member's machine. Now APMX tells the agent to merge the newest target branch.
+
+TO CHECK before the release: the audit's warning about missing evidence (#86) goes here.
+
+### What to do
+
+Coming from 0.8.0 or earlier? Those versions have security gaps. Follow the steps in the [note \
+for 0.9.0]({repository}/releases/tag/v0.9.0) first, with this version's number and commit.
+
+From 0.9.0, in one pull request:
+
+1. **Factory workflow:** call `danielmeppiel/apmx/.github/workflows/run.yml@v0.9.1`.
+2. **`apm-policy.yml`, under `signers`:** set `workflow_sha` to this version's commit, \
+`{commit}`. If `workflow` ends in `@refs/tags/v0.9.0`, change that too. While pull requests signed \
+by 0.9.0 are open, keep the old entry next to the new one.
+3. **Gate workflow:** `danielmeppiel/apmx/.github/actions/setup@v0.9.1`. If you set `version` and \
+`sha256`, change both. The digest is in the `.sha256` file below.
+4. **An administrator merges it.** The gate refuses it, as it refuses every change by a person.
+
+TO CHECK before the release: whether every fingerprint stays the same.
+
+### Not proven
+
+- There was no new run with a real agent for this version. Tests use a stand-in.
+- `run.yml` called by the tag `v0.9.1`.
+- The same fingerprint on Windows, for a package that Git writes with other line endings there.
+
+What the [note for 0.9.0]({repository}/releases/tag/v0.9.0) lists as not possible or not proven \
+still holds, except for what is named above. GitHub signs at most 1,024 changed files; larger \
+changes come in a later version.
+
+See the [v0.9.1 changelog]({repository}/blob/v0.9.1/CHANGELOG.md).
+
+""".replace("{site}", "https://danielmeppiel.github.io/apmx").replace(
+    "{repository}", f"https://github.com/{REPOSITORY}"
+)
+
+
 def release_notes(version: str, commit: str) -> str:
     current_results = tuple(map(int, version.split("."))) >= (0, 4, 0)
     record_notes = (
@@ -525,6 +579,10 @@ def release_notes(version: str, commit: str) -> str:
         )
     if version == "0.9.0":
         patch_notes = NOTES_0_9_0
+    if version == "0.9.1":
+        patch_notes = NOTES_0_9_1.replace("{commit}", commit)
+    if not patch_notes and version != "0.3.0":
+        raise ValueError(f"v{version} has no release note of its own in scripts/promotion.py")
     # Old news: later notes would mix it with what this release breaks.
     old_notes = (
         "## What's new since v0.2.0\n\n"

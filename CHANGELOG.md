@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## 0.9.1
+
+TO CHECK before the release: the entries of #85 (receipt) and #86 (missing evidence).
+
 ### Added
 
 - **`--plan` prints the factory's fingerprint,** so a person can approve a factory
@@ -11,6 +15,14 @@
   run whose finished work has another fingerprint than at its start gets no receipt.
   See [Approve a factory before its first
   run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
+
+### Fixed
+
+- **A member with several common ancestors is told to merge the target branch.** After
+  crossed merges, its branch and the target can have more than one last commit in common.
+  APMX took one of them, and could make a wrong patch on the member's machine. Now it
+  tells the agent to merge the newest target branch first. GitHub's check never relied on
+  that patch.
 
 ## 0.9.0 - 2026-12-25
 

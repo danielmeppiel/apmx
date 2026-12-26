@@ -8,7 +8,7 @@ description: Inputs, secrets, outputs, permissions, jobs and artifacts of APMX's
 ```yaml title=".github/workflows/factory.yml (job)"
 jobs:
   run:
-    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.1
     permissions: { contents: read, id-token: write, attestations: write }
     with:
       factory: danielmeppiel/apmx-demo-factory#v1.0.0
@@ -99,7 +99,7 @@ on:
 permissions: {}
 jobs:
   factory:
-    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.1
     permissions: { contents: read, id-token: write, attestations: write }
     with:
       factory: path/to/factory
@@ -149,12 +149,12 @@ the bundle from a job of your own.
 
 ## setup action
 
-`danielmeppiel/apmx/.github/actions/setup@v0.9.0` installs the native APMX
+`danielmeppiel/apmx/.github/actions/setup@v0.9.1` installs the native APMX
 release on a runner.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `version` | `"0.9.0"` | The release to install. |
+| `version` | `"0.9.1"` | The release to install. |
 | `sha256` | `""` | Optional: the expected archive digest for this runner's target. |
 | `token` | `${{ github.token }}` | Used only to avoid rate limits. |
 
