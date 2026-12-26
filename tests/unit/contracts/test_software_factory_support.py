@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from apmx.contracts import check_subjects
 from apmx.utils.path_security import safe_rmtree
 from apmx.utils.yaml_io import dump_yaml, load_yaml
 
@@ -274,4 +275,8 @@ def invoke(
         check=False,
     )
     assert completed.stdout, completed.stderr.decode(errors="replace")
-    return completed.returncode, json.loads(completed.stdout)
+    report = json.loads(completed.stdout)
+    # APMX takes any check without a report as an ordinary one, so the example has to notice.
+    retained = "  Check example (untrusted) > " + completed.stdout.decode("ascii")
+    assert check_subjects.read_report(retained, "example") == report
+    return completed.returncode, report

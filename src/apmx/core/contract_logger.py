@@ -198,6 +198,7 @@ class _Transcript:
         self.budget = max(0, limit - 256)
         self.head: list[bytes] = []
         self.tail: deque[bytes] = deque()
+        self.pinned: list[bytes] = []
         self.head_bytes = 0
         self.tail_bytes = 0
         self.omitted_bytes = 0
@@ -213,6 +214,15 @@ class _Transcript:
         self.head_full = True
         self.tail.append(encoded)
         self.tail_bytes += len(encoded)
+        self._trim()
+
+    def pin(self, line: str) -> None:
+        """Keep a fact at the end, whatever is omitted before it."""
+        self.pinned.append((line + "\n").encode("ascii"))
+        self.budget -= len(self.pinned[-1])
+        self._trim()
+
+    def _trim(self) -> None:
         while self.tail and self.head_bytes + self.tail_bytes > self.budget:
             removed = self.tail.popleft()
             self.tail_bytes -= len(removed)
@@ -229,6 +239,7 @@ class _Transcript:
                 ).encode("ascii")
             )
         target.writelines(self.tail)
+        target.writelines(self.pinned)
 
 
 class _Role(str, Enum):
@@ -886,6 +897,7 @@ class ContractLogger:
             "stop_requested": self._stop_requested,
             "stop_observed": self._stop_observed,
             "check_started": self._check_started,
+            "subject_report": self._subject_report,
             "check_finished": self._check_finished,
             "finished": self._result,
             "heartbeat": self._heartbeat,
@@ -1295,6 +1307,10 @@ class ContractLogger:
                 else None
             ),
         )
+
+    def _subject_report(self, event: RunEvent) -> None:
+        source = safe_text(self._attribution(event), limit=256)
+        self._transcript.pin(f"[i] {source} printed a subject report.")
 
     def _metadata(self, event: RunEvent) -> None:
         model = event.data.get("model")
