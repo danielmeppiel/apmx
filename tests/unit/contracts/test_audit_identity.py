@@ -42,14 +42,11 @@ ACTION = Path(__file__).resolve().parents[3] / ".github/actions/attest/predicate
 
 
 def _summary(receipt: Path, *, signer: str = WORKFLOW, sha: str = RECORDED_SHA, **change) -> dict:
-    """A PASSED SLSA VSA v1 over this receipt's delivered files, binding its lines."""
+    """A PASSED SLSA VSA v1 over this receipt's list of changes, binding its lines."""
     parsed, failure = verifier.inspect(receipt)
     assert failure is None, failure
-    subjects = [
-        {"name": name, "digest": {"sha256": digest}} for name, digest in parsed.subjects.items()
-    ]
-    if "subject" in change:
-        subjects = [{"name": "result.txt", "digest": {"sha256": change["subject"]}}]
+    listed = change.get("subject", parsed.facts["changeList"])
+    subjects = [{"name": "changes.jsonl", "digest": {"sha256": listed}}]
     lines = list(parsed.facts["lineDigests"])
     if "lines" in change:
         lines = change["lines"]
@@ -123,7 +120,7 @@ def _verify(receipt: Path, gh: Gh, signers=SIGNERS, repository="acme/app"):
     parsed, failure = verifier.inspect(receipt)
     assert failure is None, failure
     return identity.verify(
-        receipt.parent / "outputs/result.txt",
+        parsed.evidence / "sha256" / parsed.facts["changeList"],
         command._bundle_binding(parsed),
         signers,
         default_repository=repository,
@@ -148,7 +145,8 @@ def test_matching_attestation_from_an_allowed_workflow_is_signed(plain_receipt) 
     assert result.notes[-1] == "[!] signer pinned by mutable ref refs/tags/v1; pin workflow_sha"
     assert result.summary["predicateType"] == verifier.VSA
     (argv,) = gh.calls
-    artifact = str(plain_receipt.parent / "outputs/result.txt")
+    listed = verifier.inspect(plain_receipt)[0].facts["changeList"]
+    artifact = str(plain_receipt.parent / "evidence/sha256" / listed)
     assert argv[:4] == ["gh", "attestation", "verify", artifact]
     assert "--bundle" in argv
     flags = dict(zip(argv[4::2], argv[5::2], strict=False))
@@ -578,8 +576,8 @@ def test_attest_action_signs_only_a_valid_receipt_and_ignores_pr_context(
         resource="git+https://github.com/acme/app@" + "a" * 40,
         report=report,
     )
-    assert [item["name"] for item in document["subject"]] == ["result.txt"]
-    blob = next((plain_receipt.parent / "evidence/sha256").iterdir())
+    assert [item["name"] for item in document["subject"]] == ["changes.jsonl"]
+    blob = plain_receipt.parent / "evidence/sha256" / _definition(plain_receipt)
     blob.chmod(0o600)
     blob.write_bytes(b"tampered")
     with pytest.raises(ValueError, match="refusing to sign"):

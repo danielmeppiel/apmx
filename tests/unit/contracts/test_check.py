@@ -122,8 +122,14 @@ def _forge_output(bundle: Path, raw: bytes) -> None:
     new = hashlib.sha256(raw).hexdigest()
     old = (bundle.parent / "outputs/result.txt").read_bytes()
     before = hashlib.sha256(old).hexdigest()
-    (bundle.parent / "evidence/sha256" / new).write_bytes(raw)
-    statements = json.loads(json.dumps(_lines(bundle)).replace(before, new))
+    store = bundle.parent / "evidence/sha256"
+    (store / new).write_bytes(raw)
+    lines = _lines(bundle)
+    listed = lines[0]["subject"][0]["digest"]["sha256"]
+    changes = (store / listed).read_bytes().replace(before.encode(), new.encode())
+    (store / verifier.sha256(changes)).write_bytes(changes)
+    text = json.dumps(lines).replace(before, new).replace(listed, verifier.sha256(changes))
+    statements = json.loads(text)
     bundle.chmod(0o600)
     bundle.write_bytes(verifier.bundle_bytes(statements))
 

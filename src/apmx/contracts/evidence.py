@@ -419,8 +419,8 @@ def _delivery(
     selected: tuple[RunResult, ...],
     documents: dict[str, dict],
     base: dict[str, _Kept],
-) -> tuple[dict[str, tuple[str, bytes]], dict[str, str | None]]:
-    """Delivered files (mode, bytes) and the before-image digest of every touched path."""
+) -> tuple[dict[str, tuple[str, bytes]], bundle.Files, list[_Kept]]:
+    """Delivered files (mode, bytes), what changes, and the files as they were before."""
     found = []
     for run in selected:
         data = documents[run.run_id]
@@ -429,7 +429,8 @@ def _delivery(
             patch = _patch(name, raw, baseline)
             if patch is not None:
                 found.append((patch, baseline))
-    before: dict[str, str | None] = {}
+    before: dict[str, _Kept | None] = {}
+    delivered: dict[str, tuple[str, bytes]] = {}
     if found:
         state: dict[str, tuple[str, bytes] | None] = {}
         for patch, baseline in found:
@@ -437,7 +438,7 @@ def _delivery(
                 if path not in state:
                     kept = baseline.get(path)
                     state[path] = (kept.mode, kept.read()) if kept else None
-                    before[path] = kept.sha256 if kept else None
+                    before[path] = kept
             try:
                 state.update(patches.apply({path: state[path] for path in patch.paths}, patch))
             except patches.Mismatch as exc:
@@ -445,14 +446,7 @@ def _delivery(
                     f"Patch outputs cannot be combined: {exc}", code="evidence_delivery_failed"
                 ) from exc
         delivered = {path: value for path, value in state.items() if value is not None}
-        before = {
-            path: digest
-            for path, digest in before.items()
-            if path in delivered or digest is not None
-        }
-        return delivered, before
-    delivered: dict[str, tuple[str, bytes]] = {}
-    for run in selected:
+    for run in selected if not found else ():
         for name, raw in _artifacts(run).items():
             if not bundle.safe_path(name):
                 raise ContractError(
@@ -464,10 +458,18 @@ def _delivery(
                     f"Two contracts deliver different bytes as {name}.",
                     code="evidence_delivery_failed",
                 )
-            delivered[name] = ("100644", raw)
-            existing = base.get(name)
-            before[name] = existing.sha256 if existing is not None else None
-    return delivered, before
+            before[name] = base.get(name)
+            delivered[name] = (before[name].mode if before[name] else "100644", raw)
+    files = {
+        path: (
+            (kept.mode, kept.sha256) if kept else None,
+            (delivered[path][0], _hash(delivered[path][1])) if path in delivered else None,
+        )
+        for path, kept in before.items()
+    }
+    # A file that is as it was isn't a change: Git wouldn't list it either.
+    files = {path: sides for path, sides in files.items() if sides[0] != sides[1]}
+    return delivered, files, [before[path] for path in files if before[path]]
 
 
 def _contract_name(run: RunResult, data: dict) -> str:
@@ -781,9 +783,7 @@ def _factory(first: dict, definition: str) -> dict:
     }
 
 
-def _base_descriptor(
-    base: dict[str, _Kept], before: dict[str, str | None], deleted: dict[str, str]
-) -> dict:
+def _base_descriptor(base: dict[str, _Kept]) -> dict:
     digest = {"gitTree": git_tree(base)}
     descriptor: dict = {"name": "base"}
     repository = os.environ.get(ENV_BASE_REPOSITORY, "")
@@ -796,11 +796,7 @@ def _base_descriptor(
         descriptor["uri"] = f"git+https://github.com/{repository}@{commit}"
         digest["gitCommit"] = commit
     descriptor["digest"] = digest
-    descriptor["annotations"] = {
-        "apmx.role": "base",
-        "created": sorted(path for path, value in before.items() if value is None),
-        "deleted": [{"path": path, "beforeDigest": deleted[path]} for path in sorted(deleted)],
-    }
+    descriptor["annotations"] = {"apmx.role": "base"}
     return descriptor
 
 
@@ -896,52 +892,22 @@ def export_package(record_path: Path, destination: Path, planned: str | None = N
                 code="fingerprint_changed",
             )
         base = _base_files(result, selected[0])
-        delivered, before = _delivery(selected, documents, base)
-        if not delivered:
+        delivered, files, images = _delivery(selected, documents, base)
+        if not delivered and not files:
             raise ContractError(
                 "The completed run delivered no files.", code="evidence_delivery_failed"
             )
-        deleted = {
-            path: digest for path, digest in before.items() if path not in delivered and digest
-        }
-        subjects = [
-            {"name": path, "digest": {"sha256": _hash(raw)}}
-            for path, (_, raw) in sorted(delivered.items())
-        ]
         destination.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".apmx-receipt-", dir=destination) as temporary:
             staging = Path(temporary)
             store = _Store(staging / bundle.EVIDENCE)
+            changes = store.put(bundle.change_list(files))
+            subjects = [{"name": bundle.CHANGES, "digest": {"sha256": changes}}]
             definition_ref = store.descriptor("definition.json", definition_raw, "definition")
             stages, names, producer = _stages(selected, history, documents, store)
-            dependencies_out = [_base_descriptor(base, before, deleted)]
-            for path in sorted(before):
-                if before[path] is None:
-                    continue
-                kept = base.get(path)
-                raw = kept.read() if kept and kept.sha256 == before[path] else None
-                if raw is None:
-                    for run in selected:
-                        entry = next(
-                            (
-                                row
-                                for row in documents[run.run_id]["baseline"]["files"]
-                                if row["relative_path"] == path and row["sha256"] == before[path]
-                            ),
-                            None,
-                        )
-                        if entry is not None:
-                            raw = _retained(run.run_directory / "baseline", entry)
-                            break
-                if raw is not None:
-                    store.put(raw)
-                dependencies_out.append(
-                    {
-                        "name": path,
-                        "digest": {"sha256": before[path]},
-                        "annotations": {"apmx.role": "before-image"},
-                    }
-                )
+            dependencies_out = [_base_descriptor(base)]
+            for kept in images:
+                store.put(kept.read())
             dependencies_out += _request_inputs(selected, documents, store)
             for binding in capability_bindings:
                 dependencies_out.append(
@@ -1037,6 +1003,7 @@ def export_package(record_path: Path, destination: Path, planned: str | None = N
                     )
             statements.append(bundle.statement(subjects, bundle.CYCLONEDX, json.loads(bom_raw)))
             outputs = staging / bundle.OUTPUTS
+            outputs.mkdir()
             for path, (mode, raw) in delivered.items():
                 target = _path(outputs, path)
                 target.parent.mkdir(parents=True, exist_ok=True)

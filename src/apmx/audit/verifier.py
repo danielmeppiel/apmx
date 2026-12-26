@@ -16,9 +16,18 @@ Sigstore and stored in GitHub's attestation store. Lines, in order:
 - optionally one SLSA Verification Summary v1 binding every other line by
   SHA-256 (``inputAttestations``).
 
-Every statement has the same subjects: the delivered files. Bulky material is
-kept out of the bundle in ``evidence/sha256/<hex>``, content-addressed and
-optional: each blob present is checked against the digest that names it.
+Every statement has the same one subject: ``changes.jsonl``, the list of every
+file the delivery changes. One line for each, in path order, in canonical JSON:
+
+    {"after":["100644","<sha256>"],"before":null,"path":"src/new.py"}
+
+``before`` is null for a new file and ``after`` for a deleted one. So a receipt's
+size doesn't depend on the number of files, and whoever can read the two versions
+of the project, for example from Git, can write the same list and look it up.
+
+The list and other bulky material are kept out of the bundle in
+``evidence/sha256/<hex>``, content-addressed: each blob present is checked against
+the digest that names it. Only the list is needed; the rest is optional.
 
 Checks run in report rows, each stopping at its first failure:
 
@@ -27,8 +36,7 @@ Checks run in report rows, each stopping at its first failure:
   Provenance v1, in-toto Test Result, CycloneDX 1.5 and SLSA VSA v1).
 - Factory: build type, factory definition, stages and capability bindings agree.
 - Checks: every declared check of the final candidate is present and PASSED.
-- Outputs: every statement names the same delivered files; before-images,
-  creations and deletions are consistent.
+- Outputs: every statement names the same list of changes, and the list is well-formed.
 """
 
 from __future__ import annotations
@@ -60,10 +68,11 @@ TEST_RESULT = "https://in-toto.io/attestation/test-result/v0.1"
 CYCLONEDX = "https://cyclonedx.org/bom"
 VSA = "https://slsa.dev/verification_summary/v1"
 # The attestation store's carrier for a whole bundle: {"lines": [statement, ...]}.
-BUNDLE_TYPE = "https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v2"
+BUNDLE_TYPE = "https://github.com/danielmeppiel/apmx/attestation/receipt-bundle/v3"
 PREDICATE_TYPES = (PROVENANCE, TEST_RESULT, CYCLONEDX, VSA)
-BUILD_TYPE = "https://github.com/danielmeppiel/apmx/build/factory/v2"
+BUILD_TYPE = "https://github.com/danielmeppiel/apmx/build/factory/v3"
 BUNDLE = "receipt.intoto.jsonl"
+CHANGES = "changes.jsonl"
 OUTPUTS = "outputs"
 EVIDENCE = "evidence"
 SCHEMA_COMMIT = "1ce97b2a7b8cf2429da248560d2aa671c6bce74a"
@@ -89,6 +98,11 @@ _STAGE_KEYS = {
     "checks",
     "outputs",
 }
+
+REGULAR = ("100644", "100755")
+
+File = tuple[str, str]  # Git's mode and the SHA-256 of the bytes
+Files = dict[str, tuple[File | None, File | None]]  # before and after, by path
 
 
 class Failure(ValueError):
@@ -168,6 +182,48 @@ def normalized(document: dict) -> dict:
             "Subject has unexpected fields.",
         )
     return statement(document["subject"], document["predicateType"], document["predicate"])
+
+
+def change_line(path: str, before: File | None, after: File | None) -> bytes:
+    return canonical({"path": path, "before": before, "after": after}) + b"\n"
+
+
+def change_list(files: Files, prefix: str = "") -> bytes:
+    """``changes.jsonl`` for these files, moved into the directory ``prefix``."""
+    return b"".join(change_line(prefix + path, *files[path]) for path in sorted(files))
+
+
+def read_changes(raw: bytes) -> Files:
+    def side(value: object) -> File | None:
+        if value is None:
+            return None
+        require(
+            isinstance(value, list)
+            and len(value) == 2
+            and value[0] in REGULAR
+            and _HEX.fullmatch(str(value[1])) is not None,
+            "The list of changes has an invalid file.",
+        )
+        return value[0], value[1]
+
+    files: Files = {}
+    for line in load_lines(raw) if raw else ():
+        item = document(line)
+        require(
+            isinstance(item, dict)
+            and set(item) == {"path", "before", "after"}
+            and safe_path(item["path"])
+            and item["before"] != item["after"],
+            "The list of changes has an invalid line.",
+        )
+        files[item["path"]] = side(item["before"]), side(item["after"])
+    require(change_list(files) == raw, "The list of changes isn't in canonical form.")
+    return files
+
+
+def signed_subjects(files: Files, prefix: str) -> dict[str, str]:
+    """What a verification summary names: the list, and the list with repository paths."""
+    return {name + CHANGES: sha256(change_list(files, name)) for name in ("", prefix)}
 
 
 def blob_path(digest: str) -> str:
@@ -315,12 +371,21 @@ class Receipt:
     stages: list[dict] = field(default_factory=list)
     bindings: list[dict] = field(default_factory=list)
     apm_files: dict[str, bytes] = field(default_factory=dict)
-    subjects: dict[str, str] = field(default_factory=dict)
-    before: dict[str, str | None] = field(default_factory=dict)
-    deleted: dict[str, str] = field(default_factory=dict)
+    changes: bytes | None = None
+    files: Files = field(default_factory=dict)
     base: dict = field(default_factory=dict)
     details: dict[str, str] = field(default_factory=dict)
     facts: dict[str, object] = field(default_factory=dict)
+
+    @property
+    def subjects(self) -> dict[str, str]:
+        """The delivered files' SHA-256."""
+        return {path: after[1] for path, (_, after) in self.files.items() if after}
+
+    @property
+    def deleted(self) -> dict[str, str]:
+        """The deleted files' last SHA-256."""
+        return {path: before[1] for path, (before, after) in self.files.items() if not after}
 
     @property
     def definition_sha256(self) -> str:
@@ -346,8 +411,10 @@ def references(receipt: Receipt) -> list[str]:
     predicate = receipt.provenance["predicate"]
     build, details = predicate["buildDefinition"], predicate["runDetails"]
     found.append(receipt.definition_sha256)
+    found += subjects_of(receipt.provenance).values()
+    found += [before[1] for before, _ in receipt.files.values() if before]
     for item in build.get("resolvedDependencies", []):
-        if role(item) in ("input", "before-image") and "sha256" in item.get("digest", {}):
+        if role(item) == "input" and "sha256" in item.get("digest", {}):
             found.append(item["digest"]["sha256"])
     for item in details.get("byproducts", []):
         found.append(_digest(item))
@@ -421,7 +488,11 @@ def _integrity(receipt: Receipt, schemas: Path | None) -> None:
             receipt.blob(path.name)
     else:
         receipt.evidence = None
-    wanted = references(receipt) if receipt.statements else []
+    if receipt.changes is None:
+        named = subjects_of(receipt.provenance).get(CHANGES)
+        receipt.changes = receipt.blob(named) if named else None
+    receipt.files = read_changes(receipt.changes or b"")
+    wanted = references(receipt)
     present = [digest for digest in wanted if receipt.blob(digest) is not None]
     receipt.facts["evidence"] = (
         "absent" if not present else "complete" if len(present) == len(wanted) else "partial"
@@ -774,35 +845,33 @@ def _checks(receipt: Receipt) -> None:
     receipt.details["Checks"] = detail
 
 
-def vsa_prefix(vsa: dict, subjects: dict[str, str]) -> str:
-    """The repository directory a VSA places the delivered files under ('' for the root)."""
-    names = subjects_of(vsa)
-    require(len(names) == len(subjects), "The VSA names a different set of files.")
-    prefixes = set()
-    for name, digest in names.items():
-        matches = [
-            local
-            for local, local_digest in subjects.items()
-            if local_digest == digest and (name == local or name.endswith("/" + local))
-        ]
-        require(len(matches) >= 1, f"VSA subject {name} is not a delivered file.")
-        prefixes.add(name[: len(name) - len(matches[0])])
-    require(len(prefixes) == 1, "The VSA places delivered files under different directories.")
-    prefix = prefixes.pop()
+def named_prefix(vsa: dict) -> str:
+    """The repository directory a VSA places the changes under ('' for the root)."""
+    prefix = max((name.removesuffix(CHANGES) for name in subjects_of(vsa)), key=len)
+    require(prefix == "" or prefix.endswith("/"), "The VSA names no list of changes.")
+    return prefix
+
+
+def vsa_prefix(vsa: dict, files: Files) -> str:
+    """``named_prefix`` of a VSA that is about exactly these changes."""
+    prefix = named_prefix(vsa)
     require(
-        {prefix + name: digest for name, digest in subjects.items()} == names,
-        "The VSA subjects differ from the delivered files.",
+        subjects_of(vsa) == signed_subjects(files, prefix),
+        "The verification summary is about another change.",
     )
     return prefix
 
 
 def _outputs(receipt: Receipt) -> None:
-    subjects = subjects_of(receipt.provenance)
-    for test in receipt.tests:
-        require(subjects_of(test) == subjects, "A Test Result names different subjects.")
-    bom = next(item for item in receipt.statements if item["predicateType"] == CYCLONEDX)
-    require(subjects_of(bom) == subjects, "The CycloneDX statement names different subjects.")
-    prefix = vsa_prefix(receipt.vsa, subjects) if receipt.vsa is not None else ""
+    require(
+        receipt.changes is not None,
+        f"The list of changes is missing: it belongs in {EVIDENCE}/ next to the receipt.",
+    )
+    subject = {CHANGES: sha256(receipt.changes)}
+    for item in receipt.statements:
+        if item is not receipt.vsa:
+            require(subjects_of(item) == subject, "The statements name another list of changes.")
+    prefix = vsa_prefix(receipt.vsa, receipt.files) if receipt.vsa is not None else ""
     dependencies = receipt.provenance["predicate"]["buildDefinition"]["resolvedDependencies"]
     bases = [item for item in dependencies if role(item) == "base"]
     require(len(bases) == 1, "Expected exactly one base descriptor.")
@@ -813,48 +882,22 @@ def _outputs(receipt: Receipt) -> None:
         and all(_GIT.fullmatch(str(value)) for value in digest.values()),
         "Invalid base descriptor.",
     )
-    annotations = base.get("annotations", {})
-    created = annotations.get("created", [])
-    deleted = annotations.get("deleted", [])
-    require(isinstance(created, list) and isinstance(deleted, list), "Invalid base annotations.")
-    before: dict[str, str | None] = {}
-    for item in dependencies:
-        if role(item) == "before-image":
-            require(safe_path(item["name"]) and item["name"] not in before, "Invalid before-image.")
-            before[item["name"]] = _digest(item)
-    for name in created:
-        require(safe_path(name) and name not in before, "Invalid created path.")
-        before[name] = None
-    removed = {}
-    for item in deleted:
-        require(
-            isinstance(item, dict)
-            and set(item) == {"path", "beforeDigest"}
-            and safe_path(item["path"])
-            and item["path"] not in subjects
-            and item["path"] not in removed,
-            "Invalid deletion record.",
-        )
-        require(
-            before.get(item["path"]) == item["beforeDigest"] and item["beforeDigest"] is not None,
-            "A deletion has no matching before-image.",
-        )
-        removed[item["path"]] = item["beforeDigest"]
-    require(
-        set(subjects) | set(removed) == set(before),
-        "Before-images must cover exactly the delivered and deleted files.",
-    )
-    receipt.subjects, receipt.before, receipt.deleted = subjects, before, removed
     receipt.base = {
         "uri": base.get("uri"),
         "gitCommit": digest.get("gitCommit"),
         "gitTree": digest.get("gitTree"),
     }
-    names = sorted(subjects)
+    names, removed = sorted(receipt.subjects), sorted(receipt.deleted)
     receipt.facts.update(
-        outputs=names, deleted=sorted(removed), base=receipt.base, subjectPrefix=prefix
+        changeList=subject[CHANGES],
+        outputs=names,
+        deleted=removed,
+        base=receipt.base,
+        subjectPrefix=prefix,
     )
     detail = f"{len(names)} file{'s' if len(names) != 1 else ''} bound: " + " ".join(names[:6])
+    if not receipt.files:
+        detail = "nothing changed: every output is the file that was there"
     if len(names) > 6:
         detail += f" (+{len(names) - 6} more)"
     if removed:
@@ -882,12 +925,16 @@ def inspect_statements(
     statements: list[dict],
     *,
     evidence: Path | None = None,
+    changes: bytes | None = None,
     schemas: Path | None = None,
     require_capability: bool = False,
     path: Path | None = None,
 ) -> tuple[Receipt, Failure | None]:
-    """Verify statements obtained elsewhere (for example from an attestation store)."""
-    receipt = Receipt(path, [envelope_line(item) for item in statements], evidence)
+    """Verify statements obtained elsewhere (for example from an attestation store).
+
+    ``changes`` is the list of changes the statements must be about, if there's no evidence.
+    """
+    receipt = Receipt(path, [envelope_line(item) for item in statements], evidence, changes=changes)
     return _inspect(receipt, schemas, require_capability)
 
 

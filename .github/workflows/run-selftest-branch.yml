@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.head }}
-          fetch-depth: 2
+          fetch-depth: 0
           path: target
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -135,26 +135,27 @@ jobs:
           for lie in bytes less more; do
             rm -rf changed && cp -R receipt changed
             python3 - "$lie" changed/receipt.intoto.jsonl <<'PY'
-          import base64, json, sys
+          import base64, hashlib, json, sys
+          from pathlib import Path
           lie, path = sys.argv[1:]
-          rows = [json.loads(line) for line in open(path)]
-          said = [json.loads(base64.b64decode(row["payload"])) for row in rows]
-          base = said[0]["predicate"]["buildDefinition"]["resolvedDependencies"][0]["annotations"]
-          for statement in said:
-              files = statement["subject"]
-              if lie == "bytes":
-                  files[0]["digest"]["sha256"] = "a" * 64
-              elif lie == "less":
-                  files[:] = [item for item in files if item["name"] != "src/new.py"]
-              else:
-                  files.append({"name": "src/more.py", "digest": {"sha256": "a" * 64}})
-          if lie == "less":
-              base["created"].remove("src/new.py")
-          elif lie == "more":
-              base["created"].append("src/more.py")
           def compact(value):
               return json.dumps(value, sort_keys=True, separators=(",", ":"))
+          rows = [json.loads(line) for line in open(path)]
+          said = [json.loads(base64.b64decode(row["payload"])) for row in rows]
+          evidence = Path(path).parent / "evidence/sha256"
+          listed = said[0]["subject"][0]["digest"]["sha256"]
+          files = {item["path"]: item for item in map(json.loads, open(evidence / listed))}
+          if lie == "bytes":
+              files["src/new.py"]["after"][1] = "a" * 64
+          elif lie == "less":
+              del files["src/new.py"]
+          else:
+              files["src/more.py"] = {**files["src/new.py"], "path": "src/more.py"}
+          raw = "".join(compact(files[name]) + "\n" for name in sorted(files)).encode()
+          listed = hashlib.sha256(raw).hexdigest()
+          (evidence / listed).write_bytes(raw)
           for row, statement in zip(rows, said, strict=True):
+              statement["subject"][0]["digest"]["sha256"] = listed
               row["payload"] = base64.b64encode(compact(statement).encode()).decode()
           open(path, "w").writelines(compact(row) + "\n" for row in rows)
           PY
@@ -180,17 +181,30 @@ jobs:
           cd target
           gate() {
             printf '{"pull_request": {"base": {"sha": "%s", "repo": {"clone_url": "%s"}}, "head": {"sha": "%s"}}}\n' \
-              "$BASE" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$1" > "$RUNNER_TEMP/event.json"
+              "${2:-$BASE}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$1" > "$RUNNER_TEMP/event.json"
             GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json" \
               apmx audit --policy "$RUNNER_TEMP/apm-policy.yml" | tee "$RUNNER_TEMP/gate.txt"
           }
           gate "$HEAD"
           grep -q "^\[+\] Outputs       PR: 3 changed files = delivered files at head ${HEAD:0:12} (1 recorded deletion)" "$RUNNER_TEMP/gate.txt"
           grep -q "^\[+\] VALID   (authenticated: " "$RUNNER_TEMP/gate.txt"
+          export GIT_AUTHOR_NAME=selftest GIT_COMMITTER_NAME=selftest
+          export GIT_AUTHOR_EMAIL=selftest@example.invalid GIT_COMMITTER_EMAIL=selftest@example.invalid
           git checkout --quiet "$BASE" -- "$FACTORY/src/price.py"
-          git -c user.name=selftest -c user.email=selftest@example.invalid commit -qm "leave a file out"
+          git commit -qm "leave a file out"
           if gate "$(git rev-parse HEAD)"; then exit 1; fi
+          grep -q "is about exactly this change of 2 files" "$RUNNER_TEMP/gate.txt"
           grep -q "leaves out $FACTORY/src/price.py, which the delivery changes" "$RUNNER_TEMP/gate.txt"
+          # main moves: another file, and one delivered file with the same bytes. No check again.
+          git checkout --quiet --detach "$BASE"
+          git checkout --quiet "$HEAD" -- "$FACTORY/src/new.py"
+          echo moved > elsewhere.txt && git add elsewhere.txt && git commit -qm "main moves"
+          main=$(git rev-parse HEAD)
+          git checkout --quiet --detach "$HEAD" && git merge --quiet --no-edit "$main"
+          gate "$(git rev-parse HEAD)" "$main"
+          grep -q "^\[+\] VALID   (authenticated: " "$RUNNER_TEMP/gate.txt"
+          grep -q "1 other file changed on the base since" "$RUNNER_TEMP/gate.txt"
+          grep -q "1 delivered file already on the base" "$RUNNER_TEMP/gate.txt"
 
   cleanup:
     needs: [prepare, branch, verify]

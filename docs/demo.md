@@ -123,10 +123,9 @@ file up by SHA-256 in the signer's attestation store. Show two pull requests'
 - **The genuine delivery:** Policy, Factory (on `factories.allow`), Outputs
   (every changed file is a delivered file, built on the same base) and
   Identity (`signed by .../run.yml@...`) pass: `VALID (authenticated)`.
-- **The same delivery plus one unrelated edit:** nothing signed covers that
-  file, so Identity fails (`no PASSED verification summary from
-  factories.signers covers every changed file (<file> is not a delivered
-  file)`): `INVALID`, exit 1.
+- **The same delivery plus one unrelated edit:** nothing signed is about this
+  change, so Identity fails and names the file (`changes <file>, which is not a
+  delivered file`): `INVALID`, exit 1.
 
 "The delivered files are signed. The extra file is not: this PR is more than
 the factory delivered, so it cannot merge."

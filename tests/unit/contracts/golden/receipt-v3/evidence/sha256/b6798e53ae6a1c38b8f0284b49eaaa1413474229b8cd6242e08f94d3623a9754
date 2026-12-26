@@ -1,0 +1,4 @@
+{"after":["100644","ef33c6f5824b7ab01f691f242e0b8b14a2d4fb78b135f08871385b0bde8ba1de"],"before":["100644","d640a639aaaaacf0c3a0429e912061db3aff4de650632f4cad77601a3d8ef8e6"],"path":"docs/checkout.md"}
+{"after":["100644","03b92afd8987c06b0c74bd91d48152a6edaac77047e79662b440210a4d7d2f97"],"before":["100644","3008b27c7d47f3ff4ee133a2225ae1a6f45e61d1cc5df3cc62a08041b97882a6"],"path":"src/checkout.py"}
+{"after":["100644","e6981e53e1ed4d7b365129237a13ce8648a8c4b44b47bf75e3df0e54b1385165"],"before":["100644","b11e523c3a2bb3ae0699195b18d81b02cf4831cdb92c61b94f90eca788cc754c"],"path":"src/pricing.py"}
+{"after":["100644","adda64d284bc9a1c3bd751743d6dff1557a2ea62e8d6bf25e3fb1e567dc98add"],"before":null,"path":"tests/test_free_shipping.py"}

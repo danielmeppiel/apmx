@@ -157,7 +157,7 @@ def _dependencies(receipt: verifier.Receipt) -> list[str]:
 def _outputs(receipt: verifier.Receipt) -> list[str]:
     lines = ["Outputs"]
     for name, digest in sorted(receipt.subjects.items()):
-        state = "created" if receipt.before.get(name) is None else "modified"
+        state = "modified" if receipt.files[name][0] else "created"
         lines.append(f"  {state:<9} {name}  {_short(digest)}")
     for name, digest in sorted(receipt.deleted.items()):
         lines.append(f"  deleted   {name}  (was {_short(digest)})")

@@ -152,31 +152,31 @@ one standard in-toto bundle, `receipt.intoto.jsonl`, with one signed-ready
 statement per line:
 
 - a SLSA Provenance v1 for the delivery: factory definition digest, package and
-  commit, per-stage harness and models, base tree, before-images and deletions;
+  commit, per-stage harness and models, base tree;
 - an in-toto Test Result v0.1 per check of the final candidate;
 - a CycloneDX 1.5 inventory of the APM dependencies, inline.
 
-Every statement names the same subjects: the delivered files at their project
-paths, which `outputs/` holds. For a factory that produces patches, those are
-the files the patches produce (`src/pricing.py`), not the patch. Inputs, stage
-outputs, transcripts, rejected attempts and raw check logs are kept by digest in
-`evidence/sha256/`, optional for verification. The checked-in receipt of the
-five-stage example is one 37 KB bundle of 11 lines
-([`receipt-v2`](tests/unit/contracts/golden/receipt-v2/receipt.intoto.jsonl));
-its evidence is not checked in.
+Every statement is about one list: each changed file with its mode and SHA-256,
+before and after. So one digest covers the whole delivery, however many files it
+has. For a factory that produces patches, those are the files the patches produce
+(`src/pricing.py`), not the patch. `outputs/` holds the delivered files, and
+`evidence/sha256/` the list, inputs, stage outputs, transcripts, rejected attempts
+and raw check logs. The checked-in receipt of the five-stage example has 11 lines
+([`receipt-v3`](tests/unit/contracts/golden/receipt-v3/receipt.intoto.jsonl));
+of its evidence only the list is checked in.
 
-Anyone holding the bundle can verify it without rerunning the factory. Here
-`apmx audit` reads that receipt; add `--outputs <dir>` to re-hash the delivered
+Anyone holding the receipt can verify it without rerunning the factory; add
+`--outputs <dir>` to re-hash the delivered
 files as well:
 
 ```text
-$ apmx audit receipt-v2/receipt.intoto.jsonl
-Receipt   receipt-v2/receipt.intoto.jsonl   5 contracts   unsigned
+$ apmx audit receipt-v3/receipt.intoto.jsonl
+Receipt   receipt-v3/receipt.intoto.jsonl   5 contracts   unsigned
 
 [i] Policy        none found
                   no apm-policy.yml in project
                   no git origin, so no organization policy
-[+] Integrity     11 statements intact and well-formed; line digests computed; evidence not present (optional)
+[+] Integrity     11 statements intact and well-formed; line digests computed; evidence 1/32 blobs verified
 [+] Factory       definition sha256:0bec0549b9af..  danielmeppiel/apmx-demo-factory#v1.0.0  5 contracts, 9 checks
 [+] Checks        9/9 passed (in-toto test-result)
 [+] Dependencies  2 APM dependencies   apm audit --ci: clean (content, lock, drift)
@@ -235,7 +235,7 @@ factories:
       ref: refs/heads/main   # the branch there that may call it (since 0.9.0)
 ```
 
-`run.yml` signs a SLSA Verification Summary over the delivered files and
+`run.yml` signs a SLSA Verification Summary over the list of changes and
 attests the receipt bundle beside it, so the factory's PR carries **code only**.
 The receiving repository gates every pull request with one step, in a workflow
 that a PR cannot rewrite. In a public repository GitHub blocks the event it
@@ -243,8 +243,8 @@ needs until you allow it: [set up the
 gate](docs/audit.md#a-pr-cannot-rewrite-its-own-gate). Green means accepted on trusted evidence, and nothing else: it is not
 a guarantee that the code is correct. Human PRs fail it as `Not a factory
 delivery` and are merged through the repository's normal path. `apmx audit`
-looks the PR's changed files up by SHA-256 in the signer's attestation store,
-requires each to be a subject of one PASSED summary from an allowed signer,
+writes the list of the PR's changes from Git and looks its SHA-256 up in the
+signer's attestation store, requires a PASSED summary from an allowed signer,
 checks the statements it binds against the policy read from the PR base, and
 refuses a PR built on a stale base:
 

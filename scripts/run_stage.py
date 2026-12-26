@@ -20,7 +20,8 @@ dependencies.
     package       Package the receipt of record (apmx-receipt: the bundle,
                   evidence and outputs) and a code-only delivery (apmx-delivery:
                   the delivered files at their repository paths, plus
-                  .apmx-deleted listing the files the factory deleted).
+                  .apmx-deleted listing the files the factory deleted and, if
+                  there are any, .apmx-executable listing new executable files).
 
 apmx refuses native runs inside a Git repository with remotes (fail-closed
 no-policy prerequisite), so the factory or workspace runs from a copy. The copy
@@ -265,11 +266,6 @@ def package(
         shutil.copytree(bundle.parent / name, receipt / name)
     statements = _statements(bundle)
     provenance = statements[0]["predicate"]["buildDefinition"]
-    (base,) = [
-        item
-        for item in provenance["resolvedDependencies"]
-        if (item.get("annotations") or {}).get("apmx.role") == "base"
-    ]
     if request_file is not None:
         digest = hashlib.sha256((root / request_file).read_bytes()).hexdigest()
         if not any(
@@ -285,10 +281,20 @@ def package(
     shutil.copytree(
         bundle.parent / "outputs", tree / prefix if prefix else tree, dirs_exist_ok=True
     )
-    deleted = [prefix + item["path"] for item in base["annotations"]["deleted"]]
-    if any("\n" in path for path in deleted):
-        raise StageError("a deleted path contains a newline")
+    changes = receipt / "evidence/sha256" / statements[0]["subject"][0]["digest"]["sha256"]
+    files = [json.loads(line) for line in changes.read_bytes().splitlines()]
+    deleted = [prefix + item["path"] for item in files if item["after"] is None]
+    executable = [
+        prefix + item["path"]
+        for item in files
+        if item["after"] and item["after"][0] == "100755" != (item["before"] or [""])[0]
+    ]
+    if any("\n" in path for path in deleted + executable):
+        raise StageError("a deleted or executable path contains a newline")
     (tree / ".apmx-deleted").write_text("".join(f"{path}\n" for path in deleted), encoding="utf-8")
+    if executable:
+        listing = "".join(f"{path}\n" for path in executable)
+        (tree / ".apmx-executable").write_text(listing, encoding="utf-8")
     digest, _ = _definition(bundle)
     return {
         "definition": digest,
