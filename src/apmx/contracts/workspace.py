@@ -6,14 +6,15 @@ import os
 import shutil
 import stat
 import tempfile
+import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from ..utils.file_capture import capture_path_stat, open_readonly_nofollow
 from ..utils.path_security import (
     PathTraversalError,
-    ensure_path_within,
-    has_symlink_component,
+    is_link_or_reparse,
     validate_path_segments,
 )
 from .context_layout import context_directory, is_native_skill_path
@@ -24,7 +25,6 @@ from .models import (
     BaselineSnapshot,
     CapturedInput,
     ContractError,
-    ContractLimits,
     FileEntry,
     LeafPlan,
     ProjectSnapshot,
@@ -60,45 +60,111 @@ def _path(root: Path, name: str) -> Path:
     target = root / name
     try:
         validate_path_segments(name, reject_empty=True, context="contract snapshot")
-        ensure_path_within(target, root)
     except PathTraversalError as exc:
         raise ContractError(
             f"Snapshot path leaves its allowed directory: {name}", code="unsafe_snapshot_path"
         ) from exc
-    if has_symlink_component(root, target):
+    # Without a link and without "..", a path below root can't lead out of it. Checked on plain
+    # text, because this runs many times for each file of a large project.
+    parts = name.split("/") if os.name != "nt" else name.replace("\\", "/").split("/")
+    current = str(root)
+    linked = is_link_or_reparse(current) or (os.name == "nt" and not target.is_relative_to(root))
+    for part in parts:
+        current = f"{current}{os.sep}{part}"
+        linked = linked or is_link_or_reparse(current)
+    if linked:
         raise ContractError(
             f"Snapshot path contains a symlink: {name}", code="unsafe_snapshot_path"
         )
     return target
 
 
-def _read(root: Path, name: str, maximum: int) -> tuple[bytes, FileEntry]:
-    """Bounded no-follow read with descriptor identity checked before and after."""
+def _identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+# Every step proves again that nothing changed. The system sets a file's change time and no
+# program can choose it, so a file whose identity is the same isn't read again.
+_known: dict[tuple[int, int, int, int, int], str] = {}
+_SETTLED_NS = 2_000_000_000
+
+
+def forget_files() -> None:
+    """A program that ran may still have written through memory it had mapped: read again."""
+    _known.clear()
+
+
+def _open(root: Path, name: str, maximum: int | None, use: Callable[[bytes], object]) -> FileEntry:
+    """Read without following a link, in pieces, and refuse a file that changes meanwhile."""
     path = _path(root, name)
-    fd = open_readonly_nofollow(path)
-    with os.fdopen(fd, "rb") as source:
+    digest = hashlib.sha256()
+    with os.fdopen(open_readonly_nofollow(path), "rb") as source:
         before = os.fstat(source.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_size > maximum:
+        if not stat.S_ISREG(before.st_mode) or (maximum is not None and before.st_size > maximum):
             raise ContractError(
                 f"Expected a bounded regular file: {name}", code="snapshot_file_limit"
             )
-        data = source.read(maximum + 1)
+        size = 0
+        while size <= before.st_size and (chunk := source.read(1024 * 1024)):
+            size += len(chunk)
+            digest.update(chunk)
+            use(chunk)
         after = os.fstat(source.fileno())
         named = capture_path_stat(path)
-
-    def identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-    if (
-        len(data) > maximum
-        or identity(before) != identity(after)
-        or identity(after) != identity(named)
-    ):
+    identity = _identity(before)
+    if size != before.st_size or identity != _identity(after) or identity != _identity(named):
         raise ContractError(f"File changed during capture: {name}", code="source_changed")
-    entry = FileEntry(
-        name, hashlib.sha256(data).hexdigest(), len(data), stat.S_IMODE(after.st_mode) & 0o777
-    )
-    return data, entry
+    found = digest.hexdigest()
+    # Windows has no change time, and a very recent one could hide a second write.
+    if os.name != "nt" and time.time_ns() - before.st_ctime_ns > _SETTLED_NS:
+        _known[identity] = found
+    return FileEntry(name, found, size, stat.S_IMODE(after.st_mode) & 0o777)
+
+
+def _read(root: Path, name: str, maximum: int | None = None) -> tuple[bytes, FileEntry]:
+    data = bytearray()
+    entry = _open(root, name, maximum, data.extend)
+    return bytes(data), entry
+
+
+def _entry(root: Path, name: str) -> FileEntry:
+    """What a file is, without keeping its bytes."""
+    info = os.lstat(_path(root, name))
+    if found := _known.get(_identity(info)):
+        return FileEntry(name, found, info.st_size, stat.S_IMODE(info.st_mode) & 0o777)
+    return _open(root, name, None, len)
+
+
+def _tree(root: Path) -> Iterator[tuple[str, FileEntry | None]]:
+    """Everything below root, each folder read once: a file's identity, None for a folder."""
+    pending = [""]
+    while pending:
+        inside = pending.pop()
+        with os.scandir(root / inside) as found:
+            for item in found:
+                name = f"{inside}{item.name}"
+                info = item.stat(follow_symlinks=False)
+                if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                    raise ContractError(
+                        f"Snapshot path contains a symlink: {name}", code="unsafe_snapshot_path"
+                    )
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(f"{name}/")
+                    yield name, None
+                elif digest := _known.get(_identity(info)):
+                    mode = stat.S_IMODE(info.st_mode) & 0o777
+                    yield name, FileEntry(name, digest, info.st_size, mode)
+                else:
+                    yield name, _open(root, name, None, len)
+
+
+def _folders(names: Iterable[str]) -> set[str]:
+    """Every folder that these paths need."""
+    found: set[str] = set()
+    for name in names:
+        while (name := name.rpartition("/")[0]) and name not in found:
+            found.add(name)
+    return found
 
 
 def _digest(entries: tuple[FileEntry, ...]) -> str:
@@ -140,7 +206,7 @@ def _application_name(name: str) -> bool:
     return (
         not _resource_name(name)
         and not is_native_skill_path(name)
-        and not any(part.casefold() in EXCLUDED_DIRECTORIES for part in PurePosixPath(name).parts)
+        and EXCLUDED_DIRECTORIES.isdisjoint(name.casefold().split("/"))
     )
 
 
@@ -153,15 +219,13 @@ def project_inventory(plan: LeafPlan, entries: tuple[FileEntry, ...]) -> tuple[F
     )
 
 
-def validate_project(snapshot: ProjectSnapshot, root: Path, limits: ContractLimits) -> None:
+def validate_project(snapshot: ProjectSnapshot, root: Path) -> None:
     names = [entry.relative_path for entry in snapshot.files]
     if (
         snapshot.schema != SELECTION_SCHEMA
         or snapshot.root.name != "project"
         or snapshot.root.parent.parent
         not in (root / ".apm/chains", root / ".apm/runs", root / ".apm/controllers")
-        or len(snapshot.files) > limits.baseline_files
-        or sum(entry.size for entry in snapshot.files) > limits.baseline_bytes
         or any(not _application_name(entry.relative_path) for entry in snapshot.files)
         or names != sorted(names)
         or len({name.casefold() for name in names}) != len(names)
@@ -175,14 +239,10 @@ def validate_project(snapshot: ProjectSnapshot, root: Path, limits: ContractLimi
 
 def capture_project(plan: LeafPlan, directory: Path) -> ProjectSnapshot:
     """Freeze application bytes once; source/check/import identities remain separately admitted."""
-    captures = []
-    total = 0
-    for name in _project_names(plan):
-        _, entry = _read(plan.project_root, name, plan.limits.file_bytes)
-        captures.append(CapturedInput(plan.project_root, name, entry))
-        total += entry.size
-        if total > plan.limits.baseline_bytes:
-            raise ContractError("Baseline bytes exceed the limit.", code="baseline_limit")
+    captures = [
+        CapturedInput(plan.project_root, name, _entry(plan.project_root, name))
+        for name in _project_names(plan)
+    ]
     files = tuple(item.entry for item in captures)
     if len({entry.relative_path.casefold() for entry in files}) != len(files):
         raise ContractError("Case-colliding snapshot paths are unsupported.")
@@ -190,20 +250,20 @@ def capture_project(plan: LeafPlan, directory: Path) -> ProjectSnapshot:
     root.mkdir(mode=0o700)
     _copy_captures(tuple(captures), root)
     snapshot = ProjectSnapshot(root, files, _digest(files), _original_head(plan.project_root))
-    validate_project(snapshot, plan.project_root, plan.limits)
+    validate_project(snapshot, plan.project_root)
     return snapshot
 
 
 def _project_names(plan: LeafPlan) -> tuple[str, ...]:
     """Select working bytes with Git's project-local ignore parser, never a new glob DSL."""
     if plan.project_snapshot is not None:
-        validate_project(plan.project_snapshot, plan.project_root, plan.limits)
+        validate_project(plan.project_snapshot, plan.project_root)
         return tuple(entry.relative_path for entry in plan.project_snapshot.files)
     root = plan.project_root
     from .imports import read_lock
 
     excluded_roots = []
-    lock, _ = read_lock(plan.imports_root or root, plan.limits)
+    lock, _ = read_lock(plan.imports_root or root)
     if lock:
         for dependency in lock.dependencies.values():
             if dependency.source == "local":
@@ -228,7 +288,7 @@ def _project_names(plan: LeafPlan) -> tuple[str, ...]:
 
     def select(name: str) -> None:
         if (
-            any(part.casefold() in EXCLUDED_DIRECTORIES for part in PurePosixPath(name).parts)
+            not EXCLUDED_DIRECTORIES.isdisjoint(name.casefold().split("/"))
             or is_native_skill_path(name)
             or name.casefold() in produced
         ):
@@ -243,8 +303,6 @@ def _project_names(plan: LeafPlan) -> tuple[str, ...]:
             )
         if path.exists() and not _resource_name(name):
             names.add(name)
-        if len(names) > plan.limits.baseline_files:
-            raise ContractError("Baseline file count exceeds the limit.", code="baseline_limit")
 
     if _git_marker(root) is not None:
         for line in local_git(root, "ls-files", "--stage", "-z", "--", ".").split(b"\0"):
@@ -307,29 +365,23 @@ def _selected_names(plan: LeafPlan) -> tuple[str, ...]:
     for name in ("apm.yml", "apm.lock.yaml", "apm.lock"):
         if (root / name).exists():
             names.add(name)
-    names.update(_check_names(root, plan.limits))
+    names.update(_check_names(root))
     produced = {name.casefold() for name in (*plan.chain_outputs, *plan.contract.outputs)}
     names = {name for name in names if name.casefold() not in produced}
     names.difference_update(plan.deferred_inputs)
     names.difference_update(binding.artifact.relative_path for binding in plan.input_bindings)
-    if len(names) > plan.limits.baseline_files:
-        raise ContractError("Baseline file count exceeds the limit.", code="baseline_limit")
     if len({name.casefold() for name in names}) != len(names):
         raise ContractError("Case-colliding snapshot paths are unsupported.")
     return tuple(sorted(names))
 
 
-def _check_names(root: Path, limits: ContractLimits) -> tuple[str, ...]:
+def _check_names(root: Path) -> tuple[str, ...]:
     names = []
     checks = _path(root, "checks")
     if checks.exists():
         if not checks.is_dir():
             raise ContractError("The checks resource bundle must be a directory.")
-        for count, path in enumerate(checks.rglob("*"), start=1):
-            if count > limits.resource_files * 2:
-                raise ContractError(
-                    "Check resource tree exceeds the entry limit.", code="resource_limit"
-                )
+        for path in checks.rglob("*"):
             name = path.relative_to(root).as_posix()
             path = _path(root, name)
             if not path.is_dir():
@@ -376,7 +428,7 @@ def _capture_mapping(plan: LeafPlan) -> tuple[CapturedInput, ...]:
     if plan.source is not None:
         from ..install.contract_source_validation import resource_root, validate_source
 
-        validate_source(plan.source, plan.contract, limits=plan.limits)
+        validate_source(plan.source, plan.contract)
         for child in plan.project_root.iterdir():
             if child.name.casefold() == "_apmx_source" or (
                 child.name.casefold() == "checks"
@@ -400,37 +452,20 @@ def _capture_mapping(plan: LeafPlan) -> tuple[CapturedInput, ...]:
             )
         )
         resources = resource_root(plan.source)
-        selected.extend((resources, name, name) for name in _check_names(resources, plan.limits))
+        selected.extend((resources, name, name) for name in _check_names(resources))
     destinations = {name.casefold() for _, _, name in selected}
     if len(destinations) != len(selected):
         raise ContractError(
             "Selected source destinations collide by case.", code="source_collision"
         )
-    for name in destinations:
-        if any(parent.as_posix() in destinations for parent in PurePosixPath(name).parents):
-            raise ContractError(
-                "Selected source destinations overlap or collide by case.",
-                code="source_collision",
-            )
-    if len(selected) > plan.limits.baseline_files:
-        raise ContractError("Baseline file count exceeds the limit.", code="baseline_limit")
-    captures = []
-    total = resource_total = resource_count = 0
-    for root, original, name in sorted(selected, key=lambda item: item[2]):
-        _, entry = _read(root, original, plan.limits.file_bytes)
-        entry = replace(entry, relative_path=name)
-        captures.append(CapturedInput(root, original, entry))
-        total += entry.size
-        if name.startswith("checks/"):
-            resource_total += entry.size
-            resource_count += 1
-        if total > plan.limits.baseline_bytes:
-            raise ContractError("Baseline bytes exceed the limit.", code="baseline_limit")
-        if (
-            resource_total > plan.limits.resource_bytes
-            or resource_count > plan.limits.resource_files
-        ):
-            raise ContractError("Check resources exceed the limit.", code="resource_limit")
+    if not _folders(destinations).isdisjoint(destinations):
+        raise ContractError(
+            "Selected source destinations overlap or collide by case.", code="source_collision"
+        )
+    captures = [
+        CapturedInput(root, original, replace(_entry(root, original), relative_path=name))
+        for root, original, name in sorted(selected, key=lambda item: item[2])
+    ]
     source = (
         "_apmx_source/contract.contract.md"
         if plan.source
@@ -454,7 +489,7 @@ def _capture_mapping(plan: LeafPlan) -> tuple[CapturedInput, ...]:
         if digest is not None and digest != entry.sha256:
             raise ContractError("Planned source identity changed. Plan again.", code="plan_changed")
     if plan.source is not None:
-        validate_source(plan.source, plan.contract, limits=plan.limits)
+        validate_source(plan.source, plan.contract)
     return tuple(captures)
 
 
@@ -511,7 +546,7 @@ def capture_provenance(
     if plan.source and plan.source.imports_root and plan.source.imports_root != plan.imports_root:
         lock = resolve_lockfile_path_for_read(plan.source.imports_root, read_only=True)
         if lock.is_file():
-            _, entry = _read(plan.source.imports_root, lock.name, plan.limits.file_bytes)
+            _, entry = _read(plan.source.imports_root, lock.name)
             selected.append(
                 (
                     plan.source.imports_root,
@@ -525,7 +560,7 @@ def capture_provenance(
     retained = {}
     identities = []
     for selected_root, original, name, expected in selected:
-        raw, entry = _read(selected_root, original, plan.limits.file_bytes)
+        raw, entry = _read(selected_root, original)
         if entry.sha256 != expected:
             raise ContractError("Source changed before provenance capture.", code="plan_changed")
         entry = replace(entry, relative_path=name, mode=0o400)
@@ -578,17 +613,18 @@ def _copy_captures(
     """One exact-copy authority for leaf baselines, assessments and aggregate views."""
     entries = []
     for captured in captures:
-        data, observed = _read(
-            captured.source_root,
-            captured.source_relative_path,
-            captured.entry.size,
-        )
-        if replace(observed, relative_path=captured.entry.relative_path) != captured.entry:
-            raise ContractError("Captured source identity changed.", code="baseline_changed")
         entry = captured.entry
+        target = _path(destination, entry.relative_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as copy:
+            observed = _open(
+                captured.source_root, captured.source_relative_path, entry.size, copy.write
+            )
+        if replace(observed, relative_path=entry.relative_path) != entry:
+            raise ContractError("Captured source identity changed.", code="baseline_changed")
         if readonly:
             entry = replace(entry, mode=entry.mode & 0o555)
-        _write(destination, entry, data)
+        target.chmod(entry.mode)
         entries.append(entry)
     return tuple(entries)
 
@@ -662,25 +698,23 @@ def inspect_artifact_view(view: ArtifactView) -> None:
     _path(view.root.parent, view.root.name)
     if _digest(view.files) != view.digest:
         raise ContractError("Aggregate artifact manifest changed.", code="artifact_view_changed")
-    files = {entry.relative_path.casefold() for entry in view.files}
-    directories = {
-        parent.as_posix().casefold()
-        for entry in view.files
-        for parent in PurePosixPath(entry.relative_path).parents
-        if parent.as_posix() != "."
-    }
-    for path in view.root.rglob("*"):
-        name = path.relative_to(view.root).as_posix()
-        path = _path(view.root, name)
-        allowed = directories if path.is_dir() else files
-        if name.casefold() not in allowed:
+    wanted = {entry.relative_path.casefold(): entry for entry in view.files}
+    folders = _folders(wanted)
+    found = 0
+    for name, entry in _tree(view.root):
+        expected = wanted.get(name.casefold())
+        if name.casefold() not in folders if entry is None else expected is None:
             raise ContractError(
                 "Aggregate view contains an unrecorded path.", code="artifact_view_changed"
             )
-    for expected in view.files:
-        _, observed = _read(view.root, expected.relative_path, expected.size)
-        if observed != expected:
-            raise ContractError("Aggregate artifact bytes changed.", code="artifact_view_changed")
+        if entry is not None:
+            found += 1
+            if replace(entry, relative_path=expected.relative_path) != expected:
+                break
+    else:
+        if found == len(view.files):
+            return
+    raise ContractError("Aggregate artifact bytes changed.", code="artifact_view_changed")
 
 
 def prepare_repair_context(
@@ -756,14 +790,12 @@ def capture_chain_view(
                 select(CapturedInput(baseline, entry.relative_path, entry))
         origin = result.run_directory / "artifacts"
         for artifact in artifact_files(result.artifact):
-            _, entry = _read(origin, artifact.relative_path, plan.limits.output_bytes)
+            entry = _entry(origin, artifact.relative_path)
             if (entry.sha256, entry.size) != (artifact.sha256, artifact.size):
                 raise ContractError("Assessed aggregate output changed.", code="artifact_changed")
             select(CapturedInput(origin, artifact.relative_path, entry))
     names = {name.casefold() for name in selected}
-    if len(names) != len(selected) or any(
-        parent.as_posix() in names for name in names for parent in PurePosixPath(name).parents
-    ):
+    if len(names) != len(selected) or not _folders(names).isdisjoint(names):
         raise ContractError("Aggregate artifact paths collide.", code="source_collision")
     pending = _path(directory, "artifacts.pending")
     destination = _path(directory, "artifacts")
@@ -789,21 +821,14 @@ def capture_output(
     snapshot: BaselineSnapshot,
     declared_path: str | tuple[str, ...],
     run_directory: Path,
-    limits: ContractLimits,
 ) -> Artifact | ArtifactSet | None:
     """Publish a complete opaque delivery atomically, never a partial output set."""
     names = (declared_path,) if isinstance(declared_path, str) else declared_path
-    if not 1 <= len(names) <= limits.output_files:
-        raise ContractError("Declared artifact count exceeds the limit.", code="output_limit")
     captured = []
-    total = 0
     for name in names:
         if not _path(snapshot.producer, name).exists():
             return None
-        raw, entry = _read(snapshot.producer, name, limits.output_bytes)
-        total += entry.size
-        if total > limits.output_total_bytes:
-            raise ContractError("Combined artifact bytes exceed the limit.", code="output_limit")
+        raw, entry = _read(snapshot.producer, name)
         captured.append((raw, replace(entry, mode=0o400)))
     pending = _path(run_directory, "artifacts.pending")
     output_root = _path(run_directory, "artifacts")
@@ -812,7 +837,7 @@ def capture_output(
     pending.mkdir(mode=0o700)
     for raw, entry in captured:
         _write(pending, entry, raw)
-        _, observed = _read(pending, entry.relative_path, entry.size)
+        observed = _entry(pending, entry.relative_path)
         if (observed.sha256, observed.size) != (entry.sha256, entry.size):
             raise ContractError("Artifact changed during publication.", code="artifact_changed")
     if _path(run_directory, "artifacts").exists():
@@ -861,18 +886,19 @@ def verify_check_integrity(
     """Check supplied identities; no claim against same-user mutation-and-restore."""
     try:
         for item in artifact_files(artifact):
-            _, captured = _read(item.path.parent, item.path.name, item.size)
-            _, subject = _read(check_workspace, item.relative_path, item.size)
+            captured = _entry(item.path.parent, item.path.name)
+            subject = _entry(check_workspace, item.relative_path)
             if any(
                 entry.sha256 != item.sha256 or entry.size != item.size
                 for entry in (captured, subject)
             ):
                 return False
         for expected in snapshot.files:
-            if expected.relative_path.startswith("checks/"):
-                _, observed = _read(check_workspace, expected.relative_path, expected.size)
-                if observed != expected:
-                    return False
+            if (
+                expected.relative_path.startswith("checks/")
+                and _entry(check_workspace, expected.relative_path) != expected
+            ):
+                return False
         return True
     except (OSError, ContractError):
         return False

@@ -15,7 +15,7 @@ from test_engine import _python_check
 from apmx.cli import main
 from apmx.contracts import chain, engine, frontend, records, repair
 from apmx.contracts.git_export import ExportContext, export_changes, write_file
-from apmx.contracts.models import ContractError, ContractLimits, Outcome, ProcessObservation
+from apmx.contracts.models import ContractError, Outcome, ProcessObservation
 from apmx.core.contract_logger import ContractLogger
 
 __all__ = ["caller"]
@@ -57,7 +57,7 @@ def test_budget_is_an_explicit_bounded_authoring_contract(caller: Path) -> None:
         {"max_attempts": 2.0, "max_seconds": 30},
         {"max_attempts": 2, "max_seconds": False},
         {"max_attempts": 2, "max_seconds": 0},
-        {"max_attempts": 2, "max_seconds": 86401},
+        {"max_attempts": 2, "max_seconds": float("inf")},
         {"max_attempts": 2, "max_seconds": "30"},
         {"usd": 1},
         {"max_attempts": 2, "max_seconds": 30, "cost": 1},
@@ -231,17 +231,17 @@ def test_one_shared_deadline_reaches_the_real_producer_supervisor(
 
 
 @pytest.mark.parametrize("harness", ("copilot", "opencode"))
-def test_check_timeout_never_becomes_candidate_repair(
+def test_a_check_ends_with_the_budget_and_never_becomes_candidate_repair(
     caller: Path, monkeypatch: pytest.MonkeyPatch, harness: str
 ) -> None:
     path = budgeted_contract(
-        caller, {"max_attempts": 3, "max_seconds": 30}, check="import time; time.sleep(10)"
+        caller, {"max_attempts": 3, "max_seconds": 6}, check="import time; time.sleep(60)"
     )
     calls = producer(monkeypatch)
-    result = run(path, caller, harness=harness, limits=replace(ContractLimits(), check_seconds=0.1))
+    result = run(path, caller, harness=harness)
     assert len(calls) == 1
     assert result.checks[0].process.stop_reason == "timeout"
-    assert result.checks[0].normalized == 2 and result.outcome is Outcome.UNPROVEN
+    assert result.checks[0].normalized == 2 and result.outcome is Outcome.HALTED
 
 
 @pytest.mark.parametrize("failure", ["deadline", "cancelled"])

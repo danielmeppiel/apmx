@@ -123,7 +123,7 @@ def test_windows_drive_and_spaces_are_supported():
 def test_windows_reparse_attribute_is_rejected_even_without_symlink_mode(tmp_path, monkeypatch):
     path = tmp_path / "junction"
     monkeypatch.setattr(
-        Path, "lstat", lambda self: SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
+        os, "lstat", lambda path: SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
     )
     assert is_link_or_reparse(path)
     assert has_symlink_component(tmp_path, path)

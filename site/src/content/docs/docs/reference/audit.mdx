@@ -22,9 +22,9 @@ check and a final verdict: VALID (exit 0), INVALID (exit 1) or INCOMPLETE
 <summary>Full <code>apmx audit --help</code></summary>
 
 <Tabs syncKey="apmx-release">
-<TabItem label="v0.9.0">
+<TabItem label="v0.9.1">
 
-```text title="apmx audit --help (v0.9.0)"
+```text title="apmx audit --help (v0.9.1)"
 Usage: apmx audit [OPTIONS] [RECEIPT]
 
   Verify a factory delivery: integrity (intact and well-formed against the
@@ -238,7 +238,7 @@ and words the detail `N statements; line digests computed`.
 
 | | |
 | --- | --- |
-| Verifies | The bundle is at most 16 MiB, ends with a newline, has no empty line and 1 to 4096 lines. Every line is a canonical unsigned DSSE envelope with payload type `application/vnd.in-toto+json` and a canonical JSON payload. Exactly one SLSA Provenance, exactly one CycloneDX, at most one VSA, and no other predicate types. A VSA's `inputAttestations` name exactly the other lines. Every blob present under `evidence/sha256/` hashes to its name. Then schema validity: in-toto Statement v1, SLSA Provenance v1, in-toto Test Result (`result` PASSED, FAILED or WARNED, with a non-empty `configuration`), CycloneDX 1.5 against a bundled, hash-pinned schema, and the SLSA VSA v1 shape. |
+| Verifies | The bundle ends with a newline and has no empty line. Every line is a canonical unsigned DSSE envelope with payload type `application/vnd.in-toto+json` and a canonical JSON payload. Exactly one SLSA Provenance, exactly one CycloneDX, at most one VSA, and no other predicate types. A VSA's `inputAttestations` name exactly the other lines. Every blob present under `evidence/sha256/` hashes to its name. Then schema validity: in-toto Statement v1, SLSA Provenance v1, in-toto Test Result (`result` PASSED, FAILED or WARNED, with a non-empty `configuration`), CycloneDX 1.5 against a bundled, hash-pinned schema, and the SLSA VSA v1 shape. |
 | `[+]` | `N statements intact and well-formed; line digests computed`, then `; the VSA binds every other line` when there is one, then `; evidence M/M blobs verified`. In a pull request: `; evidence stays with the run`, because a signature comes without these files. |
 | `[x]` | The first failure, for example `Evidence blob 4bfe1f7daa11.. does not match its name.` |
 | `[!]` | `; K of M evidence files missing`, still VALID, with notes that name the first three and say what can't be checked. Files that only a rejected attempt's record names count too. Without the factory's definition, the list of checks isn't compared with it. |
@@ -277,8 +277,8 @@ Ingredients. Not to be confused with a contract's Dependencies
 
 | | |
 | --- | --- |
-| Verifies | Done by the bundled, pinned APM: the retained lock matches the definition's `resolvedDependencies`; in a temporary project, `apm install --frozen ... --no-policy` with `APM_NO_SCRIPTS=1` reinstalls them; reinstalled lock and file hashes equal the retained ones; every selected skill body equals its `bodySha256`; APM derives exactly the receipt's CycloneDX components; `apm audit --ci --no-fail-fast -f json` passes with `--policy <source>` for each policy in force that has APM rules, or once with `--no-policy` if none has. |
-| `[+]` | `N APM dependencies   apm audit --ci: clean (content, lock, drift)` (or `(policy, content, lock, drift)`), with the note `installed bytes match CycloneDX inventory and recorded hashes`. Or `0 APM dependencies   nothing to audit`. |
+| Verifies | Done by the bundled, pinned APM: every package in the definition's `resolvedDependencies` is in the retained lock, and for a factory in a folder no other one is; in a temporary project, `apm install --frozen ... --no-policy` with `APM_NO_SCRIPTS=1` reinstalls them; reinstalled lock and file hashes equal the retained ones; every selected skill body equals its `bodySha256`; APM derives exactly the receipt's CycloneDX components; `apm audit --ci --no-fail-fast -f json` passes with `--policy <source>` for each policy in force that has APM rules, or once with `--no-policy` if none has. |
+| `[+]` | `N APM dependencies   apm audit --ci: clean (content, lock, drift)`, after v0.9.1 with `(K only the project's)` if the factory doesn't use them and the receipt's evidence is there; the gate doesn't have it (or `(policy, content, lock, drift)`), with the note `installed bytes match CycloneDX inventory and recorded hashes`. Or `0 APM dependencies   nothing to audit`. |
 | `[x]` | For example `receipt lists N APM dependencies but retains no APM lock`, `the retained APM lock disagrees with the factory definition`, `...: reinstalled content differs from the receipt (<name>)`, `... apm audit --ci: K failing check(s)`. |
 | `[!]` or `[i]` | `[!] not audited (offline): N APM dependencies; retained lock matches the definition`: still VALID. INCOMPLETE: `bundled APM unavailable: ...`, `apm install --frozen could not reinstall them (...)`, `apm audit --ci did not produce a result`, `policy <src> was not enforced (...)`. `[i] not evaluated (receipt invalid; APM not launched)` after any failure, or `(policy could not be loaded)`. |
 
@@ -502,7 +502,8 @@ The default, described above.
 `evidence` (`absent`, `partial`, `complete`), `evidenceBlobs`,
 `provenanceStatements`, `testResultStatements`, `signedSummary`,
 `definitionSha256`, `factoryPackage`, `factoryCommit`, `contracts`,
-`declaredChecks`, `capabilities`, `apmDependencies`, `definitionRetained`,
+`declaredChecks`, `capabilities`, `apmDependencies` (all in the lock), `projectDependencies` (the names of
+those that the factory doesn't use, after v0.9.1), `definitionRetained`,
 `checksPassed`, `checks`, `rejectedAttempts`, `outputs`, `deleted`, `base`,
 `subjectPrefix`, `stages` (per contract: `contract`, `harness`,
 `harnessVersion`, `requestedModel`, `observedModels`, `attempts`, `budget`,
@@ -636,7 +637,7 @@ could not be checked; it is never a pass.
 | `[x] Integrity  Evidence blob 4bfe1f7daa11.. does not match its name.` | INVALID | A file in `evidence/` was altered. | Copy the run directory again. A missing file is only a warning. |
 | `[!] Integrity  ...; K of M evidence files missing` | unchanged | `evidence/` wasn't copied, or not all of it. | Copy the whole run folder. The signing step refuses such a receipt. |
 | `[x] Outputs  handoff.json differs from its receipt subject (SHA-256)` | INVALID | A delivered file changed after the run. | The file is not what the factory delivered. |
-| `[x] Factory  definition sha256:... is not on factories.allow` | INVALID | The factory changed (contracts, checks, checker files, skill pins, budgets, limits or dependencies), or the policy has only unpinned patterns. | Review it and add `<package>@sha256:<digest>` to `factories.allow`, or use `factories.enforcement: warn` during rollout. |
+| `[x] Factory  definition sha256:... is not on factories.allow` | INVALID | The factory changed (contracts, checks, checker files, skill pins, budgets or dependencies), or the policy has only unpinned patterns. | Review it and add `<package>@sha256:<digest>` to `factories.allow`, or use `factories.enforcement: warn` during rollout. |
 | `[x] Revocation  capability <name> is revoked (factories.revoked)` | INVALID | A selected skill's exact purl and body digest are revoked. | Rebuild with a fixed pin. |
 | `[x] Identity  factories.require_signed is set but factories.signers is empty` | INVALID | The policy contradicts itself. | Add `signers`. |
 | `[x] Identity  unsigned: no attestation from factories.signers` | INVALID (with `require_signed`) | No summary from an allowed signer binds this receipt, for example a local or re-checked receipt. | Audit the CI receipt of record, or drop `require_signed` for local use. |

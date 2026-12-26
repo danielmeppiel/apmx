@@ -66,6 +66,17 @@ def test_intermediate_or_abnormal_step_is_not_invocation_completion(reason):
     assert not stream.completion_seen
 
 
+def test_a_long_run_has_as_many_steps_as_it_needs():
+    stream, _ = decoder()
+    for n in range(600):
+        step = {"id": f"step-{n}", "messageID": f"message-{n}"}
+        stream.feed("stdout", frame("step_start", **step))
+        stream.feed("stdout", frame("step_finish", reason="tool-calls", **step))
+    complete(stream)
+    stream.finish()
+    assert stream.protocol_error is None and stream.completion_seen
+
+
 def test_new_unfinished_step_invalidates_a_previous_stop():
     stream, _ = decoder()
     complete(stream)

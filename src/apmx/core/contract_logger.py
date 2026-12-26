@@ -36,6 +36,7 @@ from apmx.contracts.models import (
     RunResult,
     artifact_files,
 )
+from apmx.contracts.process import describe_leftovers
 from apmx.contracts.stream import TEXT_LINE_BYTES, safe_text
 from apmx.utils import console
 from apmx.utils.paths import portable_link_relpath, portable_relpath
@@ -1464,6 +1465,14 @@ class ContractLogger:
         process = observation.process
         if process.error:
             return process.error
+        if process.stop_reason == "lingering_children":
+            left, runs = describe_leftovers(process, "check")
+            if runs:
+                return (
+                    f"{left} Stop it if it still runs. A check must stop what it starts before it ends, or send "
+                    "that program's output elsewhere."
+                )
+            return f"{left} A check must stop what it starts before it ends."
         if process.stop_reason:
             return {
                 "timeout": "The check exceeded its time limit.",
@@ -1827,6 +1836,10 @@ class ContractLogger:
                 "The process exceeded its time limit.",
                 "Review the contract workload before retrying.",
             ),
+            "lingering_children": (
+                "A program was left running.",
+                "Follow the advice above before retrying.",
+            ),
             "producer_stop_unconfirmed": (
                 f"{self._harness} may still be running.",
                 "Inspect the reported process before retrying.",
@@ -1891,8 +1904,7 @@ class ContractLogger:
             command += " --allow-host-access"
         self._plan_footer(command)
         self._write(
-            f"Time limits: run {plan.limits.attempt_seconds:g}s; "
-            f"each check {plan.limits.check_seconds:g}s",
+            "Time limit: only a budget in the contract, if it has one",
             severity="detail",
             detail=True,
             indent=0,
@@ -2305,7 +2317,7 @@ class ContractLogger:
                 if plan.allow_unproven_inputs
                 else "strict VERIFIED-only; native outputs block"
             ),
-            f"Limits: {first.limits.chain_contracts} discovered contracts; "
+            "Limits: "
             + (
                 "retries only within the explicit per-contract budgets above."
                 if any(node.plan.contract.budget is not None for node in plan.nodes)
@@ -2342,20 +2354,34 @@ class ContractLogger:
         files = ", ".join(shown)
         if len(planned.files) > len(shown):
             files += f" and {len(planned.files) - len(shown)} more (--verbose names them)"
-        if planned.package and not files:
-            say(
-                "No file of this project is in it: it holds for every project without APM packages."
-            )
-        elif planned.package:
-            say(
-                f"This project decides it, too, with {files}. Another project can have another one."
-            )
-        else:
+        if not planned.package:
             say(
                 f"It holds for this folder's {files}. Any other file under checks/ changes it, too."
             )
+        elif planned.unclear:
+            say(
+                f"This project decides it, too: {planned.unclear}. So every package that may "
+                "belong to the factory is in it. Another project can have another one."
+            )
+        elif planned.shared:
+            say(
+                f"This project decides it, too: with {files} it brings "
+                f"{', '.join(planned.shared)}, which the number covers. Another project can have "
+                "another one."
+            )
+        else:
+            say(
+                "Nothing of this project is in it. It holds for every project that doesn't "
+                "replace one of the factory's packages."
+            )
         if planned.packages:
             say(f"Packages in it: {', '.join(planned.packages)}.")
+        if planned.others:
+            say(
+                f"Not in it, because only this project uses them: {', '.join(planned.others)}. "
+                "The receipt lists them. The agent and the checks can still read files that they "
+                "put into this project."
+            )
         self._show(_DisplayLine(f"Fingerprint  sha256:{planned.sha256}", level=0))
 
     def chain_stopped(self, reason: str, *, outcome: Outcome, code: str) -> None:

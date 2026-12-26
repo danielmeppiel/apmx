@@ -200,7 +200,7 @@ def _replayed_subagent(brief: str) -> tuple[dict, ...]:
 
 
 def _defined(run) -> dict:
-    return evidence.definition([evidence.recorded(run)], [])
+    return evidence.definition([evidence.recorded(run)], None)
 
 
 def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, monkeypatch) -> None:
@@ -275,8 +275,8 @@ def test_selected_capabilities_without_a_retained_lock_refuse_a_receipt(
     _, result = _execute(tmp_path, monkeypatch)
     original = records._record_bytes
 
-    def with_imports(path, limits):
-        data, digest = original(path, limits)
+    def with_imports(path):
+        data, digest = original(path)
         return {**data, "imports": [{"name": "unlocked"}]}, digest
 
     monkeypatch.setattr(records, "_record_bytes", with_imports)
@@ -303,6 +303,7 @@ def test_existing_receipt_is_never_overwritten(tmp_path, monkeypatch, name) -> N
 def test_definition_excludes_runtime_clocks_paths_but_binds_goals(tmp_path, monkeypatch) -> None:
     _, result = _execute(tmp_path, monkeypatch)
     first = _defined(result)
+    assert not any("limits" in stage for stage in first["stages"])
     path = result.run_directory / "record.json"
     data = json.loads(path.read_bytes())
     data.update(
@@ -430,7 +431,19 @@ def test_git_tree_matches_git_write_tree(tmp_path) -> None:
     tree = subprocess.run(
         ["git", "write-tree"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
-    assert evidence.git_tree(files) == tree
+    kept = {
+        name: evidence._Kept(
+            repo,
+            {
+                "relative_path": name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "size": len(raw),
+                "mode": int(mode, 8) & 0o777,
+            },
+        )
+        for name, (mode, raw) in files.items()
+    }
+    assert evidence.git_tree(kept) == tree
 
 
 def test_base_commit_from_ci_is_recorded(tmp_path, monkeypatch) -> None:

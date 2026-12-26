@@ -53,6 +53,7 @@ def _current(node: Node) -> LeafPlan:
         source=plan.source,
         imports_root=plan.imports_root,
         apm_backend=plan.apm_backend,
+        packages=plan.packages,
         deferred_inputs=plan.deferred_inputs,
         chain_outputs=plan.chain_outputs,
         project_snapshot=plan.project_snapshot,

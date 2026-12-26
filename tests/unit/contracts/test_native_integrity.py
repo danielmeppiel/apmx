@@ -71,7 +71,7 @@ def inventory(native_virtual_inventory, tmp_path):
     original, declaration = native_virtual_inventory
     stage = tmp_path / "installed"
     shutil.copytree(original, stage)
-    lock, _ = read_lock(stage, LIMITS)
+    lock, _ = read_lock(stage)
     assert lock is not None
     parent = next(dep for dep in lock.dependencies.values() if dep.name == "packaged-handoff")
     child = next(dep for dep in lock.dependencies.values() if dep.name == "handoff-style")
@@ -83,12 +83,11 @@ def test_genuine_virtual_inventory_preserves_native_hash_authority(inventory):
     stage, declaration, lock, parent, child, root = inventory
     assert compute_package_hash(root) != parent.content_hash
     expected = ("skills/handoff-style/.apm-pin",)
-    assert verify_inventory_package(stage, parent, lock, LIMITS) == expected
-    assert verify_inventory_package(stage, child, lock, LIMITS) == ()
+    assert verify_inventory_package(stage, parent, lock) == expected
+    assert verify_inventory_package(stage, child, lock) == ()
     selected, locked, metadata = _selected_source(
         stage,
         DependencyReference.parse_from_dict(declaration),
-        LIMITS,
     )
     assert selected == root
     assert locked.content_hash == parent.content_hash
@@ -110,7 +109,7 @@ def test_native_marker_projection_rejects_changed_package_bytes(inventory, relat
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes((target.read_bytes() if target.exists() else b"") + b"\ntampered")
     with pytest.raises(ContractError) as rejected:
-        verify_inventory_package(stage, parent, lock, LIMITS)
+        verify_inventory_package(stage, parent, lock)
     assert rejected.value.code == "import_drift"
 
 
@@ -127,14 +126,14 @@ def test_native_marker_projection_rejects_unproved_metadata(inventory, change):
         payload["untrusted"] = "extra"
     marker.write_text(json.dumps(payload, indent=2 if change == "format" else None))
     with pytest.raises(ContractError):
-        verify_inventory_package(stage, parent, lock, LIMITS)
+        verify_inventory_package(stage, parent, lock)
 
 
 def test_native_marker_projection_requires_child_inventory_entry(inventory):
     stage, _, lock, parent, child, _ = inventory
     del lock.dependencies[child.get_unique_key()]
     with pytest.raises(ContractError):
-        verify_inventory_package(stage, parent, lock, LIMITS)
+        verify_inventory_package(stage, parent, lock)
 
 
 def test_nested_metadata_projection_captures_payload_once(tmp_path, monkeypatch):
@@ -176,7 +175,7 @@ def test_nested_metadata_projection_captures_payload_once(tmp_path, monkeypatch)
         return raw
 
     monkeypatch.setattr(integrity, "_read_bytes", read)
-    managed = verify_inventory_package(tmp_path, packages[0][0], lock, LIMITS)
+    managed = verify_inventory_package(tmp_path, packages[0][0], lock)
     assert len(managed) == 11
     assert len(captured) == len({path for path, _ in captured})
     assert sum(size for _, size in captured) < 1024 * 1024 + 4096

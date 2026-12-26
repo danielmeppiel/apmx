@@ -46,7 +46,7 @@ def require_no_policy(root: Path, manifest: dict) -> None:
     if not has_git:
         return
     try:
-        remotes = local_git(root, "remote", maximum_bytes=256 * 1024, timeout_seconds=5)
+        remotes = local_git(root, "remote", timeout_seconds=5)
     except ContractError:
         refuse("Cannot establish Git remote configuration offline.")
     if remotes.strip():

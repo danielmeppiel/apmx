@@ -129,7 +129,7 @@ def test_real_backend_installs_transitive_context_without_source_writes(tmp_path
     assert locate_backend().is_file()
     limits = ContractLimits()
     source = Path(__file__).resolve().parents[2] / "examples/contracts/packaged-job"
-    before = source_hash(source, limits)
+    before = source_hash(source)
     stage = tmp_path / "stage"
     stage.mkdir()
     monkeypatch.setenv("FORCE_COLOR", "1")
@@ -148,7 +148,7 @@ def test_real_backend_installs_transitive_context_without_source_writes(tmp_path
     assert any("Phase:" in line for line in output)
     assert all("\x1b" not in line for line in output)
     assert identity["version"] == "0.33.0"
-    assert source_hash(source, limits) == before
+    assert source_hash(source) == before
     assert (stage / "apm.lock.yaml").is_file()
     skills = list((stage / "apm_modules").rglob("SKILL.md"))
     assert skills
@@ -453,6 +453,22 @@ def test_preview_resolve_failure_is_distinct_from_install(tmp_path, monkeypatch,
     assert error.value.code == "apm_resolve_failed"
     assert "private host" not in str(error.value)
     assert [event.phase for event in events if isinstance(event, ApmInstallEvent)] == ["started"]
+
+
+def test_a_program_that_apm_left_running_is_named(tmp_path, monkeypatch):
+    from apmx.contracts.models import ContractLimits, ProcessObservation
+    from apmx.install.apm_backend import install
+
+    left = {"pid": 7, "pgid": 7, "name": "ssh\x1b[2J"}
+    observation = ProcessObservation(
+        0, pid=5, pgid=5, stop_reason="lingering_children", residual_group=(left,)
+    )
+    _unit_backend(tmp_path, monkeypatch, install_observation=observation)
+    with pytest.raises(ContractError) as error:
+        install(tmp_path, limits=ContractLimits())
+    assert "The APM command ended but left a program running: ssh?[2J (process 7)." in str(
+        error.value
+    )
 
 
 @pytest.mark.parametrize("failure", ["exit", "timeout", "cleanup", "spawn", "cancelled"])

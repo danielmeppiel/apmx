@@ -85,7 +85,7 @@ def _run_checks(
             request = check_request(
                 check.command,
                 check_root,
-                min(plan.limits.check_seconds, _remaining(deadline)),
+                _remaining(deadline),
             )
             observation = process.supervise_process(
                 request,
@@ -97,6 +97,7 @@ def _run_checks(
                 limits=plan.limits,
             )
         decoder.finish()
+        workspace.forget_files()
         integrity_ok = integrity_ok and workspace.verify_check_integrity(
             snapshot, artifact, check_root
         )
@@ -187,6 +188,7 @@ def _admit(plan: LeafPlan, allow_advisory: bool) -> None:
         source=plan.source,
         imports_root=plan.imports_root,
         apm_backend=plan.apm_backend,
+        packages=plan.packages,
         deferred_inputs=plan.deferred_inputs,
         input_bindings=plan.input_bindings,
         chain_outputs=plan.chain_outputs,
@@ -277,10 +279,8 @@ def run_attempt(
     seat = producer = None
     refused = ""
     completed = False
-    # A member may wait long for its team, so only a budget limits its time.
-    deadline = time.monotonic() + (math.inf if member else plan.limits.attempt_seconds)
-    if shared_deadline is not None:
-        deadline = min(deadline, shared_deadline)
+    # APMX sets no time of its own: a contract's budget does, and the job around it.
+    deadline = math.inf if shared_deadline is None else shared_deadline
     try:
         logger.attach_run(store.run_id, store.directory)
         events.emit(
@@ -355,13 +355,22 @@ def run_attempt(
                 limits=plan.limits,
             )
         decoder.finish()
+        workspace.forget_files()
         if seat:
             decoder.add_requests(seat.mail.hired)
         completed = decoder.completion_seen and decoder.native_exit_code == 0
-        ended = completed and producer.returncode == 0 and producer.cleanup_confirmed
-        if seat and ended and producer.stop_reason == "lingering_children":
-            # A forgotten background command was stopped. `residual_group` still names it.
+        if producer.cleanup_confirmed and producer.stop_reason == "lingering_children":
+            # The checks judge what is captured now, whatever such a program does later.
+            left, runs = process.describe_leftovers(producer, "agent")
             producer = replace(producer, stop_reason=None)
+            events.emit(
+                "diagnostic",
+                severity="warning",
+                message=left,
+                action="What it writes later doesn't count. Stop it if you don't need it."
+                if runs
+                else "",
+            )
         observed_models = tuple(decoder.observed_models)
         store.update(
             "execution",
@@ -385,7 +394,14 @@ def run_attempt(
             )
         if not stop_reason and not decoder.completion_seen:
             stop_reason = "native_completion_unobserved"
-        if stop_reason:
+        if stop_reason == "lingering_children":
+            events.emit(
+                "diagnostic",
+                severity="error",
+                message=process.describe_leftovers(producer, "agent")[0],
+                action="The checks didn't run. Stop it, then run again.",
+            )
+        elif stop_reason:
             events.emit(
                 "diagnostic",
                 severity="error",
@@ -402,7 +418,7 @@ def run_attempt(
                 artifact, refused = seat.deliver()
             else:
                 artifact = workspace.capture_output(
-                    snapshot, plan.contract.produces, store.directory, plan.limits
+                    snapshot, plan.contract.produces, store.directory
                 )
             store.update("capture", artifact=artifact)
         if not stop_reason and "artifact_tools" in request.control_observations:
@@ -412,7 +428,6 @@ def run_attempt(
                 store.directory,
                 artifact,
                 snapshot,
-                plan.limits,
                 subagent_failures=decoder.subagent_tool_failures,
             )
         if not stop_reason:

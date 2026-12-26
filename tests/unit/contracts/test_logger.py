@@ -404,7 +404,7 @@ def test_plan_is_nonexecuting_no_prompt_or_model_claim(
     assert "native default" not in output
     assert "Nothing ran. Run it with:  apmx hello.contract.md --allow-host-access\n" in output
     assert "Runs are local and not sandboxed; APMX does not cap model charges." in output
-    assert ("Time limits: run" in output) is verbose
+    assert ("Time limit: only a budget" in output) is verbose
     assert (
         "Complete execution returns COMPLETE (0); this does not certify isolation." in output
     ) is verbose

@@ -1,6 +1,7 @@
 """Portable supervisor tests and real Win32 job/pipe lifecycle regressions."""
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -108,6 +109,28 @@ def test_natural_descendant_shutdown_uses_existing_cleanup_budget(managed, monke
     assert observation.stop_reason is None
     assert not observation.signals
     assert 3.0 <= managed[1][0] < 6.0
+
+
+@pytest.mark.parametrize("output", [b"", b"more"])
+def test_output_held_outside_the_job_counts_as_a_leftover(managed, monkeypatch, output):
+    original = windows._JobProcess
+
+    def create(req):
+        job = original(req)
+        job.read = lambda stream: output if stream == "stderr" else None
+        return job
+
+    monkeypatch.setattr(windows, "_JobProcess", create)
+
+    def on_bytes(*args):
+        managed[1][0] += 0.01
+        assert managed[1][0] < 30, "no end"
+
+    observation = windows.supervise_process(request(math.inf), on_bytes=on_bytes)
+    assert observation.stop_reason == "lingering_children"
+    assert observation.cleanup_confirmed
+    assert "inspection" in observation.residual_group[0]
+    assert managed[1][0] < 7
 
 
 @pytest.mark.parametrize("callback", ["bytes", "started", "event"])
@@ -240,9 +263,8 @@ def test_stop_callback_failure_occurs_after_termination(managed):
     assert managed[0][0].closed
 
 
-@pytest.mark.parametrize("duration", [float("nan"), float("inf")])
-def test_nonfinite_timeout_does_not_spawn(managed, duration):
-    assert windows.supervise_process(request(duration), on_bytes=lambda *args: None).error
+def test_timeout_that_is_no_number_does_not_spawn(managed):
+    assert windows.supervise_process(request(float("nan")), on_bytes=lambda *args: None).error
     assert not managed[0]
 
 

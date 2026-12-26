@@ -23,7 +23,7 @@ and [`apmx check`](/apmx/docs/reference/check/). There is no `apmx run`,
 directory with either name as `./audit` or `./check`.
 
 <details>
-<summary>Full <code>apmx --help</code> (v0.9.0)</summary>
+<summary>Full <code>apmx --help</code> (v0.9.1)</summary>
 
 ```text
 Usage: apmx [OPTIONS] [FACTORY_OR_CONTRACT_OR_PACKAGE]
@@ -103,7 +103,7 @@ Error: No factory selected. Pass a local directory, .contract.md file, Git packa
 | `--allow-unproven-inputs` | | Factories only: permit fully checked handoffs between contracts ("not certification"). A single contract ignores it. Required, with `--allow-host-access`, for unattended factory runs. |
 | `--allow-host-access` | | Consent: the harness, APM and your checks may use host files, network and logins. |
 | `-v`, `--verbose` | | Stream debug logs and process details. |
-| `--version` | | Print `apmx, version 0.9.0`. Root command only. |
+| `--version` | | Print `apmx, version 0.9.1`. Root command only. |
 | `-h`, `--help` | | Show help. Works on all three commands. |
 
 ## Consent
@@ -168,13 +168,14 @@ Runs are local and not sandboxed; APMX does not cap model charges.
 - `*` marks a file an earlier contract produces.
 - The footer prints the command to run it, the unattended form, and the
   limits.
-- After v0.9.0, the preview ends with the factory's fingerprint (its definition
+- Since v0.9.1, the preview ends with the factory's fingerprint (its definition
   digest) and the project's files that decide it, or says why it isn't known yet:
 
 ```text title="End of apmx --from danielmeppiel/apmx-demo-factory#e8e9c5a7b1f11c668860a22d98022591d77cea97 --plan"
-It holds for any agent and model, run with the same APMX as this preview (0.9.0).
-No file of this project is in it: it holds for every project without APM packages.
-Fingerprint  sha256:0bec0549b9af1e093c5204610163203ca6a58ea7602ad1021cdd381c042b039e
+It holds for any agent and model, run with the same APMX as this preview (<version>).
+Nothing of this project is in it. It holds for every project that doesn't replace one of the factory's packages.
+Packages in it: danielmeppiel/apmx-demo-factory, wshobson/agents/plugins/python-development/skills/python-testing-patterns.
+Fingerprint  sha256:77a71a565eaabccb84d1158270a200191c518010f1ca0e5cde70ac7706ca41b5
 ```
 
 ## Where results go

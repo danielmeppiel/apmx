@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import sys
@@ -18,7 +19,7 @@ from urllib.parse import quote
 from apmx.contracts.events import ApmInstallEvent, PreparationScope, PreparationSink
 from apmx.contracts.imports import _read_bytes, read_project_manifest
 from apmx.contracts.models import ContractError, ContractLimits, ProcessRequest
-from apmx.contracts.process import supervise_process
+from apmx.contracts.process import left_running, supervise_process
 from apmx.contracts.stream import ApmStreamDecoder
 from apmx.core.tls_trust import build_child_tls_env
 from apmx.deps.lockfile import LockedDependency, LockFile, resolve_lockfile_path_for_read
@@ -240,7 +241,8 @@ def _check_backend_version(
         != expected
     ):
         raise ContractError(
-            "The provisioned APM version/source does not match the bundled pin.",
+            "The provisioned APM version/source does not match the bundled pin."
+            + left_running(version, "APM command"),
             code="apm_backend_identity",
         )
 
@@ -379,7 +381,7 @@ def _run_backend(
     decoder = ApmStreamDecoder(on_preparation, limits=limits)
     try:
         observed = supervise_process(
-            ProcessRequest(tuple(argv), stage, limits.attempt_seconds, env=env),
+            ProcessRequest(tuple(argv), stage, math.inf, env=env),
             on_bytes=decoder.feed,
             limits=limits,
         )
@@ -391,7 +393,7 @@ def _run_backend(
         or observed.error
         or not observed.cleanup_confirmed
     ):
-        raise ContractError(failure, code=code)
+        raise ContractError(failure + left_running(observed, "APM command"), code=code)
     if backend_identity(executable) != identity:
         raise ContractError("APM backend changed during preparation.", code="apm_backend_changed")
     if on_preparation is not None:
@@ -443,8 +445,8 @@ def export_cyclonedx(
     lock and execution outcome are never rewritten by this delivery operation.
     """
     limits = limits or ContractLimits()
-    if not manifest or not lock or max(len(manifest), len(lock)) > limits.file_bytes:
-        raise ContractError("Retained inventory is missing or oversized.", code="inventory_missing")
+    if not manifest or not lock:
+        raise ContractError("Retained inventory is missing.", code="inventory_missing")
     executable = locate_backend()
     identity = backend_identity(executable)
     if identity != dict(expected_backend):
@@ -473,7 +475,7 @@ def export_cyclonedx(
                         str(output),
                     ),
                     stage,
-                    min(60, limits.attempt_seconds),
+                    math.inf,
                     env=env,
                 ),
                 on_bytes=lambda _stream, _chunk: None,
@@ -486,18 +488,18 @@ def export_cyclonedx(
                 or not observed.cleanup_confirmed
             ):
                 raise ContractError(
-                    "Official APM inventory export did not complete.",
+                    "Official APM inventory export did not complete."
+                    + left_running(observed, "APM command"),
                     code="inventory_export_failed",
                 )
             if backend_identity(executable) != identity or any(
-                _read_bytes(stage / name, maximum=limits.file_bytes, root=stage) != raw
-                for name, raw in inputs.items()
+                _read_bytes(stage / name, root=stage) != raw for name, raw in inputs.items()
             ):
                 raise ContractError(
                     "The backend or frozen inventory changed during export.",
                     code="inventory_changed",
                 )
-            raw = _read_bytes(output, maximum=limits.file_bytes, root=stage)
+            raw = _read_bytes(output, root=stage)
             document = json.loads(raw)
             if (
                 not isinstance(document, dict)
@@ -546,7 +548,7 @@ def snapshot_manifest(original: Path, stage: Path, limits: ContractLimits) -> bo
     lock_path = resolve_lockfile_path_for_read(original, read_only=True)
     if not lock_path.exists():
         return False
-    raw = _read_bytes(lock_path, maximum=limits.file_bytes, root=original)
+    raw = _read_bytes(lock_path, root=original)
     try:
         LockFile.from_yaml(raw.decode("utf-8"))
         lock = load_yaml_str(raw.decode("utf-8"))

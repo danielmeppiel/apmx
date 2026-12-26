@@ -22,6 +22,7 @@ import json
 import os
 import shlex
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, urlparse
@@ -93,10 +94,12 @@ def _matches_component(component: dict, dependency: LockedDependency) -> bool:
     )
 
 
-def lock_dependencies(lock: LockFile) -> list[dict]:
-    """The definition's normalized projection of a retained APM lock."""
+def lock_dependencies(lock: LockFile, keys: set[str] | None = None) -> list[dict]:
+    """The definition's normalized projection of a retained APM lock, or of these packages."""
     dependencies = []
     for dep in lock.get_all_dependencies():
+        if keys is not None and dep.get_unique_key() not in keys:
+            continue
         local = dep.source == "local"
         dependencies.append(
             {
@@ -139,19 +142,16 @@ def _empty_inventory() -> bytes:
     )
 
 
-def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dict]]:
+def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, LockFile | None, list[dict]]:
     """Bind official inventory to frozen locks and exact selected capability identities."""
-    documents = [
-        records._record_bytes(run.run_directory / "record.json", ContractLimits())[0]
-        for run in runs
-    ]
+    documents = [records._record_bytes(run.run_directory / "record.json")[0] for run in runs]
     if all(row.get("lock_sha256") is None for row in documents):
         if any(row.get("imports") for row in documents):
             raise ContractError(
                 "Selected capabilities have no retained APM lock; no receipt was exported.",
                 code="inventory_missing",
             )
-        return _empty_inventory(), [], []
+        return _empty_inventory(), None, []
     first = documents[0]
     if (
         not first.get("lock_sha256")
@@ -171,8 +171,8 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             "The invocation has inconsistent inventory snapshots.", code="inventory_changed"
         )
     source = runs[0].run_directory / "source"
-    manifest, _ = _read(source, "apm.yml", ContractLimits().file_bytes)
-    lock_raw, _ = _read(source, "apm.lock.yaml", ContractLimits().file_bytes)
+    manifest, _ = _read(source, "apm.yml")
+    lock_raw, _ = _read(source, "apm.lock.yaml")
     if _hash(manifest) != first["manifest_sha256"] or _hash(lock_raw) != first["lock_sha256"]:
         raise ContractError("Retained inventory bytes changed.", code="inventory_changed")
     lock = LockFile.from_yaml(lock_raw.decode("utf-8"))
@@ -187,7 +187,6 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             "Inspect the retained lock for overlapping package references.",
             code="inventory_binding",
         )
-    dependencies = lock_dependencies(lock)
     bindings = []
     for row in documents:
         for skill in row["imports"]:
@@ -225,7 +224,7 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             }
             if binding not in bindings:
                 bindings.append(binding)
-    return raw, dependencies, bindings
+    return raw, lock, bindings
 
 
 def digest(definition: dict) -> str:
@@ -235,12 +234,15 @@ def digest(definition: dict) -> str:
 
 def recorded(run: RunResult) -> tuple[LeafContract, dict]:
     """The contract and the record that a finished run keeps."""
-    data, _ = records._record_bytes(run.run_directory / "record.json", ContractLimits())
+    data, _ = records._record_bytes(run.run_directory / "record.json")
     return parse_contract(run.run_directory / "source/contract.contract.md"), data
 
 
-def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict]) -> dict:
-    """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record."""
+def definition(entries: list[tuple[LeafContract, dict]], lock: LockFile | None) -> dict:
+    """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record.
+
+    Of the lock, only the packages count that one of its contracts uses.
+    """
     stages = []
     for contract, data in entries:
         resources = [
@@ -275,28 +277,29 @@ def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict
                     }
                     for skill in data["imports"]
                 ],
-                "limits": data["limits"],
                 "budget": records._json_value(contract.budget),
                 "selectionSchema": data["baseline"].get("selection_schema"),
             }
         )
-    return {"schema": "apmx-definition/1", "stages": stages, "resolvedDependencies": dependencies}
+    used = [data["factory_packages"] for _, data in entries]
+    keys = None if None in used else {key for keys in used for key in keys}
+    return {
+        "schema": "apmx-definition/1",
+        "stages": stages,
+        "resolvedDependencies": lock_dependencies(lock, keys) if lock else [],
+    }
 
 
 class _Store:
-    """Bounded, deduplicated ``evidence/sha256/<hex>`` writer."""
+    """Deduplicated ``evidence/sha256/<hex>`` writer."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.blobs: dict[str, int] = {}
-        self.total = 0
 
     def put(self, raw: bytes) -> str:
         digest = _hash(raw)
         if digest not in self.blobs:
-            self.total += len(raw)
-            if self.total > 4 * ContractLimits().baseline_bytes:
-                raise ContractError("Receipt export exceeds its byte limit.", code="evidence_limit")
             path = self.root / "sha256" / digest
             path.parent.mkdir(parents=True, exist_ok=True)
             _write_new(path, raw)
@@ -330,15 +333,34 @@ def _git_mode(mode: int) -> str:
     return "100755" if mode & 0o111 else "100644"
 
 
-def git_tree(files: dict[str, tuple[str, bytes]]) -> str:
-    """Git's tree object id for these (mode, bytes) files, as ``git write-tree`` gives."""
+@dataclass(frozen=True)
+class _Kept:
+    """A file of a captured baseline: its bytes are read only where they are needed."""
+
+    root: Path
+    entry: dict
+
+    @property
+    def mode(self) -> str:
+        return _git_mode(self.entry["mode"])
+
+    @property
+    def sha256(self) -> str:
+        return self.entry["sha256"]
+
+    def read(self) -> bytes:
+        return _retained(self.root, self.entry)
+
+
+def git_tree(files: dict[str, _Kept]) -> str:
+    """Git's tree object id for these files, as ``git write-tree`` gives."""
     root: dict = {}
-    for name, (mode, raw) in files.items():
+    for name, kept in files.items():
         node = root
         *parents, leaf = name.split("/")
         for part in parents:
             node = node.setdefault(part, {})
-        node[leaf] = (mode, patches.blob_id(raw))
+        node[leaf] = (kept.mode, patches.blob_id(kept.read()))
 
     def tree(node: dict) -> str:
         entries = []
@@ -353,33 +375,21 @@ def git_tree(files: dict[str, tuple[str, bytes]]) -> str:
     return tree(root)
 
 
-def _base_files(result: RunResult | ChainResult, first: RunResult) -> dict[str, tuple[str, bytes]]:
+def _base_files(result: RunResult | ChainResult, first: RunResult) -> dict[str, _Kept]:
     """The project files the invocation started from."""
     if isinstance(result, ChainResult):
-        data, _ = records._record_bytes(result.record_path, ContractLimits())
+        data, _ = records._record_bytes(result.record_path)
         capture = data.get("project_capture")
         if isinstance(capture, dict) and isinstance(capture.get("files"), list):
             root = result.record_path.parent / "project"
-            return {
-                entry["relative_path"]: (_git_mode(entry["mode"]), _retained(root, entry))
-                for entry in capture["files"]
-            }
-    data, _ = records._record_bytes(first.run_directory / "record.json", ContractLimits())
-    root = first.run_directory / "baseline"
-    return {
-        entry["relative_path"]: (_git_mode(entry["mode"]), _retained(root, entry))
-        for entry in data["baseline"]["files"]
-    }
+            return {entry["relative_path"]: _Kept(root, entry) for entry in capture["files"]}
+    data, _ = records._record_bytes(first.run_directory / "record.json")
+    return _baseline(first, data)
 
 
-def _baseline(run: RunResult, data: dict) -> dict[str, tuple[str, bytes]]:
-    return {
-        entry["relative_path"]: (
-            _git_mode(entry["mode"]),
-            _retained(run.run_directory / "baseline", entry),
-        )
-        for entry in data["baseline"]["files"]
-    }
+def _baseline(run: RunResult, data: dict) -> dict[str, _Kept]:
+    root = run.run_directory / "baseline"
+    return {entry["relative_path"]: _Kept(root, entry) for entry in data["baseline"]["files"]}
 
 
 def _artifacts(run: RunResult) -> dict[str, bytes]:
@@ -392,7 +402,7 @@ def _artifacts(run: RunResult) -> dict[str, bytes]:
     }
 
 
-def _patch(name: str, raw: bytes, baseline: dict[str, tuple[str, bytes]]) -> patches.Patch | None:
+def _patch(name: str, raw: bytes, baseline: dict[str, _Kept]) -> patches.Patch | None:
     """A patch output: export format, with every pre-image exactly the attempt's baseline."""
     sections = patches.parse(raw)
     if not sections:
@@ -404,7 +414,9 @@ def _patch(name: str, raw: bytes, baseline: dict[str, tuple[str, bytes]]) -> pat
         if item.old is None:
             if before is not None:
                 return None
-        elif before is None or patches.blob_id(before[1]) != item.old or before[0] != item.mode:
+        elif (
+            before is None or before.mode != item.mode or patches.blob_id(before.read()) != item.old
+        ):
             return None
     return patches.Patch(name, raw, sections)
 
@@ -412,7 +424,7 @@ def _patch(name: str, raw: bytes, baseline: dict[str, tuple[str, bytes]]) -> pat
 def _delivery(
     selected: tuple[RunResult, ...],
     documents: dict[str, dict],
-    base: dict[str, tuple[str, bytes]],
+    base: dict[str, _Kept],
 ) -> tuple[dict[str, tuple[str, bytes]], dict[str, str | None]]:
     """Delivered files (mode, bytes) and the before-image digest of every touched path."""
     found = []
@@ -429,8 +441,9 @@ def _delivery(
         for patch, baseline in found:
             for path in patch.paths:
                 if path not in state:
-                    state[path] = baseline.get(path)
-                    before[path] = _hash(state[path][1]) if state[path] is not None else None
+                    kept = baseline.get(path)
+                    state[path] = (kept.mode, kept.read()) if kept else None
+                    before[path] = kept.sha256 if kept else None
             try:
                 state.update(patches.apply({path: state[path] for path in patch.paths}, patch))
             except patches.Mismatch as exc:
@@ -459,7 +472,7 @@ def _delivery(
                 )
             delivered[name] = ("100644", raw)
             existing = base.get(name)
-            before[name] = _hash(existing[1]) if existing is not None else None
+            before[name] = existing.sha256 if existing is not None else None
     return delivered, before
 
 
@@ -523,9 +536,7 @@ def _stages(
         same = [
             other
             for other in history
-            if records._record_bytes(other.run_directory / "record.json", ContractLimits())[0][
-                "source"
-            ]["sha256"]
+            if records._record_bytes(other.run_directory / "record.json")[0]["source"]["sha256"]
             == contract.source_digest
         ]
         observed: list[str] = []
@@ -629,7 +640,7 @@ def _test_results(report: dict | None) -> dict:
     result: dict[str, list[str]] = {}
 
     def visit(rows: list, prefix: str = "", depth: int = 0) -> None:
-        if not isinstance(rows, list) or len(rows) > 1000 or depth > 8:
+        if not isinstance(rows, list) or depth > 8:
             raise ContractError(
                 "Invalid reported test inventory.", code="check_subject_unavailable"
             )
@@ -776,7 +787,7 @@ def _factory(first: dict, definition: str) -> dict:
 
 
 def _base_descriptor(
-    base: dict[str, tuple[str, bytes]], before: dict[str, str | None], deleted: dict[str, str]
+    base: dict[str, _Kept], before: dict[str, str | None], deleted: dict[str, str]
 ) -> dict:
     digest = {"gitTree": git_tree(base)}
     descriptor: dict = {"name": "base"}
@@ -877,13 +888,11 @@ def export_package(record_path: Path, destination: Path, planned: str | None = N
     boundary.capture(result)
     try:
         documents = {
-            run.run_id: records._record_bytes(run.run_directory / "record.json", ContractLimits())[
-                0
-            ]
+            run.run_id: records._record_bytes(run.run_directory / "record.json")[0]
             for run in history
         }
-        bom_raw, dependencies, capability_bindings = _inventory(selected)
-        definition_raw = _json(definition([recorded(run) for run in selected], dependencies))
+        bom_raw, lock, capability_bindings = _inventory(selected)
+        definition_raw = _json(definition([recorded(run) for run in selected], lock))
         fingerprint = _hash(definition_raw)
         if planned is not None and fingerprint != planned:
             raise ContractError(
@@ -914,9 +923,8 @@ def export_package(record_path: Path, destination: Path, planned: str | None = N
             for path in sorted(before):
                 if before[path] is None:
                     continue
-                raw = (
-                    base[path][1] if path in base and _hash(base[path][1]) == before[path] else None
-                )
+                kept = base.get(path)
+                raw = kept.read() if kept and kept.sha256 == before[path] else None
                 if raw is None:
                     for run in selected:
                         entry = next(

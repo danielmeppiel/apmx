@@ -24,7 +24,6 @@ from pathlib import Path, PurePosixPath
 ENV_BUNDLE = "APMX_REPLAY_BUNDLE"
 CHANGE = "change.diff"
 ENV_INTERNAL = "APMX_INTERNAL_REPLAY"
-MAX_FILE = 16 * 1024 * 1024
 
 
 class ReplayRuntime:
@@ -92,9 +91,8 @@ def replay(bundle: Path, digest: str, workspace: Path) -> list[str]:
             raise ValueError(f"recorded output {path.name} is a symlink")
         if path.is_dir():
             continue
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
-            raise ValueError(f"recorded output {path.name} is not a bounded regular file")
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError(f"recorded output {path.name} is not a regular file")
         name = _relative(source, path)
         target = workspace
         for part in PurePosixPath(name).parts[:-1]:

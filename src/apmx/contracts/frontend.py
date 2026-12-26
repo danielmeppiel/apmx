@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import stat
@@ -22,6 +23,7 @@ from .models import (
     ContractError,
     ContractLimits,
     ContractSource,
+    FactoryPackages,
     FileEntry,
     LeafContract,
     LeafPlan,
@@ -141,9 +143,9 @@ def parse_contract(path: Path, *, limits: ContractLimits | None = None) -> LeafC
                 code="invalid_budget",
                 location=at("budget", "max_attempts"),
             )
-        if type(seconds) not in (int, float) or not 0 < seconds <= 86400:
+        if type(seconds) not in (int, float) or not 0 < seconds < math.inf:
             raise ContractError(
-                "budget.max_seconds must be a finite positive number, at most 86400.",
+                "budget.max_seconds must be a finite positive number.",
                 code="invalid_budget",
                 location=at("budget", "max_seconds"),
             )
@@ -153,10 +155,8 @@ def parse_contract(path: Path, *, limits: ContractLimits | None = None) -> LeafC
     needs = data.get("needs", [])
     if isinstance(needs, str):
         needs = [needs]
-    if not isinstance(needs, list) or len(needs) > min(16, limits.input_files):
-        raise ContractError(
-            "needs must be a scalar or a list of at most 16 files.", location=at("needs")
-        )
+    if not isinstance(needs, list):
+        raise ContractError("needs must be a file or a list of files.", location=at("needs"))
     paths = tuple(
         _fixed_path(value, at("needs", index), "needs") for index, value in enumerate(needs)
     )
@@ -166,10 +166,9 @@ def parse_contract(path: Path, *, limits: ContractLimits | None = None) -> LeafC
         )
     declared = data.get("produces")
     if isinstance(declared, list):
-        if not 1 <= len(declared) <= limits.output_files:
+        if not declared:
             raise ContractError(
-                f"produces must name between one and {limits.output_files} artifact files.",
-                location=at("produces"),
+                "produces must name at least one artifact file.", location=at("produces")
             )
         produces = tuple(
             _fixed_path(value, at("produces", index), "produces")
@@ -187,10 +186,8 @@ def parse_contract(path: Path, *, limits: ContractLimits | None = None) -> LeafC
     else:
         produces = _fixed_path(declared, at("produces"), "produces")
     verify = data.get("verify")
-    if not isinstance(verify, dict) or not 1 <= len(verify) <= min(8, limits.check_count):
-        raise ContractError(
-            "verify must name between one and eight string commands.", location=at("verify")
-        )
+    if not isinstance(verify, dict) or not verify:
+        raise ContractError("verify must name at least one string command.", location=at("verify"))
     checks = []
     for name, command in verify.items():
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
@@ -203,9 +200,9 @@ def parse_contract(path: Path, *, limits: ContractLimits | None = None) -> LeafC
             )
         checks.append(CheckSpec(name, command, at("verify", name)))
     imports = data.get("imports", [])
-    if not isinstance(imports, list) or len(imports) > limits.resource_files:
+    if not isinstance(imports, list):
         raise ContractError(
-            "imports must be a bounded list of installed package/context names.",
+            "imports must be a list of installed package/context names.",
             location=at("imports"),
         )
     for name in imports:
@@ -265,6 +262,7 @@ def plan_contract(
     source: ContractSource | None = None,
     imports_root: Path | None = None,
     apm_backend: Mapping[str, str] | None = None,
+    packages: FactoryPackages | None = None,
     deferred_inputs: tuple[str, ...] = (),
     input_bindings: tuple[RetainedInput, ...] = (),
     chain_outputs: tuple[str, ...] = (),
@@ -274,6 +272,7 @@ def plan_contract(
     """Resolve a bounded leaf using local reads only; no version/inference probe."""
     from ..runtime.registry import get_runtime_descriptor
     from ..runtime.utils import find_runtime_binary
+    from .factory_packages import factory_packages
     from .imports import read_lock, read_project_manifest, resolve_installed_skills
 
     limits = limits or ContractLimits()
@@ -333,7 +332,6 @@ def plan_contract(
             raise ContractError(
                 "Output overlaps supplied input, source, manifest or checks.", location=location
             )
-    size = 0
     supplied = tuple(binding.artifact.relative_path for binding in input_bindings)
     bound_names = {*deferred_inputs, *supplied}
     if len(bound_names) != len(deferred_inputs) + len(supplied) or not bound_names <= set(
@@ -346,7 +344,6 @@ def plan_contract(
 
     for binding in input_bindings:
         validate_binding(binding, root, limits)
-        size += binding.artifact.size
     for name in contract.needs:
         if name in deferred_inputs or name in supplied:
             continue
@@ -357,20 +354,13 @@ def plan_contract(
             if project_snapshot is not None and not _resource_name(name)
             else root
         )
-        info = _regular(
-            input_root / name, input_root, contract.locations.get("needs", source_location)
-        )
-        size += info.st_size
-        if info.st_size > limits.file_bytes or size > limits.input_bytes:
-            raise ContractError("Selected inputs exceed the byte limit.", code="input_limit")
-    if size > limits.input_bytes:
-        raise ContractError("Selected inputs exceed the byte limit.", code="input_limit")
+        _regular(input_root / name, input_root, contract.locations.get("needs", source_location))
     admit_caller_policy(root, limits=limits)
     _, _, manifest_digest = read_project_manifest(
         source_root, limits, allow_missing=source is None or source.package_ref is None
     )
     consumer, _, consumer_manifest_digest = read_project_manifest(root, limits, allow_missing=True)
-    consumer_lock, consumer_lock_digest = read_lock(root, limits)
+    consumer_lock, consumer_lock_digest = read_lock(root)
     if imports_root is None:
         has_consumer = bool(
             (consumer.dependencies or {}).get("apm")
@@ -384,7 +374,7 @@ def plan_contract(
     if source:
         from ..install.contract_source_validation import validate_source
 
-        validate_source(source, contract, limits=limits)
+        validate_source(source, contract)
     try:
         descriptor = get_runtime_descriptor(harness)
     except ValueError as exc:
@@ -409,6 +399,11 @@ def plan_contract(
     skills, lock_digest = resolve_installed_skills(
         contract, imports_root, import_package, limits=limits
     )
+    if packages is None:
+        packages = FactoryPackages()  # A folder's lock is the factory's own.
+        if source and source.package_ref is not None and lock_digest is not None:
+            lock, _ = read_lock(imports_root)
+            packages = factory_packages(lock, imports_root, source.root, skills, limits)
     return LeafPlan(
         contract=contract,
         project_root=root,
@@ -422,6 +417,7 @@ def plan_contract(
         source=source,
         evidence_root=root / ".apm" / "runs",
         imports_root=imports_root,
+        packages=packages,
         apm_backend=apm_backend or (source.apm_backend if source else None),
         consumer_manifest_digest=consumer_manifest_digest,
         consumer_lock_digest=consumer_lock_digest,

@@ -116,16 +116,6 @@ def test_required_ignored_input_is_an_explicit_error(tmp_path):
     assert failure.value.code == "excluded_input"
 
 
-def test_project_limits_are_not_the_explicit_input_limit(tmp_path):
-    plan = plan_at(tmp_path)
-    for index in range(20):
-        (tmp_path / f"source-{index}.py").write_text("value = 1\n")
-    assert len(workspace.inspect_workspace(plan)) >= 22
-    with pytest.raises(ContractError) as failure:
-        workspace.inspect_workspace(replace(plan, limits=replace(plan.limits, baseline_files=10)))
-    assert failure.value.code == "baseline_limit"
-
-
 def test_selected_symlink_and_nested_repository_refuse(tmp_path):
     if os.name == "nt":
         pytest.skip("Creating symlinks requires Windows privileges.")
@@ -221,15 +211,19 @@ def test_capture_stays_inside_consumer_subdirectory(tmp_path):
     assert not any(name.startswith("../") for name in names)
 
 
-def test_input_bytes_and_file_bytes_have_distinct_bounds(tmp_path):
-    plan = plan_at(tmp_path)
-    (tmp_path / "large.py").write_bytes(b"x" * 1024)
-    with pytest.raises(ContractError) as failure:
-        workspace.inspect_workspace(replace(plan, limits=replace(plan.limits, file_bytes=512)))
-    assert failure.value.code == "snapshot_file_limit"
-    with pytest.raises(ContractError) as failure:
-        workspace.inspect_workspace(replace(plan, limits=replace(plan.limits, baseline_bytes=1000)))
-    assert failure.value.code == "baseline_limit"
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no change time: files are read again")
+def test_an_unchanged_file_is_read_once_and_a_hidden_change_is_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "_SETTLED_NS", -1)
+    path = tmp_path / "file.txt"
+    path.write_text("before")
+    first = workspace._entry(tmp_path, "file.txt")
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace, "_open", lambda *_: pytest.fail("it was read again"))
+        assert workspace._entry(tmp_path, "file.txt") == first
+    times = path.stat()
+    path.write_text("hidden")  # the same size, and the old modification time below
+    os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+    assert workspace._entry(tmp_path, "file.txt").sha256 != first.sha256
 
 
 def test_submodule_refuses_without_materializing_its_source(tmp_path):

@@ -175,7 +175,8 @@ class CopilotRuntime:
                 "The attempt watchdog expired during native MCP inventory.", code="attempt_deadline"
             )
         # `-p` otherwise abandons running subagents 600 s after the main agent's last answer.
-        env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(remaining))
+        # Its timers can't hold more than 24 days.
+        env["COPILOT_TASK_WAIT_TIMEOUT_SECONDS"] = str(math.ceil(min(remaining, 2_000_000)))
         return ProcessRequest(
             argv=tuple(argv),
             cwd=snapshot.producer,
@@ -232,11 +233,11 @@ class CopilotRuntime:
                 return
             stdout.extend(chunk)
 
-        def refuse(*, operational: bool = False) -> ContractError:
+        def refuse(*, operational: bool = False, left: str = "") -> ContractError:
             return ContractError(
                 "Native merged MCP inventory could not be established safely. "
                 f"Check that the selected executable ({executable}) supports "
-                "'mcp list --json' and completes without lingering children. "
+                f"'mcp list --json' and leaves no program running.{left} "
                 "No producer was launched.",
                 code="native_mcp_inventory_failed" if operational else "native_mcp_unobservable",
                 outcome=Outcome.HALTED if operational else Outcome.UNPROVEN,
@@ -299,7 +300,8 @@ class CopilotRuntime:
                 or not observation.cleanup_confirmed
                 or observation.signals
             ):
-                raise refuse(operational=True)
+                left = process.left_running(observation, "Copilot command")
+                raise refuse(operational=True, left=left)
             if oversized:
                 raise refuse()
             names = parse_names()

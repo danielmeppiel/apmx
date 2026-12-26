@@ -70,16 +70,9 @@ def discover(root: Path, limits: ContractLimits) -> tuple[LeafContract, ...]:
     """Read ordinary source contracts, never installed or harness-managed context."""
     pending = [root]
     names = []
-    count = 0
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
-                count += 1
-                if count > limits.baseline_files:
-                    raise ContractError(
-                        "Contract discovery exceeds the entry limit; narrow the source.",
-                        code="graph_limit",
-                    )
                 if entry.name.casefold() in EXCLUDED:
                     continue
                 path = Path(entry.path)
@@ -91,11 +84,6 @@ def discover(root: Path, limits: ContractLimits) -> tuple[LeafContract, ...]:
                     pending.append(path)
                 elif entry.name.endswith(".contract.md"):
                     names.append(path)
-                    if len(names) > limits.chain_contracts:
-                        raise ContractError(
-                            f"At most {limits.chain_contracts} source contracts may be discovered.",
-                            code="graph_limit",
-                        )
     names.sort(key=lambda path: path.relative_to(root).as_posix())
     if len({path.relative_to(root).as_posix().casefold() for path in names}) != len(names):
         raise ContractError("Case-colliding contract sources.", code="source_collision")

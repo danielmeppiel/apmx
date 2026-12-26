@@ -19,6 +19,7 @@ from apmx.contracts.models import (
     BaselineSnapshot,
     CheckSpec,
     ContractError,
+    ContractLimits,
     LeafContract,
     LeafPlan,
     Outcome,
@@ -100,6 +101,7 @@ def _fake_adapter(
     plan: LeafPlan,
     *,
     produce: bool = True,
+    leaves: str = "",
     exit_code: int = 0,
     reported_exit_code: int | None = None,
     replayed: tuple[dict, ...] = (),
@@ -120,7 +122,7 @@ def _fake_adapter(
         }
     )
     code = (
-        "from pathlib import Path\n"
+        f"from pathlib import Path\n{leaves}\n"
         + ("Path('result.txt').write_bytes(Path('input.txt').read_bytes())\n" if produce else "")
         + "".join(f"print({json.dumps(item)!r}, flush=True)\n" for item in replayed)
         + f"print({event!r}, flush=True)\nprint({completed!r}, flush=True)\n"
@@ -266,23 +268,6 @@ def test_native_reported_failure_cannot_pass_on_os_exit_zero(
     assert record["native_reported_exit_code"] == 7
 
 
-@pytest.mark.parametrize("with_failure", [False, True])
-def test_per_check_timeout_remains_incomplete_without_root_stop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_failure: bool
-) -> None:
-    checks = ((_python_check("failed", "raise SystemExit(1)"),) if with_failure else ()) + (
-        _python_check("slow", "import time; time.sleep(30)"),
-    )
-    original = _plan(tmp_path, checks)
-    plan = replace(original, limits=replace(original.limits, check_seconds=0.2))
-    _fake_adapter(monkeypatch, plan)
-    result = engine.run_contract(plan, logger=ContractLogger(), allow_advisory=True)
-    assert result.outcome == (Outcome.REJECTED if with_failure else Outcome.UNPROVEN)
-    assert result.stop_reason is None
-    assert result.checks[-1].normalized == 2
-    assert result.checks[-1].process.stop_reason == "timeout"
-
-
 def test_lingering_check_child_is_an_operational_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -301,6 +286,36 @@ def test_lingering_check_child_is_an_operational_stop(
     assert result.outcome == Outcome.HALTED
     assert result.stop_reason == "lingering_children"
     assert result.checks[0].normalized == 2
+
+
+@pytest.mark.parametrize(("starter", "left"), [("check", True), ("agent", True), ("agent", False)])
+def test_a_program_left_running_is_named_and_stops_only_a_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    starter: str,
+    left: bool,
+) -> None:
+    leaves = (
+        "import subprocess,sys; subprocess.Popen([sys.executable,'-c',"
+        f"'import time; time.sleep(12)'],start_new_session={left})"
+    )
+    check = _python_check("leaves", leaves if starter == "check" else "pass")
+    plan = replace(_plan(tmp_path, (check,)), limits=ContractLimits(cleanup_seconds=1))
+    _fake_adapter(monkeypatch, plan, leaves=leaves if starter == "agent" else "")
+    result = engine.run_contract(plan, logger=ContractLogger(), allow_advisory=True)
+    stops = starter == "check"
+    assert result.outcome == (Outcome.HALTED if stops else Outcome.COMPLETE)
+    assert result.stop_reason == ("lingering_children" if stops else None)
+    assert [check.normalized for check in result.checks] == [2 if stops else 0]
+    record = json.loads((result.run_directory / "record.json").read_text(encoding="utf-8"))
+    observed = record["checks"][0]["process"] if starter == "check" else record["producer"]
+    output = capsys.readouterr()
+    text = " ".join((output.out + output.err).split())
+    assert f"The {starter} ended but left a program running: " in text
+    assert f"(process {observed['residual_group'][0]['pid']})" in text
+    assert (f"It still had the {starter}'s output open." in text) is left
+    assert ("APMX stopped it." in text) is not left
 
 
 def test_changed_plan_refuses_before_admission(

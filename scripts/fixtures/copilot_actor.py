@@ -110,7 +110,7 @@ def main():
         emit("assistant.message_start", messageId=phase, phase=phase, model="fixture-model")
         emit("assistant.message_delta", messageId=phase, deltaContent=text)
         emit("assistant.message", messageId=phase, content=text, phase=phase)
-    if mode not in {"halt", "linger"}:
+    if mode != "halt":
         if mode != "quiet":
             emit(
                 "tool.execution_start",

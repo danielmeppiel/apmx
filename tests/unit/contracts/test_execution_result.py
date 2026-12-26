@@ -205,8 +205,8 @@ def test_preparation_cleanup_failure_is_recorded_before_cli_success(
 def test_completion_requires_all_admitted_observations(tmp_path, monkeypatch, fault):
     original = records._record_bytes
 
-    def corrupted(path, limits):
-        data, digest = original(path, limits)
+    def corrupted(path):
+        data, digest = original(path)
         if data.get("phase") == "finished":
             if fault == "producer":
                 data["producer"]["cleanup_confirmed"] = False
@@ -312,8 +312,8 @@ def test_chain_finalization_refuses_incoherent_completion(tmp_path, monkeypatch,
     monkeypatch.setattr(records.ChainStore, "finish_chain", corrupted)
     read = records._record_bytes
 
-    def corrupted_record(path, limits):
-        data, digest = read(path, limits)
+    def corrupted_record(path):
+        data, digest = read(path)
         if fault == "record" and data["schema"] == records.CHAIN_SCHEMA:
             data["execution"] = {"name": "UNKNOWN", "exit_code": 0}
         return data, digest

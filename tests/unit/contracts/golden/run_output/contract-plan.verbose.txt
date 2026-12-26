@@ -5,7 +5,7 @@ first   needs notes.md -> produces first.json, second.json
 
 Nothing ran. Run it with:  apmx first.contract.md --model fixture-model --allow-host-access
 Runs are local and not sandboxed; APMX does not cap model charges.
-    Time limits: run 1200s; each check 180s
+    Time limit: only a budget in the contract, if it has one
     Complete execution returns COMPLETE (0); this does not certify isolation.
     Source: first.contract.md
     Requested model: fixture-model

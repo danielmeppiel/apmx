@@ -308,8 +308,18 @@ def test_a_forgotten_background_command_does_not_skip_the_checks(tmp_path, budge
     code, output = team.run()
     assert code == 0, output
     assert team.record()["producer"]["residual_group"]
+    assert "APMX stopped it." in " ".join(output.split())
     linger = team.seen()["linger"]
     assert linger == "3600" if not budget else 0 < int(linger) <= 25
+
+
+def test_a_program_that_leaves_the_agents_group_is_named_and_the_checks_run(tmp_path) -> None:
+    leave = "import subprocess; subprocess.Popen(['sleep', '20'], start_new_session=True)"
+    team = Team(tmp_path, [GOOD, ["shell", f'python3 -c "{leave}"']])
+    code, output = team.run()
+    assert code == 0, output
+    assert team.record()["producer"]["residual_group"][0]["name"] == "sleep"
+    assert "The agent ended but left a program running: sleep" in " ".join(output.split())
 
 
 FORGE = """

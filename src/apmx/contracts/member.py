@@ -52,6 +52,7 @@ ARGUMENT_BYTES = 128 * 1024 - 1
 MAIL_ROOM = 24 * 1024
 TAIL = 2000
 STOP_SECONDS = 6
+CHECK_SECONDS = 180
 UNKNOWN = "unknown"
 UNUSABLE = member_agent.UNUSABLE
 RULES = """\
@@ -395,7 +396,7 @@ class Member:
             return None
         if not root.is_relative_to(self.base):
             raise _refuse("A member's factory lies in its repository, or comes with --from.")
-        return ContractSource(root, ".", package_hash=source_hash(root, limits), imports_root=root)
+        return ContractSource(root, ".", package_hash=source_hash(root), imports_root=root)
 
     def admit(self, contracts: tuple[LeafContract, ...]) -> None:
         if len(contracts) != 1 or len(contracts[0].outputs) != 1:
@@ -727,7 +728,7 @@ class Seat:
         """Answer the hooks and `post` while the agent's process runs, at most this long."""
         checks = len(self.plan.contract.checks)
         # Waiting for an answer must leave time for the checks: they share the attempt's end.
-        kept = min(seconds / 2, 60 + checks * self.plan.limits.check_seconds)
+        kept = min(seconds / 2, 60 + checks * CHECK_SECONDS)
         self.mail.leave_at = time.monotonic() + seconds - kept
         self.mail.working = subagents.working
         with self.mail.serve():
@@ -812,7 +813,7 @@ class Seat:
                 raise
             return None, str(exc)
         snapshot, produces = replace(self.snapshot, producer=place), self.plan.contract.produces
-        return capture_output(snapshot, produces, self.run, self.plan.limits), ""
+        return capture_output(snapshot, produces, self.run), ""
 
     def finish(self, producer: ProcessObservation | None, completed: bool) -> tuple[dict, str]:
         """What happened to the mail, and a warning if Copilot was not seen to run the hooks."""

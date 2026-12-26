@@ -61,6 +61,7 @@ jobs:
     with:
       factory: tests/fixtures/run-workflow-branch
       branch: apmx-selftest/branch-${{ github.run_id }}
+      timeout-minutes: 30
 
   verify:
     needs: [prepare, branch]

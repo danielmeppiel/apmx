@@ -114,9 +114,9 @@ def test_factory_reader_refuses_external_children_before_reading(
     result.record_path.write_text(json.dumps(data))
     original = records._record_bytes
 
-    def read(path: Path, limits):
+    def read(path: Path):
         assert path.parent != external, "Untrusted child escaped the invocation."
-        return original(path, limits)
+        return original(path)
 
     monkeypatch.setattr(records, "_record_bytes", read)
     with pytest.raises(ContractError):

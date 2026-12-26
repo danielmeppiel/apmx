@@ -1,14 +1,16 @@
 """Bounded POSIX process-group observation for native contract attempts."""
 
 import contextlib
+import math
 import os
 import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from apmx.utils.git_env import get_git_executable, git_long_paths_args
@@ -23,6 +25,10 @@ from .models import (
     ProcessRequest,
     StartedSink,
 )
+
+OUTPUT_HELD = "an unnamed program has the output"
+# After the wait, a pipe that was read this often without an end isn't just a full buffer.
+DRAIN_READS = 32
 
 
 def post_exit_grace(cleanup_seconds: float) -> float:
@@ -39,6 +45,21 @@ def _group_exists(pgid: int) -> bool:
         # POSIX EPERM proves existence, not termination or signal authority.
         return True
     return True
+
+
+def _outlives_leader(pgid: int) -> bool:
+    """Is the group of a leader that was already reaped still there?
+
+    The system gives a group's number to a new process only when the group is empty. So a
+    process with this number means that the group is gone and the number is someone else's.
+    """
+    try:
+        os.kill(pgid, 0)
+    except ProcessLookupError:
+        return _group_exists(pgid)
+    except PermissionError:
+        pass
+    return False
 
 
 def _signal_group(pgid: int, selected: signal.Signals) -> None:
@@ -105,6 +126,88 @@ def _observe_group(pgid: int, timeout_seconds: float) -> tuple[dict[str, object]
     return tuple(identities)
 
 
+def _output_holders(descriptors: Iterable[int]) -> list[dict[str, object]]:
+    """Name the programs at the other end of these pipes, as far as the system tells."""
+    found: list[dict[str, object]] = []
+    if sys.platform == "linux":
+        wanted = {f"pipe:[{os.fstat(descriptor).st_ino}]" for descriptor in descriptors}
+        for entry in Path("/proc").glob("[0-9]*"):
+            if int(entry.name) == os.getpid():
+                continue
+            # Processes and their files may go away while they are looked at.
+            with contextlib.suppress(OSError):
+                for link in list((entry / "fd").iterdir()):
+                    target = None
+                    with contextlib.suppress(OSError):
+                        target = os.readlink(link)
+                    if target in wanted:
+                        name = (entry / "comm").read_text(encoding="utf-8", errors="replace")
+                        pid = int(entry.name)
+                        found.append({"pid": pid, "pgid": os.getpgid(pid), "name": name.strip()})
+                        break
+    elif sys.platform == "darwin":
+        try:
+            listed = subprocess.run(
+                (shutil.which("lsof") or "/usr/sbin/lsof", "-nPw", "+c0", "-F", "pgcfdn"),
+                capture_output=True,
+                check=False,
+                timeout=5,
+                env=external_process_env(),
+            ).stdout.decode("utf-8", errors="replace")
+        except (OSError, subprocess.TimeoutExpired):
+            listed = ""
+        numbers = {str(descriptor) for descriptor in descriptors}
+        others: list[tuple[str, dict[str, object]]] = []
+        ends: set[str] = set()
+        process: dict[str, object] = {}
+        descriptor = ""
+        for line in listed.splitlines():
+            kind, value = line[:1], line[1:]
+            if kind == "p":
+                process = {"pid": int(value)}
+            elif kind == "g":
+                process["pgid"] = int(value)
+            elif kind == "c":
+                process["name"] = value[:128]
+            elif kind == "f":
+                descriptor = value
+            elif kind == "d" and process["pid"] != os.getpid():
+                others.append((value, process))
+            elif kind == "n" and process["pid"] == os.getpid() and descriptor in numbers:
+                ends.add(value.removeprefix("->"))
+        for device, process in others:
+            if device in ends and process not in found:
+                found.append(process)
+    return found[:128] or [{"inspection": OUTPUT_HELD}]
+
+
+def describe_leftovers(observation: ProcessObservation, starter: str) -> tuple[str, bool]:
+    """Say what the starter left running, and whether it still runs."""
+    inside, outside = [], []
+    for item in observation.residual_group:
+        left = item.get("pgid", observation.pgid) != observation.pgid
+        (outside if left or item.get("inspection") == OUTPUT_HELD else inside).append(item)
+    items = outside or inside
+    names = [f"{item['name']} (process {item['pid']})" for item in items if "pid" in item]
+    # A program chooses its own name.
+    names = ["".join(c if c.isprintable() else "?" for c in name) for name in names]
+    many = len(names) > 1
+    text = f"The {starter} ended but left {'programs' if many else 'a program'} running"
+    text += f": {', '.join(names)}. " if names else ". "
+    if outside:
+        return text + f"{'They' if many else 'It'} still had the {starter}'s output open.", True
+    if observation.cleanup_confirmed:
+        return text + f"APMX stopped {'them' if many else 'it'}.", False
+    return text + f"{'They' if many else 'It'} may still run.", True
+
+
+def left_running(observation: ProcessObservation, starter: str) -> str:
+    """What an error message has to add when a leftover is the reason."""
+    if observation.stop_reason != "lingering_children":
+        return ""
+    return f" {describe_leftovers(observation, starter)[0]}"
+
+
 def supervise_process(
     request: ProcessRequest,
     *,
@@ -115,7 +218,8 @@ def supervise_process(
 ) -> ProcessObservation:
     """Drain both pipes while bounding deadlines and original-group cleanup.
 
-    This cannot contain descendants that leave the original process group.
+    This cannot contain descendants that leave the original process group. If one keeps
+    the output open, it counts as a leftover too, but it is only named, never signalled.
     Callback failures propagate only after bounded cleanup has been attempted.
     """
     limits = limits or ContractLimits()
@@ -180,6 +284,31 @@ def _supervise_posix(
     leader_exited_at: float | None = None
     residual_group: tuple[dict[str, object], ...] = ()
     selector = selectors.DefaultSelector()
+    group_gone = False
+    late_reads = 0
+
+    def group_left() -> bool:
+        """Once the group is gone, its number may be someone else's: never use it again."""
+        nonlocal group_gone
+        if child.returncode is not None and not group_gone:
+            group_gone = not _outlives_leader(pgid)
+        return not group_gone
+
+    def send(selected: signal.Signals) -> None:
+        if group_left():
+            _signal_group(pgid, selected)
+            sent.append(selected.name)
+
+    def output_held() -> bool:
+        """With the group gone, does someone still have the output?
+
+        Then a pipe is open and either empty or endless.
+        """
+        nonlocal late_reads
+        if not selector.get_map():
+            return False
+        late_reads += 1
+        return late_reads > DRAIN_READS or not selector.select(timeout=0)
 
     def cancel() -> None:
         nonlocal stop_reason, stop_started
@@ -188,8 +317,7 @@ def _supervise_posix(
             stop_started = time.monotonic()
             if events is not None:
                 events.emit("stop_requested", reason=stop_reason)
-            _signal_group(pgid, signal.SIGTERM)
-            sent.append("SIGTERM")
+            send(signal.SIGTERM)
 
     try:
         for stream, pipe in (("stdout", child.stdout), ("stderr", child.stderr)):
@@ -210,9 +338,13 @@ def _supervise_posix(
                 now = time.monotonic()
                 native_logs.poll()
                 returncode = child.poll()
-                group_alive = _group_exists(pgid)
+                group_alive = group_left()
                 if returncode is not None and leader_exited_at is None:
                     leader_exited_at = now
+                waited = leader_exited_at is not None and (
+                    now - leader_exited_at >= post_exit_grace(limits.cleanup_seconds)
+                )
+                held = waited and not group_alive and output_held()
                 if now >= next_heartbeat and returncode is None and stop_started is None:
                     if events is not None:
                         events.emit("heartbeat", pid=child.pid)
@@ -220,14 +352,16 @@ def _supervise_posix(
                 if returncode is not None and not group_alive and not selector.get_map():
                     cleanup_confirmed = True
                     break
+                if held:
+                    # Nothing of ours is left to stop.
+                    stop_reason = stop_reason or "lingering_children"
+                    residual_group += tuple(_output_holders(list(selector.get_map())))
+                    cleanup_confirmed = True
+                    break
                 if stop_started is None:
                     if now - started >= request.timeout_seconds:
                         stop_reason = "timeout"
-                    elif (
-                        leader_exited_at is not None
-                        and group_alive
-                        and now - leader_exited_at >= post_exit_grace(limits.cleanup_seconds)
-                    ):
+                    elif waited and group_alive:
                         stop_reason = "lingering_children"
                     if stop_reason is not None:
                         stop_started = (
@@ -239,8 +373,7 @@ def _supervise_posix(
                             )
                         if events is not None:
                             events.emit("stop_requested", reason=stop_reason)
-                        _signal_group(pgid, signal.SIGTERM)
-                        sent.append("SIGTERM")
+                        send(signal.SIGTERM)
                 if stop_started is not None:
                     elapsed = now - stop_started
                     grace = (
@@ -250,11 +383,10 @@ def _supervise_posix(
                     )
                     kill_after = grace + (limits.cleanup_seconds - grace) / 2
                     if elapsed >= kill_after and "SIGKILL" not in sent:
-                        _signal_group(pgid, signal.SIGKILL)
-                        sent.append("SIGKILL")
+                        send(signal.SIGKILL)
                     if elapsed >= limits.cleanup_seconds:
                         child.poll()
-                        cleanup_confirmed = child.returncode is not None and not _group_exists(pgid)
+                        cleanup_confirmed = child.returncode is not None and not group_left()
                         break
                 for key, _ in selector.select(timeout=0.05):
                     try:
@@ -272,7 +404,8 @@ def _supervise_posix(
     finally:
         # An exception in a drain/record callback must not strand a child.
         if not cleanup_confirmed:
-            _signal_group(pgid, signal.SIGKILL)
+            if group_left():
+                _signal_group(pgid, signal.SIGKILL)
             remainder = (
                 limits.cleanup_seconds
                 if stop_started is None
@@ -287,10 +420,11 @@ def _supervise_posix(
     if interrupts and stop_reason != "cancelled":
         # Ctrl+C arrived after the last loop check; the observed cleanup still stands.
         stop_reason = "cancelled"
+        stop_started = time.monotonic()
         if events is not None:
             events.emit("stop_requested", reason=stop_reason)
     native_logs.finish()
-    if events is not None and stop_reason is not None:
+    if events is not None and stop_started is not None:
         events.emit("stop_observed", confirmed=cleanup_confirmed, reason=stop_reason)
     return ProcessObservation(
         child.returncode,
@@ -307,11 +441,10 @@ def _supervise_posix(
 def local_git(
     root: Path,
     *arguments: str,
-    maximum_bytes: int = 8 * 1024 * 1024,
     accepted_codes: tuple[int, ...] = (0,),
-    timeout_seconds: float = 30,
+    timeout_seconds: float = math.inf,
 ) -> bytes:
-    """Run a bounded local Git operation without inherited hooks or Git overrides."""
+    """Run a local Git operation without inherited hooks or Git overrides."""
     try:
         executable = get_git_executable()
     except FileNotFoundError as exc:
@@ -329,10 +462,7 @@ def local_git(
     errors = bytearray()
 
     def receive(stream: str, chunk: bytes) -> None:
-        destination = output if stream == "stdout" else errors
-        if len(destination) + len(chunk) > maximum_bytes:
-            raise ContractError("Local Git output exceeded its limit.", code="git_output_limit")
-        destination.extend(chunk)
+        (output if stream == "stdout" else errors).extend(chunk)
 
     observation = supervise_process(
         ProcessRequest(
@@ -372,7 +502,8 @@ def local_git(
         or not observation.cleanup_confirmed
     ):
         raise ContractError(
-            "Local Git baseline operation failed. Check Git and the project files.",
+            "Local Git baseline operation failed. Check Git and the project files."
+            + left_running(observation, "Git command"),
             code="baseline_git_failed",
         )
     return bytes(output)

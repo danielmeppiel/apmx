@@ -9,7 +9,8 @@ name: run.yml platform self-test
 # delivered commit on the base. The publish job pushes it to a throwaway
 # branch here, and the verify job runs the target's gate (`apmx audit` in
 # pull request mode, signature required) over that branch; an extra edit
-# must fail it.
+# must fail it. The package brings its own skills, so this is the whole way
+# of an ordinary factory package.
 #
 # Real platforms pass a GitHub App (target-app-client-id and
 # target-app-private-key, see examples/factory-platform) and deliver opens the
@@ -135,6 +136,8 @@ jobs:
           GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$RUNNER_TEMP/gate/event.json" \
             apmx audit --policy "$RUNNER_TEMP/gate/apm-policy.yml" | tee "$RUNNER_TEMP/gate/audit.txt"
           grep -q "^\[+\] Outputs       PR: " "$RUNNER_TEMP/gate/audit.txt"
+          grep -q "^\[+\] Dependencies  4 APM dependencies " "$RUNNER_TEMP/gate/audit.txt"
+          grep -q "^\[+\] Revocation    0 of 2 capabilities revoked" "$RUNNER_TEMP/gate/audit.txt"
           grep -q "^\[+\] Identity      signed by ${GITHUB_REPOSITORY}/.github/workflows/run.yml@.* at ${GITHUB_SHA:0:12}" "$RUNNER_TEMP/gate/audit.txt"
           grep -q "^\[+\] VALID   (authenticated: " "$RUNNER_TEMP/gate/audit.txt"
       - name: An edit on top of the delivery fails the gate
@@ -153,6 +156,7 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/gate/edited.txt"
           test "$code" = 1
+          grep -q "^\[x\] Not a factory delivery: " "$RUNNER_TEMP/gate/edited.txt"
 
   cleanup:
     needs: [platform, publish, verify]

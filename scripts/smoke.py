@@ -632,12 +632,12 @@ def require_actor_transcript(transcript: str, mode: str) -> None:
         )
         finished = transcript.count("Hermetic fixture finished.")
         require(
-            finished == (0 if mode in {"halt", "linger"} else 1),
+            finished == (0 if mode == "halt" else 1),
             "Public completion event did not match fixture output behavior",
         )
     view_starts = transcript.count("Tool started: view")
     require(
-        view_starts == (0 if mode in {"halt", "linger", "quiet"} else 1),
+        view_starts == (0 if mode in {"halt", "quiet"} else 1),
         "Input tool progress did not match fixture output behavior",
     )
     require(
@@ -915,7 +915,7 @@ def _run_case(
             Path(env["APMX_CHILD_STOP"]).write_text("fixture cleanup after observation\n", encoding="ascii")
     outcome_code, outcome = {
         "pass": (0, "COMPLETE"), "reject": (20, "REJECTED"), "halt": (22, "HALTED"),
-        "quiet": (0, "COMPLETE"), "linger": (22, "HALTED"),
+        "quiet": (0, "COMPLETE"), "linger": (0, "COMPLETE"),
     }[mode]
     code = 23 if mixed_imports and outcome == "COMPLETE" else outcome_code
     require(
@@ -943,12 +943,13 @@ def _run_case(
     require(0 <= record["producer"]["elapsed_seconds"] < 90, "Producer execution was not bounded")
     require(record["producer"]["returncode"] == (7 if mode == "halt" else 0), "Native process exit")
     require(record["native_reported_exit_code"] == (7 if mode == "halt" else 0), "Native envelope exit")
-    if mode in {"halt", "linger"}:
+    if mode == "linger":
+        require(record["producer"]["stop_reason"] is None, "A stopped leftover must not stop the run")
+        require(bool(record["producer"]["residual_group"]), "The leftover was not recorded")
+    if mode == "halt":
         require(bool(record["result"]["stop_reason"]), "Operational halt needs a stop reason")
         require(record["result"]["checks"] == [], "Failed producer must not run checks")
         require(record["artifact"] is None, "Failed producer must not capture an earlier artifact")
-        if mode == "linger":
-            require(record["producer"]["stop_reason"] == "lingering_children", "Missing lingering-child stop")
     else:
         require(record["result"]["stop_reason"] is None, "Unexpected operational stop")
         artifact = Path(record["artifact"]["path"])

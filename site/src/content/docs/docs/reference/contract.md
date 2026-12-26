@@ -30,7 +30,7 @@ out (Checks, Deliverables).
 | **Assignment** | `needs` | no (default none) | One path or a list of up to 16 fixed relative paths. No globs; nothing under `.git`, `.apm` or `apm_modules`; no case collisions. | Your intent, each time: the files the agent starts from. Your intent (`request.md` in the examples, by convention) and checked files from earlier contracts. A need another contract produces becomes a handoff. |
 | **Role** | Markdown body | yes | Non-empty text. | How it works, every time: behavior and standards, constant on every run. Sent to the agent. |
 | **Dependencies** | `imports` | no | A list of up to 256 names of installed APM packages. Not paths, not versions; no duplicates, compared without case. | What it can use. APMX activates only skills and instructions from these packages (see [below](#dependencies-imports)). |
-| **Budget** | `budget` | no | Exactly `max_attempts` (integer, 1 to 16) and `max_seconds` (more than 0, at most 86400). | What the job may spend; today attempts and time are enforced, cost is not capped. |
+| **Budget** | `budget` | no | Exactly `max_attempts` (integer, 1 to 16) and `max_seconds` (more than 0). | What the job may spend; today attempts and time are enforced, cost is not capped. |
 | **Checks** | `verify` | yes | A mapping of 1 to 8 checks: name to a non-empty command string. | How the work is judged. Run by APMX, outside the agent. |
 | **Deliverables** | `produces` | yes | One path or a list of 1 to 16 non-overlapping fixed relative paths. | What it hands back: the files the agent must write. |
 
@@ -48,25 +48,34 @@ Any other key is an error: `Unknown contract field: <key>.`
 - **Names** match `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`.
 - **Commands** run on the host, from `PATH` (for example `python3`), outside
   the agent's conversation.
-- **Time:** each check may run for 180 seconds.
+- **Time:** as long as it needs, or until the `budget` ends.
 - **Exit codes:**
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | pass |
 | 1 | reject: REJECTED, retryable under a budget |
-| anything else, a timeout, or not cleaned up | not a pass: UNPROVEN, not retried |
+| anything else, or a timeout | not a pass: UNPROVEN, not retried |
+| any, but a program it started is left running | not a pass: the run ends as HALTED, not retried |
 
-- **Programs a check starts:** stop them before the check ends. APMX looks for
-  leftovers only in the check's own process group. A program that leaves the group,
-  such as a server that becomes a daemon, may keep running, and the receipt doesn't
-  say so. The same goes for programs the agent starts. In `run.yml`'s check job
-  everything ends with the check.
+- **Programs a check starts:** stop them before the check ends. APMX waits 4 seconds
+  for leftovers. Then the check doesn't pass, and the message names them. APMX stops
+  those in the check's own process group. It doesn't stop a program that left the group,
+  such as a server that became a daemon, and notices it only if it still has the check's
+  output open. APMX then closes that output. The program may end when it writes its next
+  line; if it runs on, you have to stop it. If its output goes elsewhere, nothing says
+  that it runs, not even the receipt. In `run.yml`'s check job everything ends with the
+  check.
+- **Programs the agent starts:** the same, but the run goes on. A warning names them, and
+  the checks run on the work as it was when APMX captured it, before the first check. What
+  the program writes to the agent's files later doesn't count, but it can still disturb a
+  check that is running, for example by holding a port.
 
 ## Budget
 
-Without `budget`: one attempt, at most 1200 seconds per attempt and 180
-seconds per check. With `--member` neither the attempts nor their time are limited.
+Without `budget`: one attempt, with no time limit. APMX sets none of its own; on
+GitHub's machines a job ends after 6 hours. With `--member` the attempts aren't
+limited either.
 
 With `budget`:
 
@@ -79,11 +88,6 @@ With `budget`:
 
 Cost is not capped: run records carry `spend_cap: "unavailable"`.
 
-## Output limits
-
-Each declared output may be at most 4 MiB, and all outputs together at most
-16 MiB.
-
 ## Factory layout
 
 A factory is a directory. APMX finds every `*.contract.md` under it,
@@ -91,7 +95,6 @@ recursively, and skips `.git`, `.apm`, `apm_modules`, `.venv`, `venv`,
 `node_modules`, `__pycache__`, `.agents`, `.github`, `.claude`, `.copilot`,
 `.codex`, `.cursor`, `.opencode`, `vendor`, `dist`, `build` and caches.
 
-- At most 64 contracts.
 - Symlinks are refused.
 - Order and handoffs come from the file names in `needs` and `produces`.
   There is no pipeline file.
