@@ -1,13 +1,19 @@
 name: Site
 
-# Builds the APMX site in site/ and fails on build errors or broken internal
-# links. Deploys to GitHub Pages only from main.
+# The public site is built from the commit named in PUBLISHED, never from main itself.
+# So merging a change for the next version doesn't change it. To change the site, see
+# "The website" in build/README.md.
+#
+# Pull requests build two sites and publish neither: their own content, and the
+# content that would be public after the merge.
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/site.yml"]
+    paths: [".github/workflows/site.yml"]
   pull_request:
     paths: ["site/**", ".github/workflows/site.yml"]
+  schedule:
+    - cron: "17 6 * * *"   # fails while the site isn't that of the newest release
   workflow_dispatch:
 
 permissions:
@@ -17,24 +23,71 @@ concurrency:
   group: site-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  PUBLISHED: 73fad3eb611a7294174098288a553381d43970c4
+
 jobs:
-  build:
+  own:
+    name: this branch's own site
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check-links
+
+  published:
+    name: the published site
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Take the published commit, if it fits the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stop() { echo "::error::$1 See \"The website\" in build/README.md."; exit 1; }
+          release=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          git merge-base --is-ancestor "$PUBLISHED" HEAD ||
+            stop "PUBLISHED isn't part of this branch, so nobody reviewed it here."
+          git merge-base --is-ancestor "$release" "$PUBLISHED" ||
+            stop "$release is published, but the site is still that of an older version."
+          git diff --quiet "$release" "$PUBLISHED" -- src .github/workflows/run.yml .github/actions ||
+            stop "PUBLISHED holds code that $release doesn't have, so its pages can, too."
+          if git grep -nE 'workflow_sha: "?0{40}|sha256: "?0{64}' "$PUBLISHED" -- site README.md docs examples; then
+            stop "PUBLISHED still holds placeholders instead of the release's commit and digests."
+          fi
+          echo "The site of $release, at $PUBLISHED. Changed since the release:"
+          git --no-pager diff --stat "$release" "$PUBLISHED"
+          git switch --quiet --detach "$PUBLISHED"
       - name: Build, check internal links, upload the Pages artifact
         uses: withastro/action@3eafd002e65cc31b4f0eae0bb05450d521562247 # v6.1.3
         with:
           path: site
           node-version: "24"
-          build-cmd: npm run build && npm run check-links
+          cache: "false"   # nothing built from other content may get in
+          # Links to files on main lead to the same files at the published commit.
+          build-cmd: |
+            npm run build
+            find dist -name '*.html' -exec sed -i -E "s#(href=\"https://github.com/danielmeppiel/apmx/(blob|tree))/main/#\1/$PUBLISHED/#g" {} +
+            npm run check-links
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule'
+    needs: published
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -397,3 +397,33 @@ actionlint .github/workflows/*.yml
 ```
 
 Those checks are not evidence of a functional frozen application build.
+
+## The website
+
+The [website](https://danielmeppiel.github.io/apmx/) is built from one commit,
+`PUBLISHED` in `.github/workflows/site.yml`: the newest release and reviewed
+corrections to its pages. Merging anything else into `main` doesn't change it.
+
+One pull request changes the site. **After a release** it starts from the tag, because the
+tagged commit still holds placeholders for its own commit and digests. **For a
+correction** it starts from `PUBLISHED`, so nothing unreleased comes along.
+
+```sh
+git fetch origin
+git checkout --no-track -b docs/site-v0.9.1 v0.9.1      # for a correction: the commit in PUBLISHED
+# put in the release's commit and digests, or correct the text; then commit
+online=$(git rev-parse HEAD)
+git merge origin/main
+perl -pi -e "s/^  PUBLISHED: \w+/  PUBLISHED: $online/" .github/workflows/site.yml
+git commit -am "site: publish v0.9.1"
+git push origin HEAD:refs/heads/docs/site-v0.9.1
+```
+
+Merge it with a merge commit; a squash or rebase would drop the published commit
+from `main`, and the site then refuses to build. The correction reaches `main` with the
+same pull request.
+
+The job *the published site* builds what will be public. It refuses a commit that isn't
+part of the branch, that isn't based on the newest release, that holds other code than
+that release, or that still holds placeholders. It also runs once a day and fails until the
+site is that of the newest release.
