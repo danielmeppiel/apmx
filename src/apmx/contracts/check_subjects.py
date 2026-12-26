@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .models import ContractError, ContractLimits
 from .process import local_git
+from .stream import SUBJECT_REPORT
 from .workspace import _path, _read
 
 REPORT_SCHEMAS = frozenset({"software-factory-document/2", "software-factory-check/1"})
@@ -32,14 +33,19 @@ def _object(pairs: list[tuple[str, object]]) -> dict:
 
 
 def read_report(transcript: str, check_name: str) -> dict | None:
-    """Only the logger's exact checker/stdout attribution can supply this profile."""
+    """Only the logger's exact checker/stdout attribution can supply this profile.
+
+    None: the check printed no report. One that it printed, but that isn't here
+    completely, is refused: APMX noted it when it arrived.
+    """
     prefix = f"  Check {check_name} (untrusted) > "
     reports = []
-    for line in transcript.splitlines():
+    lines = transcript.splitlines()
+    for line in lines:
         if not line.startswith(prefix):
             continue
         text = line[len(prefix) :]
-        if not text.startswith("{") or "software-factory-" not in text:
+        if not text.startswith("{") or not SUBJECT_REPORT.search(text.encode()):
             continue
         try:
             report = json.loads(text, object_pairs_hook=_object)
@@ -52,6 +58,8 @@ def read_report(transcript: str, check_name: str) -> dict | None:
         reports.append(report)
     if len(reports) > 1:
         raise _refuse("Multiple reports cannot identify one checker invocation unambiguously.")
+    if not reports and f"[i] Check {check_name} printed a subject report." in lines:
+        raise _refuse("The check printed a subject report, but it was too long to be kept.")
     return reports[0] if reports else None
 
 
