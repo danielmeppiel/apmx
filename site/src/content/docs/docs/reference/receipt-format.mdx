@@ -5,8 +5,9 @@ description: Layout, encoding and predicates of receipt.intoto.jsonl, the factor
 
 import { Badge, FileTree } from '@astrojs/starlight/components';
 
-The format is the same since v0.7.1; v0.9.0 adds `subagents`, `member` and a
-`harness` that can be null. For what a receipt
+After v0.9.1 the format is new: the statements name one list of all changes instead of
+every file. An older `apmx audit` can't read it, nor can this one read older receipts. For
+what a receipt
 means, see [the receipt](/apmx/docs/receipt/).
 
 ## Files and location
@@ -41,7 +42,8 @@ directory for `--from` and `apmx check --from`. `<id>` is
 
 `evidence/sha256/<hex>` holds the list of changes, the definition, inputs, before-images, stage
 outputs, transcripts, rejected attempts, checker files and raw check reports,
-each named by its SHA-256. A structural `apmx audit` needs only the list, but
+each named by its SHA-256. Without the list `apmx audit` is INCOMPLETE; without the other
+files it warns and can't check them.
 `apmx check` needs it, and the trusted signer refuses to sign unless the
 audit reports complete evidence (`facts.evidence` is `complete`).
 
@@ -101,14 +103,15 @@ Predicate type `https://slsa.dev/provenance/v1`.
 `produces`, `checks`, `resources` (every `checks/` file with its path, SHA-256
 and size), `capabilities` (the selected skills and instructions, each with its
 kind and source path), `budget` and
-`selectionSchema`; up to v0.9.0 also `limits`. `resolvedDependencies` are the APM lock entries, including
-the factory package itself.
+`selectionSchema`; up to v0.9.1 also `limits`. `resolvedDependencies` are the entries of the APM
+lock that the factory uses, including the factory package itself. Up to v0.9.1 they were all
+entries. The run's whole lock is in the provenance, and the inventory lists all its packages.
 
 The **definition digest** is the SHA-256 of this canonical JSON with a final
 newline. It does not include the harness, the model, clocks, paths or the
 package label, so the same factory has the same digest on Copilot CLI and
-OpenCode. If the project a package runs in has APM packages of its own, they are in
-`resolvedDependencies` too, and the digest holds for that project only.
+OpenCode. [What the factory uses](/apmx/docs/manage-policy/#one-number-for-many-projects)
+explains which packages count.
 [`--plan` prints it before a run](/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 
 ## Check results

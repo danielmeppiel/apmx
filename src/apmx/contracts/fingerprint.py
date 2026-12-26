@@ -4,16 +4,18 @@ It is the definition digest that a finished run's receipt has. Both come from
 ``evidence.definition``: here with the plan's facts, there with the record's.
 """
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..deps.lockfile import LockFile
 from ..utils.github_host import is_full_commit_sha
 from . import evidence, records
-from .imports import read_lock, read_project_manifest
+from .factory_packages import plain
+from .imports import read_lock
 from .models import ContractError, FileEntry, LeafPlan
 from .workspace import SELECTION_SCHEMA
+
+Stages = tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]
 
 
 @dataclass(frozen=True)
@@ -23,20 +25,12 @@ class Fingerprint:
     package: bool = False
     files: tuple[str, ...] = ()  # the project's own files that decide it
     packages: tuple[str, ...] = ()
+    shared: tuple[str, ...] = ()  # those of them that the project brings, too
+    others: tuple[str, ...] = ()  # the project's packages that are not in it
+    unclear: str = ""  # why APMX can't tell them all apart, so that more of them are in it
 
 
-def _plain(name: str) -> str:
-    """A name with its spaces and unusual characters escaped: no name can look like a line."""
-    return re.sub(
-        r"[^A-Za-z0-9._/@#+:=-]",
-        lambda found: "".join(
-            f"\\x{byte:02x}" for byte in found[0].encode("utf-8", "surrogateescape")
-        ),
-        name,
-    )
-
-
-def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Fingerprint:
+def planned(stages: Stages) -> Fingerprint:
     """The fingerprint of these admitted contracts, in the order in which they run."""
     first = stages[0][0]
     source = first.source
@@ -66,20 +60,35 @@ def planned(stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...]) -> Finge
         baseline = {"files": inventory, "selection_schema": SELECTION_SCHEMA}
         facts = records._json_value({**records.plan_facts(plan), "baseline": baseline})
         entries.append((plan.contract, facts))
-    dependencies = evidence.lock_dependencies(lock) if lock else []
+    everything = {dep.get_unique_key() for dep in lock.get_all_dependencies()} if lock else set()
+    splits = [plan.packages for plan, _ in stages]
+    unclear = next((split.doubt for split in splits if split.doubt), "")
+    used = everything if any(split.keys is None for split in splits) else set()
+    used = used.union(*(split.keys or () for split in splits))
     kept, _ = read_lock(first.project_root)
-    files, packages = _project(stages, package, kept, lock)
+    shared = {key for split in splits for key in split.shared}
+    if package and kept:  # Its lock decides what a branch or a tag stands for.
+        shared |= {
+            key
+            for key in used
+            if kept.get_dependency(key)
+            and not is_full_commit_sha(lock.get_dependency(key).resolved_ref or "")
+        }
+    doubts = _doubts(stages, imports_root / "apm_modules", kept, lock, used)
+    if unclear and not first.apm_backend:
+        doubts += (f"{unclear}. Run apm install in this project.",)
     return Fingerprint(
-        evidence.digest(evidence.definition(entries, dependencies)),
-        _doubts(first, imports_root / "apm_modules", kept, lock),
+        evidence.digest(evidence.definition(entries, lock)),
+        doubts,
         package,
-        files,
-        packages,
+        _files(stages, package, bool(shared), lock),
+        *(tuple(map(plain, sorted(keys))) for keys in (used, shared, everything - used)),
+        unclear if shared else "",
     )
 
 
 def _doubts(
-    first: LeafPlan, modules: Path, kept: LockFile | None, lock: LockFile | None
+    stages: Stages, modules: Path, kept: LockFile | None, lock: LockFile | None, used: set[str]
 ) -> tuple[str, ...]:
     """What isn't fixed by a commit: a later run can resolve it to something else."""
     found = []
@@ -87,54 +96,46 @@ def _doubts(
     roots = {dep.to_dependency_ref().get_install_path(modules) for dep in dependencies}
     for dep in dependencies:
         key, ref = dep.get_unique_key(), dep.resolved_ref or ""
-        name = _plain(key)
+        name = plain(key)
+        if key not in used:
+            continue
         if dep.source == "local":
-            found.append(f"{_plain(dep.name or key)} is a local folder, which has no commit.")
+            found.append(f"{plain(dep.name or key)} is a local folder, which has no commit.")
         elif dep.source == "registry":
             found.append(f"{name} is from a registry. Registry packages have no number yet.")
         elif not is_full_commit_sha(ref) and not (kept and kept.get_dependency(key)):
-            commit = _plain(dep.resolved_commit or "")
+            commit = plain(dep.resolved_commit or "")
             advice = (
                 f"use {name}#{commit}"
                 if dep.depth == 1
                 else "ask the package's author to name it, or lock it in your project"
             )
             found.append(
-                f"{name}{'#' if ref else ''}{_plain(ref)} isn't a full commit, so it can move. "
+                f"{name}{'#' if ref else ''}{plain(ref)} isn't a full commit, so it can move. "
                 f"It is {commit} now: {advice}."
             )
-    if not first.apm_backend:
-        for skill in first.imported_skills:
+    if not stages[0][0].apm_backend:
+        for skill in dict.fromkeys(skill for plan, _ in stages for skill in plan.imported_skills):
             owners = [path for path in roots if skill.source_path.is_relative_to(path)]
             root = max(owners, key=lambda path: len(path.parts))
             inside = any(path != root and path.is_relative_to(root) for path in roots)
             if inside and not skill.managed_metadata:
-                found.append(f"{_plain(skill.name)} was installed by another version of APM.")
+                found.append(f"{plain(skill.name)} was installed by another version of APM.")
     return tuple(found)
 
 
-def _project(
-    stages: tuple[tuple[LeafPlan, tuple[FileEntry, ...]], ...],
-    package: bool,
-    kept: LockFile | None,
-    lock: LockFile | None,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The files of the project that decide the fingerprint, and the packages they bring."""
-    first = stages[0][0]
-    root = first.project_root
+def _files(stages: Stages, package: bool, shared: bool, lock: LockFile | None) -> tuple[str, ...]:
+    """The files of the project that decide the fingerprint."""
+    root = stages[0][0].project_root
     names = set()
-    if first.source is None:
+    if not package:
         for plan, inventory in stages:
-            names.add(plan.contract.path.relative_to(root).as_posix())
+            if plan.source is None:
+                names.add(plan.contract.path.relative_to(root).as_posix())
             names |= {
                 item.relative_path for item in inventory if item.relative_path.startswith("checks/")
             }
-    manifest, _, _ = read_project_manifest(root, first.limits, allow_missing=True)
-    declared = any(
-        (section or {}).get("apm") for section in (manifest.dependencies, manifest.dev_dependencies)
-    )
-    if not kept and not (package and declared):
-        return tuple(map(_plain, sorted(names))), ()
-    names |= {name for name in ("apm.yml", "apm.lock.yaml", "apm.lock") if (root / name).exists()}
-    packages = (dep.get_unique_key() for dep in lock.get_all_dependencies()) if lock else ()
-    return tuple(map(_plain, sorted(names))), tuple(map(_plain, sorted(packages)))
+    if shared if package else lock:
+        manifests = ("apm.yml", "apm.lock.yaml", "apm.lock")
+        names |= {name for name in manifests if (root / name).exists()}
+    return tuple(map(plain, sorted(names)))

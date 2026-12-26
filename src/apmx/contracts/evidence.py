@@ -29,7 +29,7 @@ from urllib.parse import quote, urlparse
 
 from ..audit import verifier as bundle
 from ..deps.lockfile import LockedDependency, LockFile
-from ..install.apm_backend import export_cyclonedx
+from ..install.apm_backend import component_folder, export_cyclonedx
 from ..utils.path_security import has_symlink_component
 from . import check_subjects, patches, records, subagents
 from .frontend import parse_contract
@@ -48,13 +48,6 @@ BUILDER = "https://github.com/danielmeppiel/apmx"
 ENV_PRODUCER = "APMX_REPLAY_PRODUCER"
 ENV_BASE_REPOSITORY = "APMX_BASE_REPOSITORY"
 ENV_BASE_COMMIT = "APMX_BASE_COMMIT"
-REPORTED_CHECKERS = {
-    "checks/documents.py",
-    "checks/acceptance.py",
-    "checks/regression.py",
-    "checks/documentation.py",
-    "checks/documented_checkout.py",
-}
 
 
 def _json(document: object) -> bytes:
@@ -96,14 +89,17 @@ def _matches_component(component: dict, dependency: LockedDependency) -> bool:
         and purl.scheme == "pkg"
         and purl.path == expected
         and not (purl.netloc or purl.query or purl.fragment)
-        and component.get("bom-ref") == component.get("purl")
+        and component.get("bom-ref")
+        in (component.get("purl"), component.get("purl") + component_folder(dependency))
     )
 
 
-def lock_dependencies(lock: LockFile) -> list[dict]:
-    """The definition's normalized projection of a retained APM lock."""
+def lock_dependencies(lock: LockFile, keys: set[str] | None = None) -> list[dict]:
+    """The definition's normalized projection of a retained APM lock, or of these packages."""
     dependencies = []
     for dep in lock.get_all_dependencies():
+        if keys is not None and dep.get_unique_key() not in keys:
+            continue
         local = dep.source == "local"
         dependencies.append(
             {
@@ -146,7 +142,7 @@ def _empty_inventory() -> bytes:
     )
 
 
-def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dict]]:
+def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, LockFile | None, list[dict]]:
     """Bind official inventory to frozen locks and exact selected capability identities."""
     documents = [records._record_bytes(run.run_directory / "record.json")[0] for run in runs]
     if all(row.get("lock_sha256") is None for row in documents):
@@ -155,7 +151,7 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
                 "Selected capabilities have no retained APM lock; no receipt was exported.",
                 code="inventory_missing",
             )
-        return _empty_inventory(), [], []
+        return _empty_inventory(), None, []
     first = documents[0]
     if (
         not first.get("lock_sha256")
@@ -191,7 +187,6 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             "Inspect the retained lock for overlapping package references.",
             code="inventory_binding",
         )
-    dependencies = lock_dependencies(lock)
     bindings = []
     for row in documents:
         for skill in row["imports"]:
@@ -208,6 +203,8 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
                 for component in bom.get("components", [])
                 if _matches_component(component, dep)
             ]
+            if len(matches) > 1:  # The repository itself is a package, too.
+                matches = [item for item in matches if item["bom-ref"] != item["purl"]]
             if len(matches) != 1:
                 raise ContractError(
                     "The official ABOM cannot identify this selected capability unambiguously.",
@@ -227,7 +224,7 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
             }
             if binding not in bindings:
                 bindings.append(binding)
-    return raw, dependencies, bindings
+    return raw, lock, bindings
 
 
 def digest(definition: dict) -> str:
@@ -241,8 +238,11 @@ def recorded(run: RunResult) -> tuple[LeafContract, dict]:
     return parse_contract(run.run_directory / "source/contract.contract.md"), data
 
 
-def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict]) -> dict:
-    """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record."""
+def definition(entries: list[tuple[LeafContract, dict]], lock: LockFile | None) -> dict:
+    """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record.
+
+    Of the lock, only the packages count that one of its contracts uses.
+    """
     stages = []
     for contract, data in entries:
         resources = [
@@ -281,7 +281,13 @@ def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict
                 "selectionSchema": data["baseline"].get("selection_schema"),
             }
         )
-    return {"schema": "apmx-definition/1", "stages": stages, "resolvedDependencies": dependencies}
+    used = [data["factory_packages"] for _, data in entries]
+    keys = None if None in used else {key for keys in used for key in keys}
+    return {
+        "schema": "apmx-definition/1",
+        "stages": stages,
+        "resolvedDependencies": lock_dependencies(lock, keys) if lock else [],
+    }
 
 
 class _Store:
@@ -587,11 +593,6 @@ def _report(run: RunResult, check_index: int, data: dict) -> tuple[dict | None, 
     raw, _ = _read(run.run_directory, "transcript.log", ContractLimits().transcript_bytes)
     report = check_subjects.read_report(raw.decode("utf-8"), check.name)
     if report is None:
-        if any(word in REPORTED_CHECKERS for word in shlex.split(check.command)):
-            raise ContractError(
-                "This check requires its actual subject report; it is missing or truncated.",
-                code="check_subject_unavailable",
-            )
         return None, "Suite-level invocation over the declared artifacts; no per-test claims."
     if report.get("status") != ("passed" if check.normalized == 0 else "failed"):
         raise ContractError(
@@ -683,7 +684,11 @@ def _check_statement(
         for row in data["baseline"]["files"]
         if row["relative_path"].startswith("checks/")
     }
-    named = [word for word in shlex.split(check.command) if word in resources]
+    try:
+        words = shlex.split(check.command)
+    except ValueError:  # Fine for the shell, such as an apostrophe in a comment.
+        words = []
+    named = [word for word in words if word in resources]
     configuration = []
     for name in dict.fromkeys(named):
         digest = store.put(_retained(run.run_directory / "baseline", resources[name]))
@@ -882,8 +887,8 @@ def export_package(record_path: Path, destination: Path, planned: str | None = N
             run.run_id: records._record_bytes(run.run_directory / "record.json")[0]
             for run in history
         }
-        bom_raw, dependencies, capability_bindings = _inventory(selected)
-        definition_raw = _json(definition([recorded(run) for run in selected], dependencies))
+        bom_raw, lock, capability_bindings = _inventory(selected)
+        definition_raw = _json(definition([recorded(run) for run in selected], lock))
         fingerprint = _hash(definition_raw)
         if planned is not None and fingerprint != planned:
             raise ContractError(

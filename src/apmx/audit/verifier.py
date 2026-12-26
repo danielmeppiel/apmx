@@ -113,6 +113,10 @@ class Failure(ValueError):
         self.row = row
 
 
+class Missing(Failure):
+    """Nothing is wrong, but a file isn't there that the receipt can't be judged without."""
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
@@ -375,6 +379,7 @@ class Receipt:
     files: Files = field(default_factory=dict)
     base: dict = field(default_factory=dict)
     details: dict[str, str] = field(default_factory=dict)
+    missing: list[str] = field(default_factory=list)  # notes on evidence that isn't there
     facts: dict[str, object] = field(default_factory=dict)
 
     @property
@@ -426,6 +431,72 @@ def references(receipt: Receipt) -> list[str]:
             found.append(url.rsplit("/", 1)[1])
         found += [_digest(item) for item in test["predicate"]["configuration"]]
     return list(dict.fromkeys(found))
+
+
+def nested_references(receipt: Receipt) -> dict[str, str]:
+    """Files that only a rejected attempt's record or a list of subagents names, described."""
+    found: dict[str, str] = {}
+    for item in receipt.provenance["predicate"]["runDetails"].get("byproducts", []):
+        kind = role(item)
+        raw = receipt.blob(_digest(item)) if kind in ("rejected-attempt", "subagents") else None
+        if raw is None:
+            continue
+        if kind == "subagents":
+            briefs = {document(line).get("brief") for line in raw.splitlines()} - {None}
+            named = [("a brief", {"sha256": brief}) for brief in sorted(briefs)]
+        else:
+            attempt = document(raw)
+            named = [(output["name"], output["digest"]) for output in attempt["outputs"]]
+            named += [
+                (f"log of {check['name']}", check["log"])
+                for check in attempt["checks"]
+                if check["log"]
+            ]
+        for name, digest in named:
+            found.setdefault(_digest({"digest": digest}), f"{name} ({item['name']})")
+    return found
+
+
+def _missing(receipt: Receipt, missing: list[str], nested: dict[str, str]) -> list[str]:
+    """Which evidence isn't there, and what that means."""
+    predicate = receipt.provenance["predicate"]
+    build = predicate["buildDefinition"]
+    names = {
+        before[1]: f"{path} (before the change)"
+        for path, (before, _) in receipt.files.items()
+        if before
+    }
+    names |= nested
+    for item in (
+        *receipt.provenance["subject"],
+        *build["resolvedDependencies"],
+        *(output for stage in build["internalParameters"]["stages"] for output in stage["outputs"]),
+        *(item for test in receipt.tests for item in test["predicate"]["configuration"]),
+        *predicate["runDetails"].get("byproducts", []),
+    ):
+        if "sha256" in item["digest"]:
+            names[item["digest"]["sha256"]] = str(item["name"])
+    for test in receipt.tests:
+        check = test["predicate"]["configuration"][0]["annotations"]["check"]
+        names[str(test["predicate"].get("url")).rsplit("/", 1)[-1]] = f"log of {check}"
+    definition = receipt.definition_sha256
+    changes = subjects_of(receipt.provenance).get(CHANGES)
+    first = sorted(missing, key=lambda digest: (digest != changes, digest != definition))[:3]
+    listed = ", ".join(names.get(digest, f"sha256:{digest[:12]}..") for digest in first)
+    if receipt.facts["evidence"] == "absent":
+        listed = (
+            "everything (the list of changes, the factory's definition, inputs, logs, transcripts)"
+        )
+    elif len(missing) > len(first):
+        listed += f" and {len(missing) - len(first)} more"
+    meaning = "Nothing here contradicts the receipt, but the missing files can't be checked."
+    notes = [f"missing in {EVIDENCE}/: {listed}", f"{meaning} Copy the whole run folder for that."]
+    if definition in missing:
+        notes.append(
+            "Without the factory's definition, the list of checks wasn't compared with it: "
+            "a check could be left out."
+        )
+    return notes
 
 
 def _parse_lines(receipt: Receipt) -> None:
@@ -480,6 +551,7 @@ def _integrity(receipt: Receipt, schemas: Path | None) -> None:
         )
         detail += "; the VSA binds every other line"
     receipt.facts["lineDigests"] = others
+    expected = receipt.evidence is not None  # a signature's statements come without files
     if receipt.evidence is not None and receipt.evidence.is_dir():
         require(not receipt.evidence.is_symlink(), "Evidence directory is a symlink.")
         store = receipt.evidence / "sha256"
@@ -492,17 +564,22 @@ def _integrity(receipt: Receipt, schemas: Path | None) -> None:
         named = subjects_of(receipt.provenance).get(CHANGES)
         receipt.changes = receipt.blob(named) if named else None
     receipt.files = read_changes(receipt.changes or b"")
-    wanted = references(receipt)
+    nested = nested_references(receipt)
+    wanted = list(dict.fromkeys([*references(receipt), *nested]))
     present = [digest for digest in wanted if receipt.blob(digest) is not None]
     receipt.facts["evidence"] = (
         "absent" if not present else "complete" if len(present) == len(wanted) else "partial"
     )
     receipt.facts["evidenceBlobs"] = len(present)
-    detail += (
-        f"; evidence {len(present)}/{len(wanted)} blobs verified"
-        if receipt.evidence is not None
-        else "; evidence not present (optional)"
-    )
+    if not expected:
+        detail += "; evidence stays with the run"
+    elif len(present) == len(wanted):
+        detail += f"; evidence {len(present)}/{len(wanted)} blobs verified"
+    else:
+        here = set(present)
+        absent = [digest for digest in wanted if digest not in here]
+        detail += f"; {len(absent)} of {len(wanted)} evidence files missing"
+        receipt.missing = _missing(receipt, absent, nested)
     _standards(receipt, schemas)
     receipt.details["Integrity"] = detail
 
@@ -863,14 +940,15 @@ def vsa_prefix(vsa: dict, files: Files) -> str:
 
 
 def _outputs(receipt: Receipt) -> None:
-    require(
-        receipt.changes is not None,
-        f"The list of changes is missing: it belongs in {EVIDENCE}/ next to the receipt.",
-    )
-    subject = {CHANGES: sha256(receipt.changes)}
+    subject = subjects_of(receipt.provenance)
+    require(set(subject) == {CHANGES}, "The statements name no list of changes.")
+    if receipt.changes is not None:
+        subject = {CHANGES: sha256(receipt.changes)}
     for item in receipt.statements:
         if item is not receipt.vsa:
             require(subjects_of(item) == subject, "The statements name another list of changes.")
+    if receipt.changes is None:
+        raise Missing("Outputs", f"{blob_path(subject[CHANGES])} is missing: the list of changes")
     prefix = vsa_prefix(receipt.vsa, receipt.files) if receipt.vsa is not None else ""
     dependencies = receipt.provenance["predicate"]["buildDefinition"]["resolvedDependencies"]
     bases = [item for item in dependencies if role(item) == "base"]

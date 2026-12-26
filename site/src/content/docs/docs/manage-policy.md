@@ -11,8 +11,7 @@ in the [policy reference](/apmx/docs/reference/policy/).
 ## Find the definition digest
 
 A factory is approved by its **definition digest**: one SHA-256 over its
-contracts, checks, checker files, skill pins, budgets and
-dependencies. APMX also calls it the **fingerprint**. Before a run, `--plan` prints it:
+contracts, checks, checker files, budgets, skills and the packages that it uses. APMX also calls it the **fingerprint**. Before a run, `--plan` prints it:
 see [Approve a factory before its first run](#approve-a-factory-before-its-first-run).
 After a run, get the full value from any of:
 
@@ -20,8 +19,9 @@ After a run, get the full value from any of:
 - `apmx audit --format json`, key `facts.definitionSha256`;
 - the `definition-sha256` output of `run.yml`.
 
-The Factory row of `apmx audit` shows its first 12 characters. After v0.9.0, every
-factory has a new digest once, because APMX's own limits are no longer part of it.
+The Factory row of `apmx audit` shows its first 12 characters. After v0.9.1, every
+factory has a new digest once, because APMX's own limits and the project's other packages
+are no longer part of it.
 So outputs of older versions on this page show another number than the examples:
 
 ```text title="apmx audit receipt.intoto.jsonl --explain factory (v0.7.1)"
@@ -62,7 +62,7 @@ allows none.
 
 ## Approve a factory before its first run
 
-*After v0.9.0.* Read the factory first: its contracts, its checks, its `apm.yml`, and
+*Since v0.9.1.* Read the factory first: its contracts, its checks, its `apm.yml`, and
 the skills and instructions that it imports, at the commits named there. They steer
 the agent, too. Then let `--plan` print the fingerprint. No agent and no check runs. The Copilot CLI
 must be installed, but it isn't started.
@@ -80,7 +80,8 @@ must be installed, but it isn't started.
    APM fetches the package and what it depends on into a temporary folder, and
    deletes it afterwards.
 3. The fingerprint is the **last line**. The lines above it say whether the number
-   holds everywhere or only for this project. Unusual characters in names are escaped:
+   holds everywhere or whether this project decides it, too, and which packages are in it
+   and which are not. Unusual characters in names are escaped:
    `\x20` is a space.
 4. Add the number to `factories.allow`, as above.
 
@@ -97,13 +98,42 @@ apmx ../review/path/to/factory --plan
 
 | Factory | What the project adds | Holds for |
 | --- | --- | --- |
-| A package, in a project without APM packages of its own | nothing | every such project |
-| A package, in a project whose `apm.yml` names APM packages | all packages in the project's lock | this project, until its packages change |
+| A package | nothing | every project that doesn't replace one of the packages below |
+| A package, in a project that brings a package the factory uses | that package, in the version that the project gets | every project with the same version of it |
 | A folder | its contracts, **every** file under `checks/`, and its APM lock if a contract has `imports` | exactly these files |
 
-A project's own `checks/` can't mix with a package's: APMX refuses to run then. The
-content of the files in `needs` and all other files of the project don't count. For a
-project with APM packages, run the preview in a copy of that project.
+**What a packaged factory uses** is the package itself, each package that fulfils one of
+its `imports`, and everything that these need in turn, whether a contract imports it or
+not. APMX reads that from the `apm.yml` of each installed package, not from the lock, which
+names only one parent. The project's other packages are left out. The preview names them,
+and the receipt lists them. If APMX can't tell whether the factory uses a package, that
+package stays in, and the preview says why.
+
+**A changed check changes the number,** whichever way it comes: its name or command in the
+contract, a file under the factory's `checks/`, or a script of a skill, also when the
+project brings another version of it. A project replaces a package if it directly depends
+on one that has the name in the factory's `imports`. It also does if it gets another
+version of one that the factory names by a branch: because it depends on it, directly or
+through another package, or because its lock pins it. If the factory names a full commit, APM refuses a project that
+names another commit of it. To see the number of a project that brings one of these
+packages, run the preview in a copy of that project.
+
+**What is not in it:** the content of the files in `needs`, all other files of the project,
+the tools on the machine and what a check loads from the network. The project's `apm.yml`
+and lock are such files, too. If a check runs or reads a script outside `checks/`, a change
+to that script doesn't change the number, so [keep everything that a check relies on under
+`checks/`](/apmx/docs/agent-contracts/#checks-are-your-own-commands). For a factory in a folder, the number doesn't show either whether a file under
+`checks/` is executable, because Windows doesn't know that. So start scripts with their
+interpreter, such as `sh checks/strict.sh`, and don't let a check depend on that bit.
+
+**The number doesn't approve the project's own instructions,** such as `AGENTS.md`, nor
+files that the project's packages put into it. An agent can read them like any other file
+of the project. An ordinary run starts Copilot without them, but a
+[member](https://github.com/danielmeppiel/apmx/blob/main/docs/member.md) may load them: it
+works in the whole worktree.
+
+**A `checks/` folder of the project** can't mix with a package's. If it holds anything, also
+an unrelated file, APMX refuses the preview and the run (exit 22). An empty one is fine.
 
 The same factory has another number as a folder than as a package, because the
 package's commit is part of it. Another APMX can count differently. Preview with the
@@ -151,9 +181,9 @@ default).
 ## Upgrade a factory
 
 Any change to contracts, checks, checker files, skill pins, budgets
-or dependencies gives a new definition digest. Harness, model and the package
-name do not. So does another set of APM packages in the project
-([why](#one-number-for-many-projects)).
+or dependencies gives a new definition digest. Harness, model, the package
+name and a project's unrelated APM packages do not
+([details](#one-number-for-many-projects)).
 
 1. Review the new factory version.
 2. Add its digest to `factories.allow`, next to the old one.
@@ -167,7 +197,7 @@ The signer entry pins APMX's `run.yml` by commit:
 factories:
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928   # git rev-parse v0.9.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.1^{commit}`
       repo: acme/factories   # where the factory ran: its attestations are stored there
       ref: refs/heads/main   # the branch there that may call run.yml (needs apmx 0.9.0)
 ```
@@ -178,14 +208,14 @@ When your factories move to a new APMX release:
 2. In a clone of `danielmeppiel/apmx`, run `git rev-parse <tag>^{commit}` and
    put the result in `workflow_sha`. The annotated tag object's SHA is also
    accepted.
-3. Coming from v0.9.0 or earlier, the old and the new release can't deliver side by
-   side: neither gate finds the other's signatures. So move the gate's `setup` action,
-   `run.yml` and the policy together. In the policy, the new signer entry and each
-   factory's new digest replace the old ones;
+3. Coming from v0.9.1 or earlier, the old and the new release can't deliver side by
+   side: the signatures have a new format, and neither gate finds the other's. So move
+   the gate's `setup` action, `run.yml` and the policy together. In the policy, the new
+   signer entry and each factory's new digest replace the old ones;
    [`--plan` of the new version prints the digest](#approve-a-factory-before-its-first-run).
    A signer in another repository also needs `ref`, which v0.8.0 and earlier didn't have.
    The steps, and what to do with open deliveries:
-   [Moving from v0.9.0 or earlier](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#moving-from-v090-or-earlier).
+   [Moving from v0.9.1 or earlier](https://github.com/danielmeppiel/apmx/blob/main/docs/audit.md#moving-from-v091-or-earlier).
 4. Later releases that share the new signature format can deliver side by side. While
    both do, list two signer entries, one per commit, and remove the old one when its
    deliveries are merged.

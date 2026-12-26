@@ -177,6 +177,7 @@ def plan_facts(plan: LeafPlan) -> dict:
         "consumer_lock_sha256": plan.consumer_lock_digest,
         "apm_backend": plan.apm_backend,
         "imports": _import_identities(plan),
+        "factory_packages": plan.packages.keys,
         "limits": plan.limits,
     }
 

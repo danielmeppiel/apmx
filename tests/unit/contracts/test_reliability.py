@@ -1,5 +1,6 @@
 """Real local processes and independent exact-byte assessment workspaces."""
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -298,6 +299,76 @@ def test_truly_lingering_child_still_halts_within_cleanup_window(tmp_path: Path)
     assert "SIGTERM" in observation.signals
     assert time.monotonic() - started < 2
     assert records.reduce_outcome(None, (), observation.stop_reason) == Outcome.HALTED
+
+
+def _leave_running(code: str) -> tuple[str, ...]:
+    """Start a program in a session of its own, which gets the output, and end."""
+    start = f"subprocess.Popen([sys.executable,'-c',{code!r}],start_new_session=True)"
+    return (sys.executable, "-c", f"import subprocess,sys; print({start}.pid)")
+
+
+@pytest.mark.parametrize(
+    "code", ["import time; time.sleep(30)", "while True: print('x' * 999, flush=True)"]
+)
+def test_a_program_that_left_the_group_with_the_output_is_named(tmp_path: Path, code: str) -> None:
+    started = time.monotonic()
+    first: list[bytes] = []
+    observation = process.supervise_process(
+        ProcessRequest(_leave_running(code), tmp_path, 20),
+        on_bytes=lambda stream, data: first or first.extend(data.split(b"\n")),
+        limits=ContractLimits(cleanup_seconds=3),
+    )
+    assert time.monotonic() - started < 15
+    (left,) = observation.residual_group
+    try:
+        assert observation.stop_reason == "lingering_children"
+        assert observation.returncode == 0 and observation.cleanup_confirmed
+        assert observation.signals == ()
+        assert "python" in str(left["name"]).lower()
+        if "sleep" in code:
+            assert left["pid"] == int(first[0])
+            os.kill(left["pid"], 0)
+        text, runs = process.describe_leftovers(observation, "check")
+        assert runs and f"(process {left['pid']}). It still had" in text
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(left["pid"], signal.SIGKILL)
+
+
+def test_the_number_of_an_empty_group_is_never_used_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_killpg = os.killpg
+    after: list[int] = []
+    gone = False
+
+    def killpg(pgid: int, selected: int) -> None:
+        nonlocal gone
+        if gone:
+            after.append(selected)  # As if a new group had the number now.
+            return
+        try:
+            real_killpg(pgid, selected)
+        except ProcessLookupError:
+            gone = True
+            raise
+
+    monkeypatch.setattr(process.os, "killpg", killpg)
+    observation = process.supervise_process(
+        ProcessRequest(_leave_running("import time; time.sleep(1)"), tmp_path, 20),
+        on_bytes=lambda *args: None,
+    )
+    assert gone and after == []
+    assert observation.stop_reason is None and observation.cleanup_confirmed
+
+
+def test_a_new_process_with_the_number_proves_that_the_group_is_gone() -> None:
+    with subprocess.Popen(("sleep", "30"), start_new_session=True) as new:
+        try:
+            assert process._group_exists(new.pid)
+            assert not process._outlives_leader(new.pid)
+        finally:
+            new.kill()
 
 
 def test_group_signal_permission_error_defers_to_observed_cleanup(

@@ -36,6 +36,7 @@ from apmx.contracts.models import (
     RunResult,
     artifact_files,
 )
+from apmx.contracts.process import describe_leftovers
 from apmx.contracts.stream import TEXT_LINE_BYTES, safe_text
 from apmx.utils import console
 from apmx.utils.paths import portable_link_relpath, portable_relpath
@@ -198,6 +199,7 @@ class _Transcript:
         self.budget = max(0, limit - 256)
         self.head: list[bytes] = []
         self.tail: deque[bytes] = deque()
+        self.pinned: list[bytes] = []
         self.head_bytes = 0
         self.tail_bytes = 0
         self.omitted_bytes = 0
@@ -213,6 +215,15 @@ class _Transcript:
         self.head_full = True
         self.tail.append(encoded)
         self.tail_bytes += len(encoded)
+        self._trim()
+
+    def pin(self, line: str) -> None:
+        """Keep a fact at the end, whatever is omitted before it."""
+        self.pinned.append((line + "\n").encode("ascii"))
+        self.budget -= len(self.pinned[-1])
+        self._trim()
+
+    def _trim(self) -> None:
         while self.tail and self.head_bytes + self.tail_bytes > self.budget:
             removed = self.tail.popleft()
             self.tail_bytes -= len(removed)
@@ -229,6 +240,7 @@ class _Transcript:
                 ).encode("ascii")
             )
         target.writelines(self.tail)
+        target.writelines(self.pinned)
 
 
 class _Role(str, Enum):
@@ -886,6 +898,7 @@ class ContractLogger:
             "stop_requested": self._stop_requested,
             "stop_observed": self._stop_observed,
             "check_started": self._check_started,
+            "subject_report": self._subject_report,
             "check_finished": self._check_finished,
             "finished": self._result,
             "heartbeat": self._heartbeat,
@@ -1296,6 +1309,10 @@ class ContractLogger:
             ),
         )
 
+    def _subject_report(self, event: RunEvent) -> None:
+        source = safe_text(self._attribution(event), limit=256)
+        self._transcript.pin(f"[i] {source} printed a subject report.")
+
     def _metadata(self, event: RunEvent) -> None:
         model = event.data.get("model")
         already_shown = isinstance(model, str) and model in self._display.models_shown
@@ -1448,6 +1465,14 @@ class ContractLogger:
         process = observation.process
         if process.error:
             return process.error
+        if process.stop_reason == "lingering_children":
+            left, runs = describe_leftovers(process, "check")
+            if runs:
+                return (
+                    f"{left} Stop it if it still runs. A check must stop what it starts before it ends, or send "
+                    "that program's output elsewhere."
+                )
+            return f"{left} A check must stop what it starts before it ends."
         if process.stop_reason:
             return {
                 "timeout": "The check exceeded its time limit.",
@@ -1810,6 +1835,10 @@ class ContractLogger:
             "timeout": (
                 "The process exceeded its time limit.",
                 "Review the contract workload before retrying.",
+            ),
+            "lingering_children": (
+                "A program was left running.",
+                "Follow the advice above before retrying.",
             ),
             "producer_stop_unconfirmed": (
                 f"{self._harness} may still be running.",
@@ -2325,20 +2354,34 @@ class ContractLogger:
         files = ", ".join(shown)
         if len(planned.files) > len(shown):
             files += f" and {len(planned.files) - len(shown)} more (--verbose names them)"
-        if planned.package and not files:
-            say(
-                "No file of this project is in it: it holds for every project without APM packages."
-            )
-        elif planned.package:
-            say(
-                f"This project decides it, too, with {files}. Another project can have another one."
-            )
-        else:
+        if not planned.package:
             say(
                 f"It holds for this folder's {files}. Any other file under checks/ changes it, too."
             )
+        elif planned.unclear:
+            say(
+                f"This project decides it, too: {planned.unclear}. So every package that may "
+                "belong to the factory is in it. Another project can have another one."
+            )
+        elif planned.shared:
+            say(
+                f"This project decides it, too: with {files} it brings "
+                f"{', '.join(planned.shared)}, which the number covers. Another project can have "
+                "another one."
+            )
+        else:
+            say(
+                "Nothing of this project is in it. It holds for every project that doesn't "
+                "replace one of the factory's packages."
+            )
         if planned.packages:
             say(f"Packages in it: {', '.join(planned.packages)}.")
+        if planned.others:
+            say(
+                f"Not in it, because only this project uses them: {', '.join(planned.others)}. "
+                "The receipt lists them. The agent and the checks can still read files that they "
+                "put into this project."
+            )
         self._show(_DisplayLine(f"Fingerprint  sha256:{planned.sha256}", level=0))
 
     def chain_stopped(self, reason: str, *, outcome: Outcome, code: str) -> None:

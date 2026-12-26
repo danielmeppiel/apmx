@@ -46,9 +46,13 @@ writes the file for you (its `request-file` defaults to `request.md`).
 ## The factory definition digest
 
 APMX computes one SHA-256 over the factory definition: contracts, checks,
-checker files, skill pins, budgets and dependencies. It does not
-include the harness, the model, clocks, paths or the package label.
+checker files, budgets, skills and the packages that the factory uses. It does not
+include the harness, the model, clocks, paths, the package label or the project's other
+packages.
 
+- One approval of a packaged factory holds for every project, unless the project replaces
+  one of the packages that the factory uses
+  ([details](/apmx/docs/manage-policy/#one-number-for-many-projects)).
 - The same factory has the same digest on GitHub Copilot CLI and on
   OpenCode. That is the **Portability** promise.
 - Your policy approves a digest, not a name (`factories.allow`). That is the

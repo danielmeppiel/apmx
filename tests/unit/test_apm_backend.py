@@ -455,6 +455,22 @@ def test_preview_resolve_failure_is_distinct_from_install(tmp_path, monkeypatch,
     assert [event.phase for event in events if isinstance(event, ApmInstallEvent)] == ["started"]
 
 
+def test_a_program_that_apm_left_running_is_named(tmp_path, monkeypatch):
+    from apmx.contracts.models import ContractLimits, ProcessObservation
+    from apmx.install.apm_backend import install
+
+    left = {"pid": 7, "pgid": 7, "name": "ssh\x1b[2J"}
+    observation = ProcessObservation(
+        0, pid=5, pgid=5, stop_reason="lingering_children", residual_group=(left,)
+    )
+    _unit_backend(tmp_path, monkeypatch, install_observation=observation)
+    with pytest.raises(ContractError) as error:
+        install(tmp_path, limits=ContractLimits())
+    assert "The APM command ended but left a program running: ssh?[2J (process 7)." in str(
+        error.value
+    )
+
+
 @pytest.mark.parametrize("failure", ["exit", "timeout", "cleanup", "spawn", "cancelled"])
 def test_native_failures_halt_without_leaking_output(tmp_path, monkeypatch, failure):
     from apmx.contracts.models import ContractLimits, ProcessObservation

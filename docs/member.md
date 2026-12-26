@@ -38,6 +38,9 @@ guide](audit.md#your-project-keeps-moving-while-an-agent-works-for-weeks-what-a-
   the worktree's files. Give a local factory's path relative to the worktree. It
   must hold one contract, and that contract produces one patch, such as
   `produces: changes.diff`.
+- **The project can steer the agent, too.** Copilot starts in the worktree and isn't told to
+  leave out custom instructions, as in an ordinary run. So it may load the project's own,
+  such as `AGENTS.md`. The factory's fingerprint doesn't cover them.
 - **The change is a commit.** When the agent ends, APMX commits what it left, except
   files that `.gitignore` names: the agent must commit those itself. The patch
   is made from Git's objects between the base and that commit. An unfinished merge or
@@ -66,6 +69,9 @@ where the agent can't reach is proof.
 After its last answer, Copilot waits up to an hour for subagents and for background
 commands that still run; with a `budget`, up to a quarter of the time left. A server
 the agent forgot can hold its work that long. Then it is stopped and the checks run.
+A program that left the agent's process group isn't stopped. If it keeps the agent's
+output open, APMX waits 4 seconds, names it, closes the output and runs the checks. The
+program may end when it writes its next line, or run on.
 But if the agent ends in the last quarter of a `budget`, a forgotten command can still
 use up the time, and the attempt times out.
 

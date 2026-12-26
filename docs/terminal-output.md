@@ -168,7 +168,7 @@ require explicit consent flags; packaged single-contract runs are unchanged.
 | Red `[x]` | Failure, rejection or halted execution |
 
 Words and ASCII indicators carry the meaning even without color. A completed
-native factory returns **COMPLETE / exit 0** in v0.9.0 source and downloads, only after
+native factory returns **COMPLETE / exit 0** in v0.9.1 source and downloads, only after
 validated durable finalization. The local-access/cost disclosure appears once
 before consent/action, not as repeated per-leaf warnings. Green results do not
 imply isolation, correct software or production certification. Historical
@@ -181,8 +181,10 @@ already-streamed lines. Check output is evidence
 from an external program, not the authority for a green or red status.
 Checker stdout retains sanitized logical lines up to the existing 16 KiB stream
 limit; the terminal uses the same bound for checker lines. This keeps bounded JSON
-subject reports usable for evidence delivery. The total transcript budget,
-redaction and refusal of missing or malformed reports remain unchanged.
+subject reports usable for evidence delivery. When a check prints such a report, APMX
+notes that at the end of the transcript, so one that was too long to be kept isn't
+taken for none. The total transcript budget, redaction and refusal of malformed
+reports remain unchanged.
 
 Native debug noise is displayed separately from the evidence transcript so it
 cannot consume the space needed by checker subject reports. Copilot's native

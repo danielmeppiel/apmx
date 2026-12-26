@@ -315,18 +315,6 @@ def test_tampered_evidence_fails_integrity(plain_receipt) -> None:
     assert "[x] INVALID   Integrity: Evidence blob" in result.output
 
 
-def test_only_the_list_of_changes_is_needed_from_the_evidence(plain_receipt) -> None:
-    listed = _lines(plain_receipt)[0]["subject"][0]["digest"]["sha256"]
-    for blob in (plain_receipt.parent / "evidence/sha256").iterdir():
-        if blob.name != listed:
-            blob.unlink()
-    report = json.loads(_audit(plain_receipt, "--format", "json").output)
-    assert (report["result"], report["facts"]["evidence"]) == ("valid", "partial"), report
-    (plain_receipt.parent / "evidence/sha256" / listed).unlink()
-    report = json.loads(_audit(plain_receipt, "--format", "json").output)
-    assert report["reason"].startswith("Outputs: The list of changes is missing"), report
-
-
 @pytest.mark.parametrize(
     "change",
     [
@@ -344,6 +332,46 @@ def test_a_malformed_list_of_changes_is_refused(plain_receipt, change) -> None:
     assert verifier.read_changes(raw) and not verifier.read_changes(b"")
     with pytest.raises(ValueError):
         verifier.read_changes(change(raw))
+
+
+def test_missing_evidence_is_a_warning_that_says_what_is_missing(plain_receipt) -> None:
+    receipt, _ = verifier.inspect(plain_receipt)
+    total = len(verifier.references(receipt))
+    (plain_receipt.parent / "evidence/sha256" / receipt.definition_sha256).unlink()
+    result = _audit(plain_receipt)
+    assert result.exit_code == 0 and "[+] VALID" in result.output, result.output
+    assert "[!] Integrity" in result.output and f"1 of {total} evidence files" in result.output
+    assert "missing in evidence/: definition.json\n" in result.output
+    assert "a check could be left out" in result.output
+
+    listed = verifier.subjects_of(receipt.provenance)[verifier.CHANGES]
+    for blob in (plain_receipt.parent / "evidence/sha256").iterdir():
+        if blob.name != listed:
+            blob.unlink()
+    result = _audit(plain_receipt)
+    assert result.exit_code == 0 and f"{total - 1} of {total} evidence files" in result.output
+
+
+@pytest.mark.parametrize("everything", [False, True])
+def test_without_the_list_of_changes_a_receipt_is_incomplete_not_invalid(
+    plain_receipt, everything
+) -> None:
+    receipt, _ = verifier.inspect(plain_receipt)
+    listed = f"evidence/sha256/{verifier.subjects_of(receipt.provenance)[verifier.CHANGES]}"
+    if everything:
+        shutil.rmtree(plain_receipt.parent / "evidence")
+    else:
+        (plain_receipt.parent / listed).unlink()
+    result = _audit(plain_receipt, "--outputs", plain_receipt.parent / "outputs")
+    rows = _rows(result.output)
+    assert result.exit_code == 2, result.output
+    assert rows["Outputs"] == f"[!] Outputs       {listed} is missing: the list of changes"
+    assert "Copy the whole run folder and audit again" in result.output
+    assert f"[!] INCOMPLETE   Outputs: {listed} is missing" in result.output
+    named = "everything (the list of changes" if everything else "changes.jsonl"
+    assert f"missing in evidence/: {named}" in result.output
+    assert rows["Checks"].startswith("[+]") and rows["Dependencies"].startswith("[+]")
+    assert _audit(plain_receipt, "--explain").exit_code == 2
 
 
 def test_noncanonical_line_fails_integrity(plain_receipt) -> None:

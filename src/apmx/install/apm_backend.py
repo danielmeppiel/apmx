@@ -14,14 +14,15 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import quote
 
 from apmx.contracts.events import ApmInstallEvent, PreparationScope, PreparationSink
 from apmx.contracts.imports import _read_bytes, read_project_manifest
 from apmx.contracts.models import ContractError, ContractLimits, ProcessRequest
-from apmx.contracts.process import supervise_process
+from apmx.contracts.process import left_running, supervise_process
 from apmx.contracts.stream import ApmStreamDecoder
 from apmx.core.tls_trust import build_child_tls_env
-from apmx.deps.lockfile import LockFile, resolve_lockfile_path_for_read
+from apmx.deps.lockfile import LockedDependency, LockFile, resolve_lockfile_path_for_read
 from apmx.models.dependency.selection import parse_dependency_entry
 from apmx.utils.path_security import has_symlink_component
 from apmx.utils.yaml_io import dump_yaml, load_yaml_str
@@ -240,7 +241,8 @@ def _check_backend_version(
         != expected
     ):
         raise ContractError(
-            "The provisioned APM version/source does not match the bundled pin.",
+            "The provisioned APM version/source does not match the bundled pin."
+            + left_running(version, "APM command"),
             code="apm_backend_identity",
         )
 
@@ -391,12 +393,43 @@ def _run_backend(
         or observed.error
         or not observed.cleanup_confirmed
     ):
-        raise ContractError(failure, code=code)
+        raise ContractError(failure + left_running(observed, "APM command"), code=code)
     if backend_identity(executable) != identity:
         raise ContractError("APM backend changed during preparation.", code="apm_backend_changed")
     if on_preparation is not None:
         on_preparation(replace(event, phase="completed"))
     return identity
+
+
+def component_folder(dependency: LockedDependency) -> str:
+    """What APM 1.0 appends to a package's name if it is a folder of its repository."""
+    parts = [part for part in (dependency.virtual_path or "").split("/") if part]
+    return "#" + "/".join(quote(part, safe="") for part in parts) if parts else ""
+
+
+def _distinct_components(raw: bytes, lock: bytes) -> bytes:
+    """Give each package of one repository at one commit its own ``bom-ref``.
+
+    APM before 1.0 names them only by repository and commit, and CycloneDX allows
+    no reference twice. An inventory without such packages stays as APM wrote it.
+    """
+    from apmx.contracts.evidence import _matches_component
+
+    document = json.loads(raw)
+    components = document.get("components", [])
+    references = [component.get("bom-ref") for component in components]
+    repeated = {reference for reference in references if references.count(reference) > 1}
+    if not repeated:
+        return raw
+    dependencies = LockFile.from_yaml(lock.decode("utf-8")).dependencies.values()
+    for reference in repeated:
+        # APM sorts by this name alone, so packages that share it keep the lock's order.
+        same = [component for component in components if component.get("bom-ref") == reference]
+        packages = [item for item in dependencies if _matches_component(same[0], item)]
+        if len(same) == len(packages):
+            for component, package in zip(same, packages, strict=True):
+                component["bom-ref"] = reference + component_folder(package)
+    return (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 def export_cyclonedx(
@@ -406,7 +439,7 @@ def export_cyclonedx(
     expected_backend: Mapping[str, str],
     limits: ContractLimits | None = None,
 ) -> bytes:
-    """Export exact CycloneDX bytes from retained inventory without installation.
+    """Export APM's CycloneDX inventory of a retained lock without installation.
 
     Only owned copies are given to official APM. The caller's captured manifest,
     lock and execution outcome are never rewritten by this delivery operation.
@@ -455,7 +488,8 @@ def export_cyclonedx(
                 or not observed.cleanup_confirmed
             ):
                 raise ContractError(
-                    "Official APM inventory export did not complete.",
+                    "Official APM inventory export did not complete."
+                    + left_running(observed, "APM command"),
                     code="inventory_export_failed",
                 )
             if backend_identity(executable) != identity or any(
@@ -473,7 +507,7 @@ def export_cyclonedx(
                 or document.get("specVersion") != "1.5"
             ):
                 raise ValueError("Unexpected official inventory format.")
-        return raw
+        return _distinct_components(raw, lock)
     except (OSError, ValueError, RecursionError) as exc:
         if isinstance(exc, ContractError):
             raise

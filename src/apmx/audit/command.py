@@ -48,6 +48,10 @@ NOT_FACTORY = (
     "This check only passes factory deliveries; merge other PRs through your normal review "
     "process (e.g. a ruleset bypass for maintainers)."
 )
+NO_LIST = (
+    "Only this list says which files were delivered, so without it the audit is incomplete.",
+    "Other missing files are only a warning. Copy the whole run folder and audit again.",
+)
 
 
 @dataclass
@@ -153,14 +157,19 @@ def _policy_row(audit: Audit, resolution: policies.Resolution) -> None:
 def _structural(audit: Audit, receipt: verifier.Receipt, failure: verifier.Failure | None) -> None:
     failed_at = failure.row if failure else None
     for name in verifier.ROWS:
-        if failure is not None and name == failed_at:
+        if isinstance(failure, verifier.Missing) and name == failed_at:
+            audit.incomplete(name, _ascii(str(failure)), list(NO_LIST))
+        elif failure is not None and name == failed_at:
             audit.fail(name, _ascii(str(failure)))
         elif failed_at is not None and verifier.ROWS.index(name) > verifier.ROWS.index(failed_at):
             audit.rows[name] = Row(name, "skipped", "not evaluated (earlier failure)")
         else:
-            audit.rows[name] = Row(name, "pass", _ascii(receipt.details[name]))
+            missing = receipt.missing if name == "Integrity" else []
+            status = "warn" if missing else "pass"
+            notes = [_ascii(note) for note in missing]
+            audit.rows[name] = Row(name, status, _ascii(receipt.details[name]), notes)
     audit.facts.update(receipt.facts)
-    if failure is None:
+    if failure is None or isinstance(failure, verifier.Missing):
         audit.facts["stages"] = stages.factory_stages(receipt)
 
 
@@ -275,8 +284,9 @@ def run_audit(
     _policy_row(audit, resolution)
     receipt, failure = verifier.inspect(path)
     _structural(audit, receipt, failure)
-    structural = failure is None
-    if structural and outputs is not None:
+    listed = failure is None
+    structural = listed or isinstance(failure, verifier.Missing)
+    if listed and outputs is not None:
         try:
             matched, detail = _rehash_outputs(receipt, outputs)
         except (OSError, ValueError) as exc:
@@ -287,7 +297,7 @@ def run_audit(
             audit.rows["Outputs"].detail = _ascii(detail)
         else:
             audit.fail("Outputs", _ascii(detail))
-    elif structural and change is not None:
+    elif listed and change is not None:
         try:
             bind = changes.bind_exactly if exactly else changes.bind
             matched, detail, notes, facts = bind(change, prefix, receipt)
@@ -303,7 +313,7 @@ def run_audit(
                 audit.fail("Outputs", _ascii(detail), notes)
     _policy_rows(audit, receipt, resolution, structural=structural, offline=offline)
     artifact = None
-    if structural and receipt.evidence is not None:
+    if listed and receipt.evidence is not None:
         artifact = receipt.evidence / "sha256" / str(receipt.facts["changeList"])
     _identity(
         audit,
@@ -819,7 +829,7 @@ AUDIT_HELP = (
     "(factory includes the standards it conforms to); "
     "--export abom writes its CycloneDX 1.5 inventory as a standalone file.\n\n"
     "Exit codes: 0 valid; 1 invalid or policy failure; 2 usage error, missing or "
-    "ambiguous receipt, unloadable policy, or dependencies or signatures that could not be "
+    "ambiguous receipt, missing list of changes, unloadable policy, or dependencies or signatures that could not be "
     "checked (network/auth); use --offline to skip them."
 )
 
@@ -868,8 +878,9 @@ def _read_only(bundle: Path, explain: str | None, export: str | None, output: Pa
     """--explain / --export: only for a bundle that verifies structurally."""
     receipt, failure = verifier.inspect(bundle)
     if failure is not None:
-        click.echo(f"[x] {failure.row}: {_ascii(failure)}", err=True)
-        return EXIT_INVALID
+        missing = isinstance(failure, verifier.Missing)
+        click.echo(f"[{'!' if missing else 'x'}] {failure.row}: {_ascii(failure)}", err=True)
+        return EXIT_UNAVAILABLE if missing else EXIT_INVALID
     if export is not None:
         raw = explanation.export_abom(receipt)
         if output is None:

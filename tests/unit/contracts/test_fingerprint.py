@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from click.testing import CliRunner
 from test_apmx import _package, _skill, caller
 from test_audit import _no_ambient_policy_or_pull_request
@@ -55,30 +56,40 @@ def agent(monkeypatch) -> None:
 
 @pytest.fixture
 def apm(tmp_path, monkeypatch):
-    """Stands in for APM's downloads. org/NAME is the folder NAME; org/job needs org/style."""
+    """Stands in for APM's downloads: org/NAME is the folder NAME, or NAME@REF if there is one.
+
+    Like APM, it follows each package's apm.yml, and the version nearest to the project wins.
+    """
     job = _package(tmp_path / "job", imports=True)
-    (job / "apm.yml").write_text("name: packaged-job\nversion: 1.0.0\n")
+    (job / "apm.yml").write_text(_manifest("packaged-job", f"org/style#{COMMIT}"))
     _skill(tmp_path / "style")
 
     def acquire(stage, *, package_ref=None, frozen=False, **_):
         if package_ref:
-            (stage / "apm.yml").write_text(
-                f"name: x\nversion: 1.0.0\ndependencies: {{apm: ['{package_ref}']}}\n"
-            )
-        asked = re.findall(r"org/\w+#\w+", (stage / "apm.yml").read_text())
-        if any(ref.startswith("org/job#") for ref in asked):
-            asked.append(f"org/style#{COMMIT}")
-        lock = LockFile()
-        for ref in dict.fromkeys(asked):
-            dependency = DependencyReference.parse(ref)
-            parent = "org/job" if ref == asked[-1] and len(asked) > 1 else None
-            locked = LockedDependency.from_dependency_ref(
-                dependency, COMMIT, depth=2 if parent else 1, resolved_by=parent
-            )
-            place = dependency.get_install_path(stage / "apm_modules")
-            shutil.copytree(tmp_path / dependency.repo_url.split("/")[-1], place)
-            locked.content_hash = compute_package_hash(place)
-            lock.add_dependency(locked)
+            (stage / "apm.yml").write_text(_manifest("x", package_ref))
+        lock, pending = LockFile(), [(stage, None)]
+        while pending:
+            folder, parent = pending.pop(0)
+            manifest = folder / "apm.yml"
+            data = yaml.safe_load(manifest.read_text()) if manifest.exists() else {}
+            for ref in data.get("dependencies", {}).get("apm", []):
+                dependency = DependencyReference.parse(ref)
+                if lock.get_dependency(dependency.get_unique_key()):
+                    continue
+                name, wanted = dependency.repo_url.split("/")[-1], dependency.reference
+                source = tmp_path / f"{name}@{wanted}"
+                commit = wanted if len(wanted) == 40 else COMMIT
+                locked = LockedDependency.from_dependency_ref(
+                    dependency,
+                    commit,
+                    depth=parent.depth + 1 if parent else 1,
+                    resolved_by=parent.repo_url if parent else None,
+                )
+                place = dependency.get_install_path(stage / "apm_modules")
+                shutil.copytree(source if source.is_dir() else tmp_path / name, place)
+                locked.content_hash = compute_package_hash(place)
+                lock.add_dependency(locked)
+                pending.append((place, locked))
         if not frozen:
             lock.write(stage / "apm.lock.yaml")
         return apm_backend.backend_identity(apm_backend.locate_backend())
@@ -86,6 +97,10 @@ def apm(tmp_path, monkeypatch):
     monkeypatch.setattr(apm_backend, "install", acquire)
     monkeypatch.setattr(apm_backend, "resolve", acquire)
     return acquire
+
+
+def _manifest(name: str, *needs: str) -> str:
+    return f"name: {name}\nversion: 1.0.0\ndependencies: {{apm: {json.dumps(needs)}}}\n"
 
 
 def _plan(*selection: str) -> str:
@@ -111,9 +126,7 @@ def _with_skill(root: Path, apm) -> None:
     """A folder whose apm.yml names a skill by its commit, installed and locked."""
     contract = root / "job.contract.md"
     contract.write_text(contract.read_text().replace("verify:", "imports: [style]\nverify:", 1))
-    (root / "apm.yml").write_text(
-        f"name: job\nversion: 1.0.0\ndependencies: {{apm: ['org/style#{COMMIT}']}}\n"
-    )
+    (root / "apm.yml").write_text(_manifest("job", f"org/style#{COMMIT}"))
     apm(root)
 
 
@@ -151,23 +164,6 @@ def test_one_byte_of_a_check_and_a_leftover_file_change_it(caller, tmp_path) -> 
     with (root / "checks/check.py").open("a") as check:
         check.write(" ")
     assert _planned(str(root)) != first
-
-
-def test_a_projects_own_packages_change_a_packages_fingerprint(caller, apm) -> None:
-    selection = ("--from", f"org/job#{COMMIT}")
-    everywhere = _planned(*selection)
-    assert "No file of this project is in it" in _plan(*selection)
-    (caller / "apm.yml").write_text("name: shop\nversion: 1.0.0\n")
-    assert _planned(*selection) == everywhere
-    (caller / "apm.yml").write_text(
-        "name: shop\nversion: 1.0.0\ndependencies: {apm: ['org/own#v1']}\n"
-    )
-    _package(caller.parent / "own")
-    apm(caller)
-    text = " ".join(_plan(*selection).split())
-    assert "This project decides it, too, with apm.lock.yaml, apm.yml." in text
-    assert "Packages in it: org/job, org/own, org/style." in text
-    assert everywhere not in text
 
 
 def _refused(text: str, reason: str) -> None:

@@ -22,8 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from apmx.contracts.models import ContractError, ContractLimits, ProcessRequest
-from apmx.contracts.process import supervise_process
+from apmx.contracts.imports import read_project_manifest, resolve_installed_skills
+from apmx.contracts.models import ContractError, ContractLimits, LeafContract, ProcessRequest
+from apmx.contracts.process import left_running, supervise_process
 from apmx.contracts.stream import safe_text
 from apmx.deps.lockfile import LockFile
 from apmx.utils.yaml_io import load_yaml_str
@@ -74,6 +75,29 @@ def _dependencies(count: int) -> str:
     return f"{count} APM {'dependency' if count == 1 else 'dependencies'}"
 
 
+def _own(projected: list[dict], recorded: list[dict] | None) -> list[str]:
+    """The lock's packages that a packaged factory's definition leaves out."""
+    return [
+        "/".join(filter(None, (item["repository"], item["virtualPath"]))) or str(item["name"])
+        for item in projected
+        if recorded is not None and item not in recorded
+    ]
+
+
+def project_packages(receipt: verifier.Receipt) -> list[str]:
+    """Packages of the project that the run's lock names and that the factory doesn't use."""
+    from apmx.contracts.evidence import lock_dependencies
+
+    raw = next(filter(None, (_retained(receipt, name) for name in _LOCK_NAMES)), None)
+    if raw is None or receipt.definition is None:
+        return []
+    try:
+        lock = LockFile.from_yaml(raw.decode("utf-8"))
+    except (ValueError, TypeError, KeyError):
+        return []  # The Dependencies row says that it is malformed.
+    return _own(lock_dependencies(lock), receipt.definition.get("resolvedDependencies", []))
+
+
 def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -83,6 +107,7 @@ class _Bounded:
         self.stdout = bytearray()
         self.stderr = bytearray()
         self.overflow = False
+        self.left = ""
 
     def __call__(self, stream: str, chunk: bytes) -> None:
         if stream == "stdout":
@@ -105,6 +130,8 @@ def _policy_diagnostic(capture: _Bounded) -> str:
 
 
 def _last_line(capture: _Bounded) -> str:
+    if capture.left:
+        return capture.left.rstrip(".").encode("ascii", errors="replace").decode("ascii")
     lines = [
         line.strip()
         for line in (bytes(capture.stderr) + b"\n" + bytes(capture.stdout))
@@ -128,6 +155,7 @@ def _run(
         on_bytes=capture,
         limits=limits,
     )
+    capture.left = left_running(observed, "APM command").strip()
     finished = (
         not observed.stop_reason
         and not observed.error
@@ -181,6 +209,19 @@ def _drifted(recorded: bytes, reinstalled: bytes) -> list[str]:
         if files_before.get(path) != files_after.get(path)
     )
     return sorted(changed)
+
+
+def _imported(stage: Path, name: str, limits: ContractLimits) -> set[tuple]:
+    """What a contract that imports ``name`` gets from the reinstalled packages, as a run does."""
+    contract = LeafContract(stage, "", "", (), "", (), imports=(name,))
+    try:
+        manifest, _, _ = read_project_manifest(stage, limits)
+        skills, _ = resolve_installed_skills(contract, stage, manifest, limits=limits)
+    except ContractError:
+        return set()
+    return {
+        (item.source_digest, item.resolved_commit, item.verified_package_hash) for item in skills
+    }
 
 
 def _components(raw: bytes) -> list[str]:
@@ -254,13 +295,22 @@ def audit_dependencies(
         projected = lock_dependencies(lock)
     except (ValueError, TypeError, KeyError, UnicodeDecodeError):
         return Dependencies(FAIL, "the retained APM lock is malformed")
-    if recorded is not None and projected != recorded:
+    own = _own(projected, recorded)
+    # Only for a packaged factory can the lock hold packages that are not the factory's.
+    if recorded is not None and (
+        len(own) + len(recorded) != len(projected)
+        or own
+        and not (recorded and receipt.facts.get("factoryPackage"))
+    ):
         return Dependencies(FAIL, "the retained APM lock disagrees with the factory definition")
     count = len(projected)
     facts: dict[str, object] = {"apmDependencies": count}
     if count == 0:
         return Dependencies(PASS, "0 APM dependencies   nothing to audit", facts=facts)
     label = _dependencies(count)
+    if own:
+        facts["projectDependencies"] = own
+        label += f" ({len(own)} only the project's)"
     if offline:
         return Dependencies(
             WARN,
@@ -324,12 +374,15 @@ def audit_dependencies(
                     f"{label}: reinstalled content differs from the receipt ({name})",
                     facts={**facts, "drifted": [Path(item).name for item in drifted]},
                 )
-            for binding in receipt.bindings:
-                body = stage / ".agents/skills" / binding["capability"] / "SKILL.md"
-                if not body.is_file() or _sha(body.read_bytes()) != binding["bodySha256"]:
+            for name in dict.fromkeys(binding["capability"] for binding in receipt.bindings):
+                if _imported(stage, name, limits) != {
+                    (binding["bodySha256"], binding["commit"], binding["packageHash"])
+                    for binding in receipt.bindings
+                    if binding["capability"] == name
+                }:
                     return Dependencies(
                         FAIL,
-                        f"{label}: reinstalled skill {binding['capability']} does not "
+                        f"{label}: reinstalled skill {name} does not "
                         "match the receipt's bodySha256",
                         facts=facts,
                     )

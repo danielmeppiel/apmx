@@ -4,11 +4,13 @@ import base64
 import hashlib
 import importlib.util
 import json
+import shlex
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
-from test_chain import caller, producer
+from test_chain import caller, producer, write_contract
 from test_engine import _fake_adapter
 from test_execution_result import _complete_plan, _execute
 from test_repair import budgeted_contract, run
@@ -134,6 +136,59 @@ def test_run_without_dependencies_exports_bundle_outputs_and_evidence(
     assert failure is None and receipt.facts["evidence"] == "complete"
 
 
+def _run_check(caller, monkeypatch, name: str, code: str, after: str = ""):
+    """A finished run whose only check is the user's own script ``name``."""
+    path = write_contract(caller, "job.contract.md", ("seed.txt",), "answer.txt")
+    old = path.read_text().split("exact: ")[1].splitlines()[0]
+    command = f"{shlex.quote(sys.executable)} -B {name}{after}"
+    path.write_text(path.read_text().replace(old, json.dumps(command)))
+    (caller / "checks").mkdir()
+    (caller / name).write_text(code)
+    producer(monkeypatch)
+    result = run(path, caller)
+    assert result.outcome is Outcome.COMPLETE
+    return result
+
+
+@pytest.mark.parametrize(
+    "name", ["documents", "acceptance", "regression", "documentation", "documented_checkout"]
+)
+def test_an_ordinary_check_gets_its_receipt_whatever_its_name(caller, monkeypatch, name) -> None:
+    result = _run_check(caller, monkeypatch, f"checks/{name}.py", "print('all good')\n")
+    bundle = evidence.export_package(result.run_directory / "record.json", caller / "package")
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and receipt.facts["evidence"] == "complete"
+    (test,) = receipt.tests
+    assert not {"passedTests", "failedTests"} & test["predicate"].keys()
+    (configuration,) = test["predicate"]["configuration"]
+    assert configuration["annotations"]["scope"].startswith("Suite-level")
+
+
+@pytest.mark.parametrize("after", ["  # don't stop", " <<EOF\nit's fine\nEOF"])
+def test_an_apostrophe_that_only_the_shell_understands_keeps_the_receipt(
+    caller, monkeypatch, after
+) -> None:
+    result = _run_check(caller, monkeypatch, "checks/mine.py", "print('all good')\n", after)
+    bundle = evidence.export_package(result.run_directory / "record.json", caller / "package")
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and receipt.facts["evidence"] == "complete"
+    (configuration,) = receipt.tests[0]["predicate"]["configuration"]
+    assert configuration["name"] == "contract.contract.md"
+    assert configuration["annotations"]["command"].endswith(after)
+
+
+def test_a_cut_off_report_still_costs_the_receipt(caller, monkeypatch) -> None:
+    code = (
+        "import json\n"
+        "print(json.dumps({'observed': 'x' * 20000, 'schema': 'software-factory-check/1'}))\n"
+    )
+    result = _run_check(caller, monkeypatch, "checks/mine.py", code)
+    with pytest.raises(ContractError) as refused:
+        evidence.export_package(result.run_directory / "record.json", caller / "package")
+    assert refused.value.code == "check_subject_unavailable"
+    assert not (caller / "package/receipt.intoto.jsonl").exists()
+
+
 def _replayed_subagent(brief: str) -> tuple[dict, ...]:
     """A stand-in's events in the schema's shape; not proof about the real Copilot."""
     ids = {"toolCallId": "t1", "agentName": "explore"}
@@ -148,7 +203,7 @@ def _replayed_subagent(brief: str) -> tuple[dict, ...]:
 
 
 def _defined(run) -> dict:
-    return evidence.definition([evidence.recorded(run)], [])
+    return evidence.definition([evidence.recorded(run)], None)
 
 
 def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, monkeypatch) -> None:
@@ -179,6 +234,9 @@ def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, m
     assert (store / named).read_bytes() == brief.encode("utf-8")
     receipt, failure = verifier.inspect(bundle)
     assert failure is None and receipt.facts["evidence"] == "complete"
+    (store / named).unlink()
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and "a brief" in receipt.missing[0]
 
     with (result.run_directory / "subagents/events.jsonl").open("ab") as stream:
         stream.write(b'{"event":"invented"}\n')
@@ -345,6 +403,11 @@ def test_rejected_attempts_become_byproducts_in_evidence(caller, monkeypatch) ->
     assert (caller / "package/outputs/answer.txt").read_bytes() == b"good"
     receipt, failure = verifier.inspect(bundle)
     assert failure is None and receipt.facts["rejectedAttempts"] == 1
+    assert receipt.facts["evidence"] == "complete" and receipt.missing == []
+    bad.unlink()
+    receipt, failure = verifier.inspect(bundle)
+    assert failure is None and receipt.facts["evidence"] == "partial"
+    assert receipt.missing[0] == f"missing in evidence/: answer.txt ({rejected[0]['name']})"
 
 
 def test_git_tree_matches_git_write_tree(tmp_path) -> None:

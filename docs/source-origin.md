@@ -274,9 +274,14 @@ deduplicated; a load receipt is not an output assessment.
 The process supervisor allows natural descendant shutdown for the first
 two-thirds of the existing cleanup budget (four of the default six seconds).
 The remaining budget handles forced cleanup; it is not additional time.
-This avoids premature halts for native clients that close after their leader.
-Timeout/cancellation still request immediate termination, genuinely lingering
-processes still halt, and success still requires confirmed group/job cleanup.
+This avoids premature stops for native clients that close after their leader.
+Timeout/cancellation still request immediate termination, a check that leaves a
+process still halts, and success still requires confirmed group/job cleanup. A
+process that the agent leaves is only a warning: its work is captured before the
+checks, and nothing written later counts.
+A program that left the group but still has the output open counts as lingering. It
+is named, never signalled. Once the group is empty, its number is never used again,
+because the system may give it to someone else.
 
 ## Previewing a Git package
 
@@ -352,7 +357,7 @@ Host-access-only keeps the strict handoff policy; it does not grant an additiona
 permission. Existing single-contract consent behavior is unchanged.
 
 The local exception never changes a leaf outcome or certifies native isolation.
-Current v0.9.0 source and downloads separate COMPLETE/0 execution from unproven
+Current v0.9.1 source and downloads separate COMPLETE/0 execution from unproven
 native assurance; historical v0.3.2 and the `be9c5be` source pin keep their UNPROVEN/21
 outcomes. See [record-version migration](results.md). Every required check must
 pass on the retained subject; missing output, undecided checks, rejection,
@@ -453,7 +458,7 @@ and resource discovery compatibility.
 Runs deliberately remain under the **caller's** `.apm/runs/<fresh-run-id>/`.
 This is local evidence compatibility, distinct from APM's normal user configuration.
 Historical single-file results retain `apm-contract-run/0.1`; historical
-multiple-artifact results retain `apm-contract-run/0.2`. Current v0.9.0 source
+multiple-artifact results retain `apm-contract-run/0.2`. Current v0.9.1 source
 and downloads use leaf schema `apm-contract-run/0.3` for both and factory schema
 `apmx-contract-chain/0.2`, with separate execution and assurance fields.
 An `artifact.files` inventory and aggregate digest describe a multi-file delivery.

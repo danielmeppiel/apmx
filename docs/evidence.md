@@ -8,7 +8,7 @@ to its record (`.apm/runs/<id>/`, `.apm/chains/<id>/` or
 | --- | --- | --- |
 | `receipt.intoto.jsonl` | One standard in-toto bundle: one DSSE envelope per line, each an in-toto Statement v1 | everyone; `apmx audit` |
 | `outputs/` | The delivered files, at their project paths | the user, the PR |
-| `evidence/sha256/<hex>` | Content-addressed, deduplicated material the statements name by digest | the [list of changes](#the-list-of-changes) is needed for verification; the rest is for forensics and `apmx check` |
+| `evidence/sha256/<hex>` | Content-addressed, deduplicated material the statements name by digest | the [list of changes](#the-list-of-changes): everyone, without it the audit is INCOMPLETE. The rest: looking into a run, `apmx check`, the signing step; without it `apmx audit` only warns |
 
 REJECTED and HALTED runs get no receipt: a receipt attests a COMPLETE result
 only. Their saved attempt outputs and check logs stay under `.apm/runs/<id>/`.
@@ -138,8 +138,10 @@ Where each fact lives, and why:
   ran, by digest, with the check name, command, stage and definition in
   `annotations`; no separate configuration file. `url` names the raw checker
   report or log in `evidence/`. Generic checks are suite-level observations
-  without invented per-test names; the software-factory checker profiles are
-  validated against reconstructed candidate files at export.
+  without invented per-test names. A software-factory subject report that a check
+  prints is validated against reconstructed candidate files at export; a damaged or
+  cut-off one means no receipt. Only what a check prints decides that, never its
+  file name.
 - **Rejected attempts** become provenance `byproducts`: a record of each, by
   digest, with its outputs, check results and models in `evidence/`.
 - **Subagents** become provenance `byproducts` too, one `subagents` entry per
@@ -214,10 +216,11 @@ capabilities without a retained lock refuses export rather than claiming zero
 dependencies. The command exits **23** while its canonical execution record
 remains COMPLETE; `--plan` never exports. See [execution outcomes](results.md).
 
-One observed APM limitation (0.30.0 through the pinned 0.33.0) is overlapping
-direct and transitive local references: the official export can contain
-duplicate components with the same `bom-ref`. CycloneDX rejects the duplicate
-inventory, and APMX reports delivery failure rather than deduplicating it.
+APM before 1.0 gives packages of one repository at the same commit one `bom-ref`, which
+CycloneDX rejects. APMX appends the package's folder to it, as APM 1.0 does:
+`pkg:github/OWNER/REPO@COMMIT#FOLDER`. Nothing else in the inventory changes. One case is
+left: a package in a local folder that is needed both directly and by another package can
+be listed twice. APMX then reports delivery failure rather than deduplicating it.
 
 ## Export again without inference
 

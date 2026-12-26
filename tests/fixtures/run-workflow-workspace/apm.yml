@@ -1,0 +1,6 @@
+name: run-workflow-workspace
+version: 1.0.0
+dependencies:
+  apm:
+    # The factory doesn't use it, so it must not change the factory's fingerprint.
+    - wshobson/agents/plugins/python-development/skills/python-testing-patterns#46891e7e60da0e52baf1050b7b6391b64e84c6d9

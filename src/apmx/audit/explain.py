@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 from . import stages, verifier
+from .dependencies import project_packages
 
 TOPICS = ("factory", "stages", "checks", "dependencies", "outputs")
 
@@ -147,6 +148,8 @@ def _dependencies(receipt: verifier.Receipt) -> list[str]:
         )
     for component in receipt.bom.get("components", []):
         lines.append(f"  component    {component.get('name')}  {component.get('purl', '-')}")
+    for name in project_packages(receipt):
+        lines.append(f"  project      {name}  only the project uses it: not in the definition")
     for name in sorted(receipt.apm_files):
         lines.append(f"  retained     {name}  {_short(verifier.sha256(receipt.apm_files[name]))}")
     if len(lines) == 1:

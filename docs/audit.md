@@ -11,7 +11,10 @@ Receipt   .apm/chains/20261021T184925Z-67361d3ba1d4/receipt.intoto.jsonl   (newe
 [i] Policy        none found
                   no apm-policy.yml in shop
                   no git origin, so no organization policy
-[+] Integrity     11 statements intact and well-formed; line digests computed; evidence 1/32 blobs verified
+[!] Integrity     11 statements intact and well-formed; line digests computed; 31 of 32 evidence files missing
+                  missing in evidence/: definition.json, docs/checkout.md (before the change), src/checkout.py (before the change) and 28 more
+                  Nothing here contradicts the receipt, but the missing files can't be checked. Copy the whole run folder for that.
+                  Without the factory's definition, the list of checks wasn't compared with it: a check could be left out.
 [+] Factory       definition sha256:0bec0549b9af..  danielmeppiel/apmx-demo-factory#v1.0.0  5 contracts, 9 checks
 [+] Checks        9/9 passed (in-toto test-result)
 [+] Dependencies  2 APM dependencies   apm audit --ci: clean (content, lock, drift)
@@ -151,15 +154,17 @@ attested lock in a temporary project with `APM_NO_SCRIPTS=1`.
 The gate needs `factories.signers`: without them there is nothing to look
 attestations up from, and the result is INCOMPLETE (exit 2).
 
-#### Moving from v0.9.0 or earlier
+#### Moving from v0.9.1 or earlier
 
-Up to v0.9.0 every file was signed on its own. This version's gate doesn't find
-those signatures, and v0.9.0's gate doesn't find the new ones. A repository moves
-over in **one pull request**, merged by your usual review:
+**The signatures have a new format.** Up to v0.9.1 every file was signed on its own;
+now one signature covers the list of all changes. This version's gate doesn't find the
+old signatures, and the gate of v0.9.1 or earlier doesn't find the new ones. That's why
+the gate, `run.yml` and the policy move together, in **one pull request**, merged by
+your usual review:
 
 - in the factory's workflow and in `audit.yml`, the new version of `run.yml` and
   `setup`;
-- in `audit.yml`, `timeout-minutes: 15` for the job `audit`: the templates up to v0.9.0
+- in `audit.yml`, `timeout-minutes: 15` for the job `audit`: the templates up to v0.9.1
   don't have it, and without it a pull request can hold a runner for 6 hours;
 - in `apm-policy.yml`, the signer's new `ref` or `workflow_sha`, and each factory's
   new fingerprint. A person can approve it again without a run: with the new version,
@@ -169,8 +174,9 @@ over in **one pull request**, merged by your usual review:
 
 Merge or close open deliveries first, or run their factories again afterwards. If
 the signer is in another repository, change both together. In between, deliveries
-are refused, never accepted by mistake. `apmx audit` of an old receipt says
-`Unsupported build type`; use the version that wrote it.
+are refused, never accepted by mistake. The receipt itself has a new format, too:
+`apmx audit` of an old receipt says `Unsupported build type`, and so does an old
+`apmx audit` of a new one. Use the version that wrote it.
 
 ```yaml
 # .github/workflows/audit.yml in the receiving repository
@@ -192,7 +198,7 @@ jobs:
           allow-unsafe-pr-checkout: true   # checkout asks for this for forks
           fetch-depth: 0
           persist-credentials: false
-      - uses: danielmeppiel/apmx/.github/actions/setup@v0.9.0   # installs apmx 0.9.0
+      - uses: danielmeppiel/apmx/.github/actions/setup@v0.9.1   # installs apmx 0.9.1
       - run: apmx audit
         env:
           GH_TOKEN: ${{ github.token }}   # gh attestation verify
@@ -419,7 +425,7 @@ Don't put an `if:` on the job: a skipped required job counts as passed.
 The setup action downloads the native release archive for the runner and
 installs it only if its SHA-256 matches the release's `.sha256` file, the
 release manifest and, if you give one, the `sha256` input. Reference the
-actions and `run.yml` by an immutable release tag such as `@v0.9.0`, or by
+actions and `run.yml` by an immutable release tag such as `@v0.9.1`, or by
 that tag's commit SHA. apmx publishes no moving major tag (`@v1`).
 
 **Offline route.** Off GitHub, ship the bundle with the files and run
@@ -501,7 +507,7 @@ factories:                               # apmx's section
   require_signed: true                   # reject deliveries that are not signed (see Identity)
   signers:                               # who may sign; null = no opinion, [] = none
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml   # optional @<ref>
-      workflow_sha: c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928   # git rev-parse v0.9.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.1^{commit}`
       repo: acme/factories                 # where the factory ran (default: this repository)
       ref: refs/heads/main                 # the branch there that may call the workflow
   revoked:                               # capability content revoked by incident response
@@ -517,13 +523,14 @@ is `factories` as `empty`; apmx still applies its rules and runs
 
 - `allow`: entries use the `dependencies.allow` grammar with an optional
   definition pin, `<package pattern>[@sha256:<definition digest>]`. The digest
-  is the SHA-256 of the receipt's canonical factory definition, named by the
+  is the SHA-256 of the receipt's canonical factory definition, which leaves out
+  packages that only the project uses. It is named by the
   provenance's `externalParameters.factory.definition` (the Factory row and
   `facts.definitionSha256` show it), and it is what apmx matches. A pinned
   entry's package is a label; an unpinned pattern such as `acme/*` allows
   nothing yet, and the Factory row says so.
 - `signers`: `workflow: owner/repo/.github/workflows/<file>.yml`, optionally
-  pinned to the signer's ref with `@<ref>` (for example `@refs/tags/v0.9.0`), an
+  pinned to the signer's ref with `@<ref>` (for example `@refs/tags/v0.9.1`), an
   optional `workflow_sha`, and an optional `repo: owner/repo`: the repository
   the factory ran in, where its attestations are stored. `repo` defaults to the
   repository being audited.
@@ -532,13 +539,14 @@ is `factories` as `empty`; apmx still applies its rules and runs
   **base branch**. For a signer in another repository, and outside a PR, there
   is no default: without `ref` nothing it signed is accepted, and the Identity
   row says what to add. Whoever can push to the branch named here can have
-  anything signed, so protect it. Deliveries signed by v0.9.0 or earlier
-  aren't accepted at all: see [Moving from v0.9.0 or earlier](#moving-from-v090-or-earlier).
+  anything signed, so protect it. Deliveries signed by v0.9.1 or earlier
+  aren't accepted at all: see [Moving from v0.9.1 or earlier](#moving-from-v091-or-earlier).
 - `workflow_sha` (40 hex) pins the signer workflow's code. Whoever controls the
   workflow's repository can move a tag or a branch, so `@<ref>` alone does not
   pin the reviewed `run.yml`; `workflow_sha` does. Pin the **commit**: `git
-  rev-parse v0.9.0^{commit}`; for apmx's `run.yml@v0.9.0` that is
-  `c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928`. `workflow: <file>.yml@<40-hex sha>` is the
+  rev-parse v0.9.1^{commit}` for apmx's `run.yml@v0.9.1` (the all-zero SHA in
+  the examples is a placeholder for it; for `run.yml@v0.9.0` it was
+  `c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928`). `workflow: <file>.yml@<40-hex sha>` is the
   same pin. apmx compares it with the signing certificate's Build Signer Digest
   (Fulcio extension OID `1.3.6.1.4.1.57264.1.10`, the OIDC `job_workflow_sha`
   claim; `gh attestation verify --format json` shows it as
@@ -548,7 +556,7 @@ is `factories` as `empty`; apmx still applies its rules and runs
   resolves that tag object read-only with `gh api
   repos/<owner>/<repo>/git/tags/<sha>`, and the pin matches if the tag names
   that commit; the row says `at <commit12> (tag object <sha12>)`. Pinning the
-  tag object itself (`git rev-parse v0.9.0`) also works, without the lookup;
+  tag object itself (`git rev-parse v0.9.1`) also works, without the lookup;
   it hashes its target commit, so it is just as immutable. If the lookup
   fails, the audit is INCOMPLETE (exit 2), never a pass. Re-pin when you upgrade
   the `run.yml` you call.
@@ -618,7 +626,7 @@ apmx audit [RECEIPT] --export abom [-o FILE]
 | --- | --- |
 | 0 | VALID: every row passed. Warnings (`factories.enforcement: warn`, an unsigned local receipt without `require_signed`, dependencies `not audited (offline)`) still count as valid. `--offline` stays valid only for a local receipt whose policy does not set `require_signed`. With `require_signed` the signature is `not checked (offline)`, and in a PR neither is the organization's policy: INCOMPLETE, exit 2. |
 | 1 | INVALID: a structural row failed, outputs differ, a PR is not a factory delivery, the PR changes files no signed delivery covers or is built on a stale base, reinstalled dependencies differ, `apm audit --ci` failed, or a `factories` rule rejected the delivery. |
-| 2 | Not a pass: usage error, missing receipt, a PR change that could not be read, a policy that could not be loaded, a PR gate without signers, attestations that could not be looked up, or dependencies or signatures that could not be checked (network or authentication). |
+| 2 | Not a pass: usage error, missing receipt or list of changes, a PR change that could not be read, a policy that could not be loaded, a PR gate without signers, attestations that could not be looked up, or dependencies or signatures that could not be checked (network or authentication). |
 
 The final line is `VALID`, `INVALID <first reason>` or `INCOMPLETE <reason>`;
 for a PR that is not a factory delivery it is the `[x] Not a factory
@@ -636,12 +644,12 @@ never launched for a receipt that is already invalid.
 | Row | What it checks |
 | --- | --- |
 | Policy | Which policy applies, from where, and the `factories` enforcement; `none found` is reported, never assumed. |
-| Integrity | (Since v0.8.0 this row includes the schema checks; v0.7.1 reports them as a separate Standards row.) Every line is a canonical unsigned DSSE envelope of an in-toto statement; one provenance, one CycloneDX, at most one VSA, whose `inputAttestations` bind exactly the other lines by SHA-256. Every `evidence/sha256/<hex>` blob present matches its name (evidence is optional). Then every statement is well-formed against its standard: in-toto Statement v1 (upstream protobuf bindings), SLSA Provenance v1, in-toto Test Result v0.1, SLSA VSA v1, and CycloneDX 1.5 against the pinned JSON Schema. A schema failure is an Integrity failure. |
+| Integrity | (Since v0.8.0 this row includes the schema checks; v0.7.1 reports them as a separate Standards row.) Every line is a canonical unsigned DSSE envelope of an in-toto statement; one provenance, one CycloneDX, at most one VSA, whose `inputAttestations` bind exactly the other lines by SHA-256. Every `evidence/sha256/<hex>` file that is there matches its name; a changed one is INVALID. Missing ones, also those that only a rejected attempt's record names, make the row `[!]`; the verdict stays VALID. Only a missing list of changes makes it INCOMPLETE, in the row Outputs. Then every statement is well-formed against its standard: in-toto Statement v1 (upstream protobuf bindings), SLSA Provenance v1, in-toto Test Result v0.1, SLSA VSA v1, and CycloneDX 1.5 against the pinned JSON Schema. A schema failure is an Integrity failure. |
 | Factory | Build type `.../build/factory/v3`, the factory definition digest and stages; with the definition in `evidence/`, its stages, checks and outputs agree; capability bindings agree with the CycloneDX inventory. With `factories.allow`, the digest must be on the list. |
 | Checks | One PASSED Test Result per declared check of the final candidate, whose configuration names the check, command, stage and definition. |
 | Dependencies | Dependency trust, delegated to APM (see below). Named Ingredients on v0.7.1. |
 | Revocation | No selected capability matches a `factories.revoked` entry (exact `purl` and `bodySha256`). |
-| Outputs | Every statement names the same list of changes, and the list is there and well-formed. Locally the files are re-hashed; in a PR the change is bound (gate above). |
+| Outputs | Every statement names the same list of changes, and the list is well-formed. If it isn't in `evidence/`, the row is `[!]` and the result INCOMPLETE (exit 2): nothing is wrong, but nothing says which files were delivered. Locally the files are re-hashed; in a PR the change is bound (gate above). |
 | Identity | With `factories.signers`, a signed VSA over the list of changes from those workflows (below). Without signers, `[!]`: content binding only. |
 
 The CycloneDX schemas (`bom-1.5`, `spdx`, `jsf-0.82`, pinned by SHA-256 at the
@@ -731,7 +739,7 @@ keeps the agent away from both:
 ```yaml
 jobs:
   factory:
-    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.0
+    uses: danielmeppiel/apmx/.github/workflows/run.yml@v0.9.1
     with:
       factory: path/to/factory
       checks-requirements: checks/requirements.txt   # optional, inside the factory
@@ -980,7 +988,7 @@ the target. Each target's gate pins the platform as the signer:
 ```yaml
   signers:
     - workflow: danielmeppiel/apmx/.github/workflows/run.yml
-      workflow_sha: c7a06e8cac8e25499d1a0bbed4d78d9ed3ab2928   # git rev-parse v0.9.0^{commit}
+      workflow_sha: "0000000000000000000000000000000000000000"   # placeholder: set to `git rev-parse v0.9.1^{commit}`
       repo: acme/factory-platform
       ref: refs/heads/main
 ```
@@ -989,7 +997,10 @@ Without `target-repository`, `run.yml` behaves as before: the caller's
 repository, no deliver job. `run-selftest-platform.yml` exercises the
 platform model with this repository as both platform and target. It uses
 `deliver: bundle` and pushes from its own job, because a `GITHUB_TOKEN` passed
-to `run.yml` becomes each called job's own read-only token.
+to `run.yml` becomes each called job's own read-only token. Its factory package brings
+its own skills. The test runs for every pull request from this repository and every push
+to `main`: a stand-in for the agent, the checks, the signature and the gate, which accepts
+the delivery and refuses it with a changed line.
 
 ## Dependencies: APM owns dependency trust
 
@@ -998,9 +1009,11 @@ run's exact `apm.yml` and `apm.lock.yaml` inline (`resolvedDependencies` with
 `content`, bound by digest), so this row works in a PR with no receipt file.
 For an audit, apmx:
 
-1. Checks that the retained lock projects to the definition's
+1. Checks that the retained lock has every package of the definition's
    `resolvedDependencies` (when the definition is present in `evidence/`; the
-   signed summary vouches for it otherwise). With zero dependencies, the row reads
+   signed summary vouches for it otherwise). More packages than those are allowed only for a
+   packaged factory: the project's own, which the factory doesn't use. The row counts them,
+   and `--explain dependencies` names them. All packages are audited. With zero dependencies, the row reads
    `0 APM dependencies` and nothing is launched.
 2. Stages the manifest and lock in a fresh temporary project and runs the
    **bundled, pinned** APM: `apm install --frozen --only apm --target

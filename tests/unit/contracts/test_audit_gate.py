@@ -327,6 +327,21 @@ def test_explicit_bundle_binds_a_code_only_pr(pull, receipt) -> None:
     assert "(1 recorded deletion)" in row and "before-images match base" in row
 
 
+def test_without_its_list_of_changes_a_receipt_never_accepts_a_pr(pull, receipt) -> None:
+    before = verifier.inspect(receipt)[0].files["src/app.py"][0][1]
+    (receipt.parent / "evidence/sha256" / before).unlink()
+    change, store = pull(), _store(receipt)
+    result = _audit(receipt)
+    assert result.exit_code == 0, result.output
+    assert "missing in evidence/: src/app.py (before the change)\n" in result.output
+    shutil.rmtree(receipt.parent / "evidence")
+    result = _audit(receipt)
+    assert result.exit_code == 2 and "INCOMPLETE   Outputs: evidence/sha256/" in result.output
+    # The gate writes the list from Git, so it needs no file of the receipt.
+    assert _gate(change, store).result == "valid"
+    assert isinstance(verifier.inspect_statements(_statements(receipt))[1], verifier.Missing)
+
+
 def test_a_file_the_delivery_does_not_name_is_unbound(pull, receipt) -> None:
     pull(head=lambda root: (root / "src/extra.py").write_text("smuggled = True\n"))
     result = _audit(receipt)

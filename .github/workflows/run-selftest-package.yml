@@ -56,7 +56,7 @@ jobs:
         with:
           name: apmx-delivery
           path: delivery
-      - name: The package factory's receipt of record is VALID and pins the package commit
+      - name: The receipt of record is VALID and pins the package and its two skills, not the project's own package
         env:
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           DEFINITION: ${{ needs.package.outputs.definition-sha256 }}
@@ -73,8 +73,12 @@ jobs:
           assert digest == os.environ["DEFINITION"], report["facts"]
           assert report["facts"]["factoryCommit"] == os.environ["SHA"], report["facts"]
           definition = json.loads(Path("receipt/evidence/sha256", digest).read_bytes())
-          (package,) = [d for d in definition["resolvedDependencies"] if d["name"] == "run-workflow-package"]
-          assert package["commit"] == os.environ["SHA"], package
+          package, *skills = used = definition["resolvedDependencies"]
+          assert len(skills) == 2 and {item["commit"] for item in used} == {os.environ["SHA"]}, used
+          (own,) = report["facts"]["projectDependencies"]
+          assert own.endswith("/python-testing-patterns"), own
+          (row,) = [row for row in report["rows"] if row["name"] == "Dependencies"]
+          assert "4 APM dependencies (1 only the project's)" in row["detail"], row
           assert all(stage["reportedBy"] == "producer" for stage in report["facts"]["stages"])
           print("[+] package receipt of record VALID; definition pins", package["repository"], package["commit"][:12])
           PY
