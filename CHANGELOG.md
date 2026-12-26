@@ -34,6 +34,15 @@
   together. See [One number for many
   projects?](https://danielmeppiel.github.io/apmx/docs/manage-policy/#one-number-for-many-projects).
 
+### Fixed
+
+- **A program that a check or an agent leaves running no longer holds up the run.** If it
+  left the process group but kept the output open, APMX waited for it, now even without
+  an end. APMX now waits 4 seconds, as for any other leftover. Then the check doesn't
+  pass, and the message names the program and says what to do.
+- **APMX no longer signals a process group after it was empty.** The system can give the
+  number to another program, which APMX could then have ended.
+
 ## 0.9.0 - 2026-12-25
 
 **0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent

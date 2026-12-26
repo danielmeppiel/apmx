@@ -19,6 +19,7 @@ from apmx.contracts.models import (
     BaselineSnapshot,
     CheckSpec,
     ContractError,
+    ContractLimits,
     LeafContract,
     LeafPlan,
     Outcome,
@@ -100,6 +101,7 @@ def _fake_adapter(
     plan: LeafPlan,
     *,
     produce: bool = True,
+    leaves: str = "",
     exit_code: int = 0,
     reported_exit_code: int | None = None,
     replayed: tuple[dict, ...] = (),
@@ -120,7 +122,7 @@ def _fake_adapter(
         }
     )
     code = (
-        "from pathlib import Path\n"
+        f"from pathlib import Path\n{leaves}\n"
         + ("Path('result.txt').write_bytes(Path('input.txt').read_bytes())\n" if produce else "")
         + "".join(f"print({json.dumps(item)!r}, flush=True)\n" for item in replayed)
         + f"print({event!r}, flush=True)\nprint({completed!r}, flush=True)\n"
@@ -284,6 +286,33 @@ def test_lingering_check_child_is_an_operational_stop(
     assert result.outcome == Outcome.HALTED
     assert result.stop_reason == "lingering_children"
     assert result.checks[0].normalized == 2
+
+
+@pytest.mark.parametrize("starter", ["check", "agent"])
+def test_a_program_that_keeps_the_output_open_stops_the_run_by_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    starter: str,
+) -> None:
+    leaves = (
+        "import subprocess,sys; subprocess.Popen([sys.executable,'-c',"
+        "'import time; time.sleep(12)'],start_new_session=True)"
+    )
+    check = _python_check("leaves", leaves if starter == "check" else "pass")
+    plan = replace(_plan(tmp_path, (check,)), limits=ContractLimits(cleanup_seconds=1))
+    _fake_adapter(monkeypatch, plan, leaves=leaves if starter == "agent" else "")
+    result = engine.run_contract(plan, logger=ContractLogger(), allow_advisory=True)
+    assert result.outcome == Outcome.HALTED
+    assert result.stop_reason == "lingering_children"
+    assert [check.normalized for check in result.checks] == ([2] if starter == "check" else [])
+    record = json.loads((result.run_directory / "record.json").read_text(encoding="utf-8"))
+    observed = record["checks"][0]["process"] if starter == "check" else record["producer"]
+    output = capsys.readouterr()
+    text = " ".join((output.out + output.err).split())
+    assert f"The {starter} ended but left a program running: " in text
+    assert f"(process {observed['residual_group'][0]['pid']})" in text
+    assert "It still runs" in text
 
 
 def test_changed_plan_refuses_before_admission(

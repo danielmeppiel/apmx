@@ -1,6 +1,7 @@
 """Portable supervisor tests and real Win32 job/pipe lifecycle regressions."""
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -108,6 +109,22 @@ def test_natural_descendant_shutdown_uses_existing_cleanup_budget(managed, monke
     assert observation.stop_reason is None
     assert not observation.signals
     assert 3.0 <= managed[1][0] < 6.0
+
+
+def test_output_held_outside_the_job_counts_as_a_leftover(managed, monkeypatch):
+    original = windows._JobProcess
+
+    def create(req):
+        job = original(req)
+        job.chunks["stderr"] = [b"err", *[b""] * 999]
+        return job
+
+    monkeypatch.setattr(windows, "_JobProcess", create)
+    observation = windows.supervise_process(request(math.inf), on_bytes=lambda *args: None)
+    assert observation.stop_reason == "lingering_children"
+    assert observation.cleanup_confirmed
+    assert "inspection" in observation.residual_group[0]
+    assert managed[1][0] < 7
 
 
 @pytest.mark.parametrize("callback", ["bytes", "started", "event"])

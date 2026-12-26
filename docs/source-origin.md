@@ -277,6 +277,9 @@ The remaining budget handles forced cleanup; it is not additional time.
 This avoids premature halts for native clients that close after their leader.
 Timeout/cancellation still request immediate termination, genuinely lingering
 processes still halt, and success still requires confirmed group/job cleanup.
+A program that left the group but still has the output open counts as lingering. It
+is named, never signalled. Once the group is empty, its number is never used again,
+because the system may give it to someone else.
 
 ## Previewing a Git package
 

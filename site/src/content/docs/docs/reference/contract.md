@@ -55,7 +55,17 @@ Any other key is an error: `Unknown contract field: <key>.`
 | --- | --- |
 | 0 | pass |
 | 1 | reject: REJECTED, retryable under a budget |
-| anything else, a timeout, or not cleaned up | not a pass: UNPROVEN, not retried |
+| anything else, or a timeout | not a pass: UNPROVEN, not retried |
+| any, but a program it started is left running | not a pass: the run ends as HALTED, not retried |
+
+- **Programs a check starts:** stop them before the check ends. APMX waits 4 seconds
+  for leftovers. Then the check doesn't pass, and the message names them. APMX stops
+  those in the check's own process group. A program that left the group, such as a
+  server that became a daemon, keeps running, and you have to stop it. APMX notices it
+  only if it still has the check's output open. If its output goes elsewhere, nothing
+  says that it runs, not even the receipt. The same goes for programs the agent starts;
+  with `--member`, the checks still run. In `run.yml`'s check job everything ends with
+  the check.
 
 ## Budget
 

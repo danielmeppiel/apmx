@@ -36,6 +36,7 @@ from apmx.contracts.models import (
     RunResult,
     artifact_files,
 )
+from apmx.contracts.process import describe_leftovers
 from apmx.contracts.stream import TEXT_LINE_BYTES, safe_text
 from apmx.utils import console
 from apmx.utils.paths import portable_link_relpath, portable_relpath
@@ -1448,6 +1449,14 @@ class ContractLogger:
         process = observation.process
         if process.error:
             return process.error
+        if process.stop_reason == "lingering_children":
+            left, runs = describe_leftovers(process, "check")
+            if runs:
+                return (
+                    f"{left} Stop it. A check must stop what it starts before it ends, or send "
+                    "that program's output elsewhere."
+                )
+            return f"{left} A check must stop what it starts before it ends."
         if process.stop_reason:
             return {
                 "timeout": "The check exceeded its time limit.",
@@ -1810,6 +1819,10 @@ class ContractLogger:
             "timeout": (
                 "The process exceeded its time limit.",
                 "Review the contract workload before retrying.",
+            ),
+            "lingering_children": (
+                "A program was left running.",
+                "Follow the advice above, then run again.",
             ),
             "producer_stop_unconfirmed": (
                 f"{self._harness} may still be running.",
