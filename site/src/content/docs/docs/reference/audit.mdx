@@ -635,7 +635,7 @@ could not be checked; it is never a pass.
 | --- | --- | --- | --- |
 | `[x] Integrity  Evidence blob 4bfe1f7daa11.. does not match its name.` | INVALID | A file in `evidence/` was altered. | Copy the run directory again. Evidence is optional for `apmx audit`: without `evidence/` the row says `evidence not present (optional)`. |
 | `[x] Outputs  handoff.json differs from its receipt subject (SHA-256)` | INVALID | A delivered file changed after the run. | The file is not what the factory delivered. |
-| `[x] Factory  definition sha256:... is not on factories.allow` | INVALID | The factory changed (contracts, checks, checker files, skill pins, budgets, limits or dependencies), or the policy has only unpinned patterns. | Review it and add `<package>@sha256:<digest>` to `factories.allow`, or use `factories.enforcement: warn` during rollout. |
+| `[x] Factory  definition sha256:... is not on factories.allow` | INVALID | The factory changed (contracts, checks, checker files, skill pins, budgets or dependencies), or the policy has only unpinned patterns. | Review it and add `<package>@sha256:<digest>` to `factories.allow`, or use `factories.enforcement: warn` during rollout. |
 | `[x] Revocation  capability <name> is revoked (factories.revoked)` | INVALID | A selected skill's exact purl and body digest are revoked. | Rebuild with a fixed pin. |
 | `[x] Identity  factories.require_signed is set but factories.signers is empty` | INVALID | The policy contradicts itself. | Add `signers`. |
 | `[x] Identity  unsigned: no attestation from factories.signers` | INVALID (with `require_signed`) | No summary from an allowed signer binds this receipt, for example a local or re-checked receipt. | Audit the CI receipt of record, or drop `require_signed` for local use. |

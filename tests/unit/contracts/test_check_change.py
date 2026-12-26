@@ -154,7 +154,10 @@ def test_the_definition_is_that_of_an_ordinary_run(repo, tmp_path, monkeypatch) 
     monkeypatch.setattr("apmx.runtime.utils.find_runtime_binary", lambda _: sys.executable)
     run = CliRunner().invoke(main, [str(ordinary), "--on", "copilot", "--allow-host-access"])
     assert run.exit_code == 0, run.output
-    assert _definition(_receipts(factory)[0]) == _definition(_receipts(ordinary)[0])
+    definition = _definition(_receipts(ordinary)[0])
+    assert _definition(_receipts(factory)[0]) == definition
+    preview = CliRunner().invoke(main, [str(ordinary), "--plan"])
+    assert f"Fingerprint  sha256:{definition}\n" in preview.output
 
 
 def test_a_wrong_change_is_rejected(repo, tmp_path) -> None:

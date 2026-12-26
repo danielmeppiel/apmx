@@ -297,6 +297,11 @@ run would use, without running agents or installing dependencies:
   is deleted after the preview; the calling directory gains no `apm.yml`,
   `apm.lock.yaml`, `apm_modules/` or `.apm/`.
 
+The preview ends with the factory's fingerprint, the definition digest that the
+receipt of a run will have, or says why it can't be known yet. See [Approve a factory
+before its first
+run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
+
 If the fetch fails (no network, a reference or ref that does not exist, or
 missing Git credentials), the preview exits **2** with what to check; APM's own
 diagnostics appear above it. Exit 2 means the preview is unavailable, not

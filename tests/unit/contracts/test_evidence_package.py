@@ -144,6 +144,10 @@ def _replayed_subagent(brief: str) -> tuple[dict, ...]:
     )
 
 
+def _defined(run) -> dict:
+    return evidence.definition([evidence.recorded(run)], [])
+
+
 def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, monkeypatch) -> None:
     (tmp_path / "plain").mkdir()
     (tmp_path / "with").mkdir()
@@ -156,7 +160,7 @@ def test_subagents_reach_the_receipt_without_changing_the_definition(tmp_path, m
     result = engine.run_contract(plan, logger=ContractLogger(), allow_advisory=True)
     assert result.outcome is Outcome.COMPLETE
     assert not (plain.run_directory / "subagents").exists()
-    assert evidence._definition((result,), []) == evidence._definition((plain,), [])
+    assert _defined(result) == _defined(plain)
     record = json.loads((result.run_directory / "record.json").read_bytes())
     counts = {"requested": 1, "started": 1, "failed": 1}
     assert record["subagents"]["events"] == counts
@@ -240,7 +244,7 @@ def test_existing_receipt_is_never_overwritten(tmp_path, monkeypatch, name) -> N
 
 def test_definition_excludes_runtime_clocks_paths_but_binds_goals(tmp_path, monkeypatch) -> None:
     _, result = _execute(tmp_path, monkeypatch)
-    first = evidence._definition((result,), [])
+    first = _defined(result)
     assert not any("limits" in stage for stage in first["stages"])
     path = result.run_directory / "record.json"
     data = json.loads(path.read_bytes())
@@ -254,11 +258,11 @@ def test_definition_excludes_runtime_clocks_paths_but_binds_goals(tmp_path, monk
     )
     data["source"]["path"] = "/another/checkout/job.contract.md"
     path.write_text(json.dumps(data))
-    assert evidence._definition((result,), []) == first
+    assert _defined(result) == first
     contract = result.run_directory / "source/contract.contract.md"
     contract.chmod(0o600)
     contract.write_bytes(contract.read_bytes() + b"\nDifferent goal.\n")
-    assert evidence._definition((result,), []) != first
+    assert _defined(result) != first
 
 
 @pytest.mark.parametrize("fault", ["write", "publish", "report", "changed-source"])

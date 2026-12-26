@@ -95,7 +95,7 @@ def _finish_result(
     if result.outcome is not Outcome.COMPLETE:
         return int(result.outcome)
     try:
-        package = export_completed(result)
+        package = export_completed(result, completion.fingerprint)
     except (ContractError, OSError, KeyboardInterrupt) as exc:
         reason = (
             str(exc)
@@ -195,7 +195,8 @@ def _select_entry(
     "planning",
     is_flag=True,
     help=(
-        "Show steps and checks without running agents or installing dependencies. "
+        "Show steps, checks and the factory's fingerprint without running agents or installing "
+        "dependencies. "
         "A package not installed here is fetched read-only into a temporary workspace."
     ),
 )
