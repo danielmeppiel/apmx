@@ -156,7 +156,8 @@ jobs:
           set -e
           cat "$RUNNER_TEMP/gate/edited.txt"
           test "$code" = 1
-          grep -q "^\[x\] Not a factory delivery: " "$RUNNER_TEMP/gate/edited.txt"
+          grep -q "^\[x\] INVALID   Outputs: changed since its commit ${DELIVERED:0:12} was signed" "$RUNNER_TEMP/gate/edited.txt"
+          grep -q "its commit .* is signed, but now: PR changes $WORKSPACE/handoff.json, whose bytes differ" "$RUNNER_TEMP/gate/edited.txt"
 
   cleanup:
     needs: [platform, publish, verify]
