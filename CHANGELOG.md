@@ -46,9 +46,13 @@
 ### Fixed
 
 - **A program that a check or an agent leaves running no longer holds up the run.** If it
-  left the process group but kept the output open, APMX waited for it. Now it waits
-  4 seconds, as for any other leftover. Then the check doesn't pass, and the message
-  names the program and says what to do.
+  left the process group but kept the output open, APMX waited for it. Before, such a
+  check passed if the program ended in time. Now APMX waits 4 seconds, as for any other
+  leftover. Then the check doesn't pass, and the message names the program and says what
+  to do.
+- **A program that the agent leaves running no longer stops the run.** This was so only
+  with `--member`. Now every run captures the agent's work, shows a warning that names the
+  program, and runs the checks.
 - **APMX no longer signals a process group after it was empty.** The system can give the
   number to another program, which APMX could then have ended.
 - **A factory with skills in its own repository gets its receipt.** So does every factory

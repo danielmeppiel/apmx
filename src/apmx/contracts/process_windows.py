@@ -447,7 +447,7 @@ def supervise_process(
     No native fallback runs if safe pre-resume job assignment is unavailable.
     """
     from .native_logs import NativeLogStream
-    from .process import OUTPUT_HELD, post_exit_grace
+    from .process import DRAIN_READS, OUTPUT_HELD, post_exit_grace
 
     limits = limits or ContractLimits()
     native_logs = NativeLogStream(request.log_directory, events)
@@ -478,6 +478,7 @@ def supervise_process(
     signals: list[str] = []
     residual_group: tuple[dict[str, object], ...] = ()
     pending = {"stdout", "stderr"}
+    late_reads = 0
 
     def stop(reason: str, now: float) -> None:
         nonlocal stop_reason, stop_started
@@ -538,17 +539,19 @@ def supervise_process(
                     elif chunk:
                         drained = True
                         on_bytes(stream, chunk)
-                if not drained:
-                    if (
-                        stop_started is None
-                        and pending
-                        and not active
-                        and leader_exited_at is not None
-                        and now - leader_exited_at >= post_exit_grace(limits.cleanup_seconds)
-                    ):
+                if (
+                    stop_started is None
+                    and pending
+                    and not active
+                    and leader_exited_at is not None
+                    and now - leader_exited_at >= post_exit_grace(limits.cleanup_seconds)
+                ):
+                    late_reads += 1
+                    if not drained or late_reads > DRAIN_READS:
                         # The job is empty, so a program outside it has the output.
                         residual_group = ({"inspection": OUTPUT_HELD},)
                         stop("lingering_children", leader_exited_at)
+                if not drained:
                     time.sleep(_POLL_SECONDS)
             except KeyboardInterrupt:
                 stop("cancelled", time.monotonic())

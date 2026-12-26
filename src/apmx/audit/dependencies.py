@@ -24,7 +24,7 @@ from tempfile import TemporaryDirectory
 
 from apmx.contracts.imports import read_project_manifest, resolve_installed_skills
 from apmx.contracts.models import ContractError, ContractLimits, LeafContract, ProcessRequest
-from apmx.contracts.process import supervise_process
+from apmx.contracts.process import left_running, supervise_process
 from apmx.contracts.stream import safe_text
 from apmx.deps.lockfile import LockFile
 from apmx.utils.yaml_io import load_yaml_str
@@ -107,6 +107,7 @@ class _Bounded:
         self.stdout = bytearray()
         self.stderr = bytearray()
         self.overflow = False
+        self.left = ""
 
     def __call__(self, stream: str, chunk: bytes) -> None:
         if stream == "stdout":
@@ -129,6 +130,8 @@ def _policy_diagnostic(capture: _Bounded) -> str:
 
 
 def _last_line(capture: _Bounded) -> str:
+    if capture.left:
+        return capture.left.rstrip(".").encode("ascii", errors="replace").decode("ascii")
     lines = [
         line.strip()
         for line in (bytes(capture.stderr) + b"\n" + bytes(capture.stdout))
@@ -152,6 +155,7 @@ def _run(
         on_bytes=capture,
         limits=limits,
     )
+    capture.left = left_running(observed, "APM command").strip()
     finished = (
         not observed.stop_reason
         and not observed.error

@@ -308,6 +308,7 @@ def test_a_forgotten_background_command_does_not_skip_the_checks(tmp_path, budge
     code, output = team.run()
     assert code == 0, output
     assert team.record()["producer"]["residual_group"]
+    assert "APMX stopped it." in " ".join(output.split())
     linger = team.seen()["linger"]
     assert linger == "3600" if not budget else 0 < int(linger) <= 25
 

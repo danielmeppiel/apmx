@@ -359,18 +359,18 @@ def run_attempt(
         if seat:
             decoder.add_requests(seat.mail.hired)
         completed = decoder.completion_seen and decoder.native_exit_code == 0
-        ended = completed and producer.returncode == 0 and producer.cleanup_confirmed
-        if seat and ended and producer.stop_reason == "lingering_children":
-            # A forgotten background command doesn't stop a member. `residual_group` names it.
-            producer = replace(producer, stop_reason=None)
+        if producer.cleanup_confirmed and producer.stop_reason == "lingering_children":
+            # The checks judge what is captured now, whatever such a program does later.
             left, runs = process.describe_leftovers(producer, "agent")
-            if runs:
-                events.emit(
-                    "diagnostic",
-                    severity="warning",
-                    message=left,
-                    action="Stop it if you don't need it.",
-                )
+            producer = replace(producer, stop_reason=None)
+            events.emit(
+                "diagnostic",
+                severity="warning",
+                message=left,
+                action="What it writes later doesn't count. Stop it if you don't need it."
+                if runs
+                else "",
+            )
         observed_models = tuple(decoder.observed_models)
         store.update(
             "execution",
@@ -395,14 +395,11 @@ def run_attempt(
         if not stop_reason and not decoder.completion_seen:
             stop_reason = "native_completion_unobserved"
         if stop_reason == "lingering_children":
-            left, runs = process.describe_leftovers(producer, "agent")
             events.emit(
                 "diagnostic",
                 severity="error",
-                message=left,
-                action="The checks didn't run. "
-                + ("Stop it, then run" if runs else "Run")
-                + " again.",
+                message=process.describe_leftovers(producer, "agent")[0],
+                action="The checks didn't run. Stop it, then run again.",
             )
         elif stop_reason:
             events.emit(

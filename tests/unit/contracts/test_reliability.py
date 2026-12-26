@@ -329,7 +329,7 @@ def test_a_program_that_left_the_group_with_the_output_is_named(tmp_path: Path, 
             assert left["pid"] == int(first[0])
             os.kill(left["pid"], 0)
         text, runs = process.describe_leftovers(observation, "check")
-        assert runs and f"(process {left['pid']}). It still runs" in text
+        assert runs and f"(process {left['pid']}). It still had" in text
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(left["pid"], signal.SIGKILL)

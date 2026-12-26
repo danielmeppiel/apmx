@@ -19,7 +19,7 @@ from urllib.parse import quote
 from apmx.contracts.events import ApmInstallEvent, PreparationScope, PreparationSink
 from apmx.contracts.imports import _read_bytes, read_project_manifest
 from apmx.contracts.models import ContractError, ContractLimits, ProcessRequest
-from apmx.contracts.process import supervise_process
+from apmx.contracts.process import left_running, supervise_process
 from apmx.contracts.stream import ApmStreamDecoder
 from apmx.core.tls_trust import build_child_tls_env
 from apmx.deps.lockfile import LockedDependency, LockFile, resolve_lockfile_path_for_read
@@ -241,7 +241,8 @@ def _check_backend_version(
         != expected
     ):
         raise ContractError(
-            "The provisioned APM version/source does not match the bundled pin.",
+            "The provisioned APM version/source does not match the bundled pin."
+            + left_running(version, "APM command"),
             code="apm_backend_identity",
         )
 
@@ -392,7 +393,7 @@ def _run_backend(
         or observed.error
         or not observed.cleanup_confirmed
     ):
-        raise ContractError(failure, code=code)
+        raise ContractError(failure + left_running(observed, "APM command"), code=code)
     if backend_identity(executable) != identity:
         raise ContractError("APM backend changed during preparation.", code="apm_backend_changed")
     if on_preparation is not None:
@@ -487,7 +488,8 @@ def export_cyclonedx(
                 or not observed.cleanup_confirmed
             ):
                 raise ContractError(
-                    "Official APM inventory export did not complete.",
+                    "Official APM inventory export did not complete."
+                    + left_running(observed, "APM command"),
                     code="inventory_export_failed",
                 )
             if backend_identity(executable) != identity or any(

@@ -235,7 +235,7 @@ class OpenCodeRuntime:
         ):
             raise ContractError(
                 "OpenCode configuration observation failed or did not clean up. "
-                "No producer was launched.",
+                "No producer was launched." + process.left_running(observation, "OpenCode command"),
                 code="native_configuration_failed",
                 outcome=Outcome.HALTED,
             )

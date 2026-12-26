@@ -111,16 +111,22 @@ def test_natural_descendant_shutdown_uses_existing_cleanup_budget(managed, monke
     assert 3.0 <= managed[1][0] < 6.0
 
 
-def test_output_held_outside_the_job_counts_as_a_leftover(managed, monkeypatch):
+@pytest.mark.parametrize("output", [b"", b"more"])
+def test_output_held_outside_the_job_counts_as_a_leftover(managed, monkeypatch, output):
     original = windows._JobProcess
 
     def create(req):
         job = original(req)
-        job.chunks["stderr"] = [b"err", *[b""] * 999]
+        job.read = lambda stream: output if stream == "stderr" else None
         return job
 
     monkeypatch.setattr(windows, "_JobProcess", create)
-    observation = windows.supervise_process(request(math.inf), on_bytes=lambda *args: None)
+
+    def on_bytes(*args):
+        managed[1][0] += 0.01
+        assert managed[1][0] < 30, "no end"
+
+    observation = windows.supervise_process(request(math.inf), on_bytes=on_bytes)
     assert observation.stop_reason == "lingering_children"
     assert observation.cleanup_confirmed
     assert "inspection" in observation.residual_group[0]

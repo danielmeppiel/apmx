@@ -189,15 +189,23 @@ def describe_leftovers(observation: ProcessObservation, starter: str) -> tuple[s
         (outside if left or item.get("inspection") == OUTPUT_HELD else inside).append(item)
     items = outside or inside
     names = [f"{item['name']} (process {item['pid']})" for item in items if "pid" in item]
+    # A program chooses its own name.
+    names = ["".join(c if c.isprintable() else "?" for c in name) for name in names]
     many = len(names) > 1
     text = f"The {starter} ended but left {'programs' if many else 'a program'} running"
     text += f": {', '.join(names)}. " if names else ". "
     if outside:
-        text += f"{'They still run and keep' if many else 'It still runs and keeps'} "
-        return text + f"the {starter}'s output open.", True
+        return text + f"{'They' if many else 'It'} still had the {starter}'s output open.", True
     if observation.cleanup_confirmed:
         return text + f"APMX stopped {'them' if many else 'it'}.", False
     return text + f"{'They' if many else 'It'} may still run.", True
+
+
+def left_running(observation: ProcessObservation, starter: str) -> str:
+    """What an error message has to add when a leftover is the reason."""
+    if observation.stop_reason != "lingering_children":
+        return ""
+    return f" {describe_leftovers(observation, starter)[0]}"
 
 
 def supervise_process(
@@ -494,7 +502,8 @@ def local_git(
         or not observation.cleanup_confirmed
     ):
         raise ContractError(
-            "Local Git baseline operation failed. Check Git and the project files.",
+            "Local Git baseline operation failed. Check Git and the project files."
+            + left_running(observation, "Git command"),
             code="baseline_git_failed",
         )
     return bytes(output)

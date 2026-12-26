@@ -1469,7 +1469,7 @@ class ContractLogger:
             left, runs = describe_leftovers(process, "check")
             if runs:
                 return (
-                    f"{left} Stop it. A check must stop what it starts before it ends, or send "
+                    f"{left} Stop it if it still runs. A check must stop what it starts before it ends, or send "
                     "that program's output elsewhere."
                 )
             return f"{left} A check must stop what it starts before it ends."

@@ -274,9 +274,11 @@ deduplicated; a load receipt is not an output assessment.
 The process supervisor allows natural descendant shutdown for the first
 two-thirds of the existing cleanup budget (four of the default six seconds).
 The remaining budget handles forced cleanup; it is not additional time.
-This avoids premature halts for native clients that close after their leader.
-Timeout/cancellation still request immediate termination, genuinely lingering
-processes still halt, and success still requires confirmed group/job cleanup.
+This avoids premature stops for native clients that close after their leader.
+Timeout/cancellation still request immediate termination, a check that leaves a
+process still halts, and success still requires confirmed group/job cleanup. A
+process that the agent leaves is only a warning: its work is captured before the
+checks, and nothing written later counts.
 A program that left the group but still has the output open counts as lingering. It
 is named, never signalled. Once the group is empty, its number is never used again,
 because the system may give it to someone else.

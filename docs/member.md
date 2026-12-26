@@ -68,7 +68,8 @@ After its last answer, Copilot waits up to an hour for subagents and for backgro
 commands that still run; with a `budget`, up to a quarter of the time left. A server
 the agent forgot can hold its work that long. Then it is stopped and the checks run.
 A program that left the agent's process group isn't stopped. If it keeps the agent's
-output open, APMX waits 4 seconds, names it, and runs the checks.
+output open, APMX waits 4 seconds, names it, closes the output and runs the checks. The
+program may end when it writes its next line, or run on.
 But if the agent ends in the last quarter of a `budget`, a forgotten command can still
 use up the time, and the attempt times out.
 

@@ -460,6 +460,8 @@ class SmokeFixtureTests(unittest.TestCase):
                     "APMX_CHILD_STOP": str(root / "child.stop"),
                 }
             )
+            (root / "checks").mkdir()
+            (root / "notes.md").write_text("{}\n")
             try:
                 result = subprocess.run(
                     [
