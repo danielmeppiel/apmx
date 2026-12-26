@@ -32,7 +32,15 @@ from ..install.apm_backend import export_cyclonedx
 from ..utils.path_security import has_symlink_component
 from . import check_subjects, patches, records, subagents
 from .frontend import parse_contract
-from .models import ChainResult, ContractError, ContractLimits, Outcome, RunResult, artifact_files
+from .models import (
+    ChainResult,
+    ContractError,
+    ContractLimits,
+    LeafContract,
+    Outcome,
+    RunResult,
+    artifact_files,
+)
 from .workspace import _path, _read
 
 BUILDER = "https://github.com/danielmeppiel/apmx"
@@ -224,11 +232,21 @@ def _inventory(runs: tuple[RunResult, ...]) -> tuple[bytes, list[dict], list[dic
     return raw, dependencies, bindings
 
 
-def _definition(runs: tuple[RunResult, ...], dependencies: list[dict]) -> dict:
+def digest(definition: dict) -> str:
+    """The factory's fingerprint, which a policy approves."""
+    return _hash(_json(definition))
+
+
+def recorded(run: RunResult) -> tuple[LeafContract, dict]:
+    """The contract and the record that a finished run keeps."""
+    data, _ = records._record_bytes(run.run_directory / "record.json", ContractLimits())
+    return parse_contract(run.run_directory / "source/contract.contract.md"), data
+
+
+def definition(entries: list[tuple[LeafContract, dict]], dependencies: list[dict]) -> dict:
+    """What a receipt calls the factory. ``--plan`` gives its plan here, a receipt the record."""
     stages = []
-    for run in runs:
-        data, _ = records._record_bytes(run.run_directory / "record.json", ContractLimits())
-        contract = parse_contract(run.run_directory / "source/contract.contract.md")
+    for contract, data in entries:
         resources = [
             {key: row[key] for key in ("relative_path", "sha256", "size")}
             for row in data["baseline"]["files"]
@@ -828,7 +846,7 @@ def _request_inputs(
 RECEIPT_FILE = bundle.BUNDLE
 
 
-def export_completed(result: RunResult | ChainResult) -> Path | None:
+def export_completed(result: RunResult | ChainResult, planned: str | None = None) -> Path | None:
     """Every COMPLETE invocation gets a receipt; REJECTED/HALTED roots never do."""
     if result.outcome is not Outcome.COMPLETE:
         return None
@@ -839,13 +857,14 @@ def export_completed(result: RunResult | ChainResult) -> Path | None:
         if result.controller
         else result.run_directory / "record.json"
     )
-    return export_package(record, record.parent)
+    return export_package(record, record.parent, planned)
 
 
-def export_package(record_path: Path, destination: Path) -> Path:
+def export_package(record_path: Path, destination: Path, planned: str | None = None) -> Path:
     """Publish ``receipt.intoto.jsonl``, ``outputs/`` and ``evidence/`` into ``destination``.
 
-    Never modifies the canonical outcome; refuses to overwrite an earlier export.
+    Never modifies the canonical outcome; refuses to overwrite an earlier export,
+    and a definition other than the ``planned`` one.
     Returns the bundle path.
     """
     destination = destination.absolute()
@@ -869,8 +888,14 @@ def export_package(record_path: Path, destination: Path) -> Path:
             for run in history
         }
         bom_raw, dependencies, capability_bindings = _inventory(selected)
-        definition_raw = _json(_definition(selected, dependencies))
-        definition = _hash(definition_raw)
+        definition_raw = _json(definition([recorded(run) for run in selected], dependencies))
+        fingerprint = _hash(definition_raw)
+        if planned is not None and fingerprint != planned:
+            raise ContractError(
+                f"The factory's fingerprint is {fingerprint}, but this run was planned with "
+                f"{planned}. It gets no receipt.",
+                code="fingerprint_changed",
+            )
         base = _base_files(result, selected[0])
         delivered, before = _delivery(selected, documents, base)
         if not delivered:
@@ -983,7 +1008,7 @@ def export_package(record_path: Path, destination: Path) -> Path:
                 {
                     "buildDefinition": {
                         "buildType": bundle.BUILD_TYPE,
-                        "externalParameters": {"factory": _factory(first, definition)},
+                        "externalParameters": {"factory": _factory(first, fingerprint)},
                         "internalParameters": {"stages": stages},
                         "resolvedDependencies": dependencies_out,
                     },
@@ -1007,7 +1032,7 @@ def export_package(record_path: Path, destination: Path) -> Path:
                             index,
                             documents[run.run_id],
                             names[run.run_id],
-                            definition,
+                            fingerprint,
                             subjects,
                             store,
                         )

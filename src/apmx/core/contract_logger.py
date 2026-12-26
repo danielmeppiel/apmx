@@ -43,6 +43,7 @@ from apmx.utils.paths import portable_link_relpath, portable_relpath
 if TYPE_CHECKING:
     from rich.status import Status
 
+    from apmx.contracts.fingerprint import Fingerprint
     from apmx.contracts.resolution import ChainPlan, Graph
 
 # Display-only clock; tests replace it to make elapsed-time text deterministic.
@@ -2300,6 +2301,46 @@ class ContractLogger:
             ),
         ):
             self._write(detail, severity="detail", detail=True, indent=0)
+
+    def render_fingerprint(self, planned: Fingerprint) -> None:
+        """What a person approves before the first run, or why it isn't known yet.
+
+        The number comes last, so nothing that is named before it can pass for it.
+        """
+        from apmx.version import get_version
+
+        def say(text: str) -> None:
+            self._show(_DisplayLine(safe_text(text), level=0, layout=_Layout.PROSE))
+
+        self._display.gap()
+        if planned.sha256 is None or planned.doubts:
+            for doubt in planned.doubts:
+                say(f"- {doubt}")
+            say("Fingerprint  none: a later run could have another one, or no receipt")
+            return
+        say(
+            "It holds for any agent and model, run with the same APMX as this preview "
+            f"({get_version()})."
+        )
+        shown = planned.files if self.verbose else planned.files[:12]
+        files = ", ".join(shown)
+        if len(planned.files) > len(shown):
+            files += f" and {len(planned.files) - len(shown)} more (--verbose names them)"
+        if planned.package and not files:
+            say(
+                "No file of this project is in it: it holds for every project without APM packages."
+            )
+        elif planned.package:
+            say(
+                f"This project decides it, too, with {files}. Another project can have another one."
+            )
+        else:
+            say(
+                f"It holds for this folder's {files}. Any other file under checks/ changes it, too."
+            )
+        if planned.packages:
+            say(f"Packages in it: {', '.join(planned.packages)}.")
+        self._show(_DisplayLine(f"Fingerprint  sha256:{planned.sha256}", level=0))
 
     def chain_stopped(self, reason: str, *, outcome: Outcome, code: str) -> None:
         self._chain_stop = _StopContext(outcome, reason, code)

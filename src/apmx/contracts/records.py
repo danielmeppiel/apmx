@@ -185,6 +185,19 @@ def _import_identities(plan: LeafPlan) -> list[dict]:
     ]
 
 
+def plan_facts(plan: LeafPlan) -> dict:
+    """What a record takes from its plan unchanged. The factory's fingerprint reads it, too."""
+    return {
+        "manifest_sha256": plan.manifest_digest,
+        "lock_sha256": plan.lock_digest,
+        "consumer_manifest_sha256": plan.consumer_manifest_digest,
+        "consumer_lock_sha256": plan.consumer_lock_digest,
+        "apm_backend": plan.apm_backend,
+        "imports": _import_identities(plan),
+        "limits": _limit_identity(plan),
+    }
+
+
 def _package_identity(plan: LeafPlan) -> dict | None:
     source = plan.source
     if source is None:
@@ -561,19 +574,13 @@ def _assessed_inputs(
         ):
             raise ValueError("Native outcome disagrees with canonical assessment.")
         expected_identity = {
-            "manifest_sha256": plan.manifest_digest,
-            "lock_sha256": plan.lock_digest,
-            "consumer_manifest_sha256": plan.consumer_manifest_digest,
-            "consumer_lock_sha256": plan.consumer_lock_digest,
+            **plan_facts(plan),
             "harness": plan.harness,
             "executable": str(plan.executable),
             "requested_model": plan.model,
             "input_bindings": plan.input_bindings,
-            "imports": _import_identities(plan),
-            "limits": _limit_identity(plan),
             "attempt_id": result.run_id + "/1",
             "evidence_root": str(plan.project_root / ".apm/runs"),
-            "apm_backend": plan.apm_backend,
             "advisory_consent": result.consent_source,
             "handoff_policy": result.handoff_policy,
             "policy_status": plan.policy_status,
@@ -1132,6 +1139,7 @@ class CompletionBoundary:
 
     def __init__(self) -> None:
         self._identities: tuple[tuple[Path, str], ...] | None = None
+        self.fingerprint: str | None = None  # of the factory, as planned
 
     def capture(self, result: RunResult | ChainResult) -> None:
         if result.outcome is Outcome.COMPLETE:
@@ -1227,19 +1235,13 @@ class AttemptStore:
                 },
                 "caller_root": str(plan.project_root),
                 "evidence_root": str(parent),
-                "manifest_sha256": plan.manifest_digest,
-                "lock_sha256": plan.lock_digest,
-                "consumer_manifest_sha256": plan.consumer_manifest_digest,
-                "consumer_lock_sha256": plan.consumer_lock_digest,
-                "apm_backend": plan.apm_backend,
+                **plan_facts(plan),
                 "harness": plan.harness,
                 "executable": str(plan.executable),
                 "executable_version": plan.executable_version,
                 "requested_model": plan.model,
                 "observed_models": [],
                 "input_bindings": plan.input_bindings,
-                "imports": _import_identities(plan),
-                "limits": _limit_identity(plan),
                 "controls": {
                     "isolation": "unavailable",
                     "spend_cap": "unavailable",

@@ -54,6 +54,8 @@ include the harness, the model, clocks, paths or the package label.
 - Your policy approves a digest, not a name (`factories.allow`). That is the
   **Trust** promise.
 
+`apmx FACTORY --plan` prints it
+[before the first run](/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 The audit's Factory row shows it as `definition sha256:0bec0549b9af..`.
 
 ## Share it as an APM package
