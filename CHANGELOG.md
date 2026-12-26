@@ -54,6 +54,8 @@ the new receipts. No factory's fingerprint changes.
 - The guide says what a crashing check does, that an agent can read the checks, that
   a check should rely only on files under `checks/`, and that a program may outlive
   its check.
+- Every pull request and every push to `main` now tests the whole way of a factory package
+  with its own skills: checks, signature and gate, with a stand-in for the agent.
 
 ## 0.9.0 - 2026-12-25
 
