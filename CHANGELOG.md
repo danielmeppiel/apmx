@@ -12,6 +12,16 @@
   See [Approve a factory before its first
   run](https://danielmeppiel.github.io/apmx/docs/manage-policy/#approve-a-factory-before-its-first-run).
 
+### Fixed
+
+- **A check's file name no longer costs you the receipt.** A check that passed got no
+  receipt (exit 23) if its script was called `checks/regression.py`, `acceptance.py`,
+  `documents.py`, `documentation.py` or `documented_checkout.py`: APMX expected a report
+  in the format of its own example. Now only what a check prints counts. A report that is
+  damaged or was cut off is still refused.
+- **An apostrophe in a check's shell comment or here-document no longer costs you the
+  receipt.** With `# don't stop` in its command, a check that passed got none (exit 23).
+
 ## 0.9.0 - 2026-12-25
 
 **0.8.0 and earlier have security gaps. Everyone should update.** Also new: an agent

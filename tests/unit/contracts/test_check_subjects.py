@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,8 @@ def test_only_exact_checker_attribution_can_supply_a_report() -> None:
     )
     assert check_subjects.read_report(transcript, "exact") == report
     assert check_subjects.read_report(transcript, "missing") is None
+    spaced = transcript.replace('"schema": ', '"schema":  ')
+    assert check_subjects.read_report(spaced, "exact") == report
 
 
 @pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
@@ -75,23 +78,40 @@ def test_checker_report_survives_native_line_framing(
         assert len(wire) > 4096
 
 
-def test_checker_report_over_stream_limit_remains_explicitly_omitted(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lost", ["too long", "in the omitted middle"])
+def test_a_printed_report_that_was_cut_off_is_not_an_absent_one(
+    tmp_path: Path, monkeypatch, lost: str
+) -> None:
     report = document_report()
-    report["scope"] = "x" * TEXT_LINE_BYTES
+    if lost == "too long":
+        report["references"] = {f"docs/{index}.md": {"size": index} for index in range(1000)}
+        assert json.dumps(report, sort_keys=True).index('"schema"') > TEXT_LINE_BYTES
+    limits = SimpleNamespace(transcript_bytes=8192)
+    monkeypatch.setattr("apmx.core.contract_logger.ContractLimits", lambda: limits)
     logger = ContractLogger()
     logger.attach_run("fixture", tmp_path)
-    decoder = ContractStreamDecoder(
-        EventEmitter("fixture", logger.on_event),
-        source="checker",
-        label="exact",
-        json_stdout=False,
-    )
-    decoder.feed("stdout", json.dumps(report).encode("ascii") + b"\n")
-    decoder.finish()
+    noise = b"an ordinary line\n" * 1000
+    for label, wire in (
+        ("ordinary", noise + b'{"schema": "mine/1", "text": "' + b"x" * TEXT_LINE_BYTES + b'"}\n'),
+        ("exact", json.dumps(report, sort_keys=True).encode("ascii") + b"\n" + noise),
+    ):
+        decoder = ContractStreamDecoder(
+            EventEmitter("fixture", logger.on_event),
+            source="checker",
+            label=label,
+            json_stdout=False,
+        )
+        for start in range(0, len(wire), 7):
+            decoder.feed("stdout", wire[start : start + 7])
+        decoder.finish()
     logger.close()
-    transcript = (tmp_path / "transcript.log").read_text(encoding="ascii")
-    assert check_subjects.read_report(transcript, "exact") is None
-    assert "Oversized native text lines omitted" in transcript
+    raw = (tmp_path / "transcript.log").read_bytes()
+    assert len(raw) <= limits.transcript_bytes and b'"schema"' not in raw
+    transcript = raw.decode("ascii")
+    with pytest.raises(ContractError) as refused:
+        check_subjects.read_report(transcript, "exact")
+    assert refused.value.code == "check_subject_unavailable"
+    assert check_subjects.read_report(transcript, "ordinary") is None
 
 
 @pytest.mark.parametrize("fault", ["duplicate", "malformed", "unknown-schema", "duplicate-key"])
