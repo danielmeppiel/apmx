@@ -413,7 +413,7 @@ def test_noncanonical_line_fails_integrity(plain_receipt) -> None:
             0,
             lambda data: data["subject"][0]["digest"].update(sha256="0" * 64),
             "Outputs",
-            "The list of changes is missing",
+            "The statements name another list of changes.",
         ),
         (
             1,
