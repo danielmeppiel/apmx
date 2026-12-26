@@ -344,26 +344,28 @@ def _supervise_posix(
                 if returncode is not None and not group_alive and not selector.get_map():
                     cleanup_confirmed = True
                     break
+                if held:
+                    # Nothing of ours is left to stop.
+                    stop_reason = stop_reason or "lingering_children"
+                    residual_group += tuple(_output_holders(list(selector.get_map())))
+                    cleanup_confirmed = True
+                    break
                 if stop_started is None:
                     if now - started >= request.timeout_seconds:
                         stop_reason = "timeout"
-                    elif waited and (group_alive or held):
+                    elif waited and group_alive:
                         stop_reason = "lingering_children"
                     if stop_reason is not None:
                         stop_started = (
                             leader_exited_at if stop_reason == "lingering_children" else now
                         )
-                        if stop_reason == "lingering_children" and group_alive:
+                        if stop_reason == "lingering_children":
                             residual_group = _observe_group(
                                 pgid, min(0.5, limits.cleanup_seconds / 4)
                             )
                         if events is not None:
                             events.emit("stop_requested", reason=stop_reason)
                         send(signal.SIGTERM)
-                if stop_reason is not None and held:
-                    residual_group += tuple(_output_holders(list(selector.get_map())))
-                    cleanup_confirmed = True
-                    break
                 if stop_started is not None:
                     elapsed = now - stop_started
                     grace = (
@@ -410,10 +412,11 @@ def _supervise_posix(
     if interrupts and stop_reason != "cancelled":
         # Ctrl+C arrived after the last loop check; the observed cleanup still stands.
         stop_reason = "cancelled"
+        stop_started = time.monotonic()
         if events is not None:
             events.emit("stop_requested", reason=stop_reason)
     native_logs.finish()
-    if events is not None and stop_reason is not None:
+    if events is not None and stop_started is not None:
         events.emit("stop_observed", confirmed=cleanup_confirmed, reason=stop_reason)
     return ProcessObservation(
         child.returncode,

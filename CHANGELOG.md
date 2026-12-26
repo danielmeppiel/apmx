@@ -37,9 +37,9 @@
 ### Fixed
 
 - **A program that a check or an agent leaves running no longer holds up the run.** If it
-  left the process group but kept the output open, APMX waited for it, now even without
-  an end. APMX now waits 4 seconds, as for any other leftover. Then the check doesn't
-  pass, and the message names the program and says what to do.
+  left the process group but kept the output open, APMX waited for it. Now it waits
+  4 seconds, as for any other leftover. Then the check doesn't pass, and the message
+  names the program and says what to do.
 - **APMX no longer signals a process group after it was empty.** The system can give the
   number to another program, which APMX could then have ended.
 - **A check's file name no longer costs you the receipt.** A check that passed got no

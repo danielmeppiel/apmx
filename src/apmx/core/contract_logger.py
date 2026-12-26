@@ -1838,7 +1838,7 @@ class ContractLogger:
             ),
             "lingering_children": (
                 "A program was left running.",
-                "Follow the advice above, then run again.",
+                "Follow the advice above before retrying.",
             ),
             "producer_stop_unconfirmed": (
                 f"{self._harness} may still be running.",

@@ -312,7 +312,7 @@ def test_a_program_that_keeps_the_output_open_stops_the_run_by_name(
     text = " ".join((output.out + output.err).split())
     assert f"The {starter} ended but left a program running: " in text
     assert f"(process {observed['residual_group'][0]['pid']})" in text
-    assert "It still runs" in text
+    assert "It still runs" in text and "process group stopped" not in text
 
 
 def test_changed_plan_refuses_before_admission(
