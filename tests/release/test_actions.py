@@ -468,13 +468,18 @@ def test_workflows_pin_every_third_party_action() -> None:
                 assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", uses), (path.name, uses)
 
 
-def test_published_action_refs_and_defaults_name_this_release() -> None:
-    """Documented setup/attest/run.yml refs and their defaults resolve to this release's tag."""
+def test_published_action_refs_and_defaults_name_one_release() -> None:
+    """Documented setup/attest/run.yml refs and their defaults name the same release.
+
+    That is this version, or the newest release while main carries a development number.
+    """
     import tomllib
 
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     setup = load_yaml_str((ACTIONS / "setup/action.yml").read_text())
-    assert setup["inputs"]["version"]["default"] == version
+    version = setup["inputs"]["version"]["default"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version)
+    assert version == project or ".dev" in project
     documents = [
         ROOT / "README.md",
         *(ROOT / "docs").glob("*.md"),

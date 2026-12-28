@@ -33,6 +33,7 @@ TARGETS = {
     "windows-x86_64": "windows-2025",
 }
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+BUILD_VERSION = VERSION + r"(?:\.dev(?:0|[1-9][0-9]*))?"  # main between releases; never a tag
 BACKEND_PIN = ROOT / "src/apmx/apm-backend.json"
 NATIVE_NOTICE_SCHEMA = "apmx-native-notices/1"
 NATIVE_NOTICE_MANIFEST = "LICENSES/native-manifest.json"
@@ -234,8 +235,10 @@ def check_backend_metadata(bundle: Path, target: str) -> dict:
 def read_project(root: Path, tag: str | None = None) -> str:
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     version = project["version"]
-    if project["name"] != "apmx" or not re.fullmatch(VERSION, version):
-        raise ValueError("Expected standalone apmx with a stable major.minor.patch version")
+    if project["name"] != "apmx" or not re.fullmatch(BUILD_VERSION, version):
+        raise ValueError("Expected standalone apmx with a major.minor.patch[.devN] version")
+    if tag is not None and not re.fullmatch(VERSION, version):
+        raise ValueError(f"A development version can't be released: {version}")
     if project.get("scripts", {}).get("apmx") != "apmx.cli:main":
         raise ValueError("Expected apmx.cli:main console entrypoint")
     extras = project.get("optional-dependencies", {})
@@ -271,7 +274,7 @@ def validate_lock(path: Path) -> None:
 
 
 def archive_name(version: str, target: str) -> str:
-    if not re.fullmatch(VERSION, version) or target not in TARGETS:
+    if not re.fullmatch(BUILD_VERSION, version) or target not in TARGETS:
         raise ValueError("Invalid release version or target")
     suffix = ".zip" if target.startswith("windows-") else ".tar.gz"
     return f"apmx-{version}-{target}{suffix}"

@@ -7,6 +7,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+from apmx.version import get_version
+
 
 def test_wheel_runs_without_checkout_or_apm(tmp_path):
     root = Path(__file__).resolve().parents[2]
@@ -103,4 +105,4 @@ runpy.run_module("apmx", run_name="__main__")
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "apmx, version 0.9.0"
+    assert result.stdout.strip() == f"apmx, version {get_version()}"
